@@ -208,7 +208,8 @@ mod tests {
     #[test]
     fn registry_queries() {
         let mut registry = Registry::new();
-        assert_matches!(insert_cvar(&mut registry, "sv_gravity", "800"), Ok(()));
+        // An engine cvar, and two created by QuakeC.
+        assert_matches!(registry.insert_cvar("sv_gravity".to_owned(), "800", "Gravity"), Ok(_));
         assert_matches!(insert_cvar(&mut registry, "qc_thing", "a b"), Ok(()));
         assert_matches!(insert_cvar(&mut registry, "sv_maxspeed", "320"), Ok(()));
 

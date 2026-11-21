@@ -25,9 +25,7 @@ use bevy_mod_scripting_qcvm::{QCEntity, QCOwnedBy, QCScriptingPlugin, QCVmEntiti
 use common::{MAX_LOAD_FRAMES, build_app, quake_dir};
 use seismon::{
     client::csqc::{
-        self, Csqc, CsqcMode, call_entry,
-        draw::{CsqcDrawList, CsqcScene},
-        hooks::CsqcCommands,
+        self, Csqc, CsqcMode, call_entry, draw::CsqcDrawList, hooks::CsqcCommands, scene::CsqcScene,
     },
     common::qc::{QcStorage, QcValue},
     server::qc::{LevelVm, edict::EdictTable},

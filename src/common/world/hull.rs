@@ -606,6 +606,46 @@ impl BrushModel {
             .collect()
     }
 
+    /// A brush model that is a single solid box from `mins` to `maxs`, without a BSP file. This
+    /// gives tests a world to collide with when they don't load a map.
+    pub fn solid_box(mins: Vec3, maxs: Vec3) -> Result<BrushModel, HullError> {
+        // Colliding a box against a solid box is colliding a point against the solid box
+        // expanded by the moving box's size.
+        let hull_for = |(hull_min, hull_max): (Vec3, Vec3)| {
+            BspCollisionHull::for_bounds(mins - hull_max, maxs - hull_min)
+        };
+
+        let hull_0 = hull_for((Vec3::ZERO, Vec3::ZERO))?;
+        let mut planes = hull_0.planes.to_vec();
+        let mut clip_nodes = Vec::new();
+        let mut head_nodes = [0; MAX_HULLS];
+        for (head_node, bounds) in head_nodes[1..].iter_mut().zip([HULL_1_BOUNDS, HULL_2_BOUNDS]) {
+            let hull = hull_for(bounds)?;
+            let (plane_offset, node_offset) = (planes.len(), clip_nodes.len());
+            *head_node = node_offset + hull.node_id;
+            planes.extend(hull.planes.iter().cloned());
+            clip_nodes.extend(hull.nodes.iter().map(|node| BspCollisionNode {
+                plane_id: node.plane_id + plane_offset,
+                children: [&node.children[0], &node.children[1]].map(|child| match child {
+                    BspCollisionNodeChild::Node(n) => BspCollisionNodeChild::Node(n + node_offset),
+                    BspCollisionNodeChild::Contents(c) => BspCollisionNodeChild::Contents(*c),
+                }),
+            }));
+        }
+
+        Ok(BrushModel {
+            hulls: Arc::new(BspHulls {
+                planes: planes.into(),
+                render_nodes: hull_0.nodes,
+                clip_nodes: clip_nodes.into(),
+            }),
+            min: mins - Vec3::ONE,
+            max: maxs + Vec3::ONE,
+            origin: Vec3::ZERO,
+            head_nodes,
+        })
+    }
+
     /// Returns the minimum extent of this brush model.
     pub fn min(&self) -> Vec3 {
         self.min
@@ -698,6 +738,24 @@ mod test {
         for point in solid_points {
             assert_eq!(hull.contents_at_point(point).unwrap(), BspLeafContents::Solid);
         }
+    }
+
+    #[test]
+    fn test_solid_box_hulls_are_expanded() {
+        let model =
+            BrushModel::solid_box(Vec3::new(-64., -64., -16.), Vec3::new(64., 64., 0.)).unwrap();
+        let down = |hull: usize, z: f32| {
+            let trace = model.hull(hull).unwrap().trace(Vec3::new(0., 0., z), Vec3::ZERO).unwrap();
+            trace.end_point().z
+        };
+        // A point lands on the box, and a player-sized box lands with its feet on it.
+        assert!(down(0, 100.).abs() < 0.1);
+        assert!((down(1, 100.) - 24.).abs() < 0.1);
+        assert!((down(2, 100.) - 24.).abs() < 0.1);
+        assert_eq!(
+            model.hull(1).unwrap().contents_at_point(Vec3::new(0., 0., 20.)).unwrap(),
+            BspLeafContents::Solid
+        );
     }
 
     fn unit_box(contents: BspLeafContents) -> BspCollisionHull {

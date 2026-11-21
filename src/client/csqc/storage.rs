@@ -167,18 +167,72 @@ macro_rules! hot_fields {
 }
 
 hot_fields!(
-    origin, angles, velocity, avelocity, mins, maxs, absmin, absmax, size, model, modelindex,
-    frame, frame2, lerpfrac, skin, effects, alpha, scale, colormap, renderflags, drawmask,
-    predraw, solid, movetype, flags, owner, chain, think, nextthink, touch, groundentity,
-    ideal_yaw, yaw_speed, goalentity, enemy, waterlevel, watertype, view_ofs, health, classname,
-    tag_entity, tag_index, forward, right, up, v_angle, punchangle, button0, button2, impulse,
-    teleport_time, oldorigin, gravity, pmove_flags, entnum,
+    origin,
+    angles,
+    velocity,
+    avelocity,
+    mins,
+    maxs,
+    absmin,
+    absmax,
+    size,
+    model,
+    modelindex,
+    frame,
+    frame2,
+    lerpfrac,
+    skin,
+    effects,
+    alpha,
+    scale,
+    colormap,
+    renderflags,
+    drawmask,
+    predraw,
+    solid,
+    movetype,
+    flags,
+    owner,
+    chain,
+    think,
+    nextthink,
+    touch,
+    groundentity,
+    ideal_yaw,
+    yaw_speed,
+    goalentity,
+    enemy,
+    waterlevel,
+    watertype,
+    view_ofs,
+    health,
+    classname,
+    tag_entity,
+    tag_index,
+    forward,
+    right,
+    up,
+    v_angle,
+    punchangle,
+    button0,
+    button2,
+    impulse,
+    teleport_time,
+    oldorigin,
+    gravity,
+    pmove_flags,
+    entnum,
 );
 
 impl CsqcEdicts {
     /// The entity with edict number `edict`, if it is in use.
     pub fn get(&self, edict: usize) -> Option<Entity> {
         self.slots.get(edict).copied().flatten()
+    }
+
+    /// The entities in use, in edict order.
+    pub fn iter(&self) -> impl Iterator<Item = Entity> + '_ {
+        self.slots.iter().copied().flatten()
     }
 }
 
@@ -548,7 +602,9 @@ impl QcStorageImpl for CsqcStorage {
 
         // Removed entities can't be collided with.
         if let Ok(mut ctx) = super::physics::CsqcMoveCtx::new(world, self.worldspawn) {
-            ctx.with_collision(|collision, ents, world| collision.unlink_entity(ents, world, entity))?;
+            ctx.with_collision(|collision, ents, world| {
+                collision.unlink_entity(ents, world, entity)
+            })?;
         }
         world.despawn(entity);
         if let Some(mut edicts) = world.get_mut::<CsqcEdicts>(self.worldspawn) {

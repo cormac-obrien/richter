@@ -23,8 +23,8 @@ pub mod math;
 pub mod net;
 pub mod parse;
 pub mod qc;
-pub mod world;
 pub mod wad;
+pub mod world;
 
 use bevy::prelude::*;
 

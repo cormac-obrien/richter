@@ -6,6 +6,7 @@ pub mod client;
 pub mod draw;
 pub mod hostcache;
 pub mod physics;
+pub mod scene;
 
 use bevy_mod_scripting::bindings::NamespaceBuilder;
 
@@ -15,4 +16,5 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
     draw::register(ns);
     hostcache::register(ns);
     physics::register(ns);
+    scene::register(ns);
 }

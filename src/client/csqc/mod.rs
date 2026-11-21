@@ -25,12 +25,14 @@ pub mod draw;
 pub mod hooks;
 pub mod models;
 pub mod physics;
+pub mod render;
+pub mod scene;
 pub mod storage;
 pub mod stubs;
 
 use std::ffi::CString;
 
-use bevy::{prelude::*, window::PrimaryWindow};
+use bevy::prelude::*;
 use bevy_mod_commands::{RegisterCmdExt as _, Registry};
 use bevy_mod_scripting::{
     asset::ScriptAsset,
@@ -48,13 +50,14 @@ use bevy_mod_scripting_qcvm::{
 use qcvm_defs_csqc::{CSQC_API_VERSION, entry_points};
 
 use self::{
-    draw::{CsqcDrawList, CsqcScene},
+    draw::CsqcDrawList,
     hooks::{ConsumedInput, CsqcCommands, CsqcInputCursors},
+    scene::CsqcScene,
 };
 use crate::{
     client::{
         ClientGameState, Connection, InputHistory, IntermissionKind, hud::HudIntermission,
-        input::InputFocus, ui::UI_SCALE,
+        input::InputFocus,
     },
     common::qc::{CsqcBuiltins, QcStorage, QcValue, add_core_plugin, core_builtins::core_builtins},
 };
@@ -196,7 +199,10 @@ pub fn shutdown(world: &mut World, call_qc: bool) {
         draw_list.0.clear();
     }
     if let Some(mut scene) = world.get_resource_mut::<CsqcScene>() {
-        scene.clear();
+        scene.reset(default());
+    }
+    if let Some(mut statics) = world.get_resource_mut::<render::CsqcStatics>() {
+        statics.0.clear();
     }
     if let Some(mut commands) = world.get_resource_mut::<CsqcCommands>() {
         commands.0.clear();
@@ -350,9 +356,7 @@ fn init_collision(world: &mut World, worldspawn: Entity) {
         .get(&handle)
         .map(physics::collision_for_bsp);
     match collision {
-        Some(Ok(collision)) => {
-            world.entity_mut(worldspawn).insert(physics::CsqcCollision(collision));
-        }
+        Some(Ok(collision)) => physics::install_collision(world, worldspawn, collision),
         Some(Err(e)) => error!("CSQC can't collide with the map: {e}"),
         None => {}
     }
@@ -481,16 +485,6 @@ fn set_frame_globals(world: &mut World) {
     ];
 }
 
-/// The size of the screen in virtual (Quake) pixels, as passed to CSQC.
-fn virtual_screen_size(world: &mut World) -> Vec2 {
-    let mut windows = world.query_filtered::<&Window, With<PrimaryWindow>>();
-    windows
-        .iter(world)
-        .next()
-        .map(|window| window.size() / UI_SCALE)
-        .unwrap_or(Vec2::new(320., 200.))
-}
-
 /// Calls CSQC to draw the frame.
 pub fn run_csqc_frame(world: &mut World) {
     let Some(mode) = world.get_resource::<Csqc>().map(|csqc| csqc.mode) else {
@@ -498,10 +492,11 @@ pub fn run_csqc_frame(world: &mut World) {
     };
 
     world.resource_mut::<CsqcDrawList>().0.clear();
-    world.resource_mut::<CsqcScene>().clear();
+    let view = scene::default_view(world);
+    world.resource_mut::<CsqcScene>().reset(view);
     set_frame_globals(world);
 
-    let size = virtual_screen_size(world);
+    let size = scene::virtual_screen_size(world);
     let size_vec = qcvm::Value::Vector([size.x, size.y, 0.].into());
 
     match mode {
@@ -549,6 +544,8 @@ impl Plugin for CsqcPlugin {
         app.cvar("cl_nocsqc", "0", "Set to 1 to never use client-side QuakeC (csprogs.dat)")
             .init_resource::<CsqcDrawList>()
             .init_resource::<CsqcScene>()
+            .init_resource::<render::CsqcStatics>()
+            .init_resource::<render::CsqcRenderPool>()
             .init_resource::<CsqcCommands>()
             .init_resource::<ConsumedInput>()
             .init_resource::<CsqcInputCursors>()
@@ -570,8 +567,10 @@ impl Plugin for CsqcPlugin {
                     ),
                     (
                         draw::render_csqc_2d.run_if(resource_changed::<CsqcDrawList>),
-                        draw::apply_csqc_scene,
-                        draw::hide_view_model.run_if(csqc_draws_scene),
+                        scene::apply_csqc_scene,
+                        render::render_csqc_entities,
+                        render::hide_engine_entities,
+                        scene::hide_view_model.run_if(csqc_draws_scene),
                     ),
                 )
                     .chain()
@@ -591,6 +590,22 @@ mod tests {
 
     use super::*;
     use crate::common::qc::{SsqcBuiltins, core_builtins::CORE_BUILTINS};
+
+    /// Systems with conflicting queries panic when they're initialised (Bevy's B0001), which only
+    /// happens once the app runs.
+    #[test]
+    fn scene_systems_have_no_conflicting_queries() {
+        fn init<M>(world: &mut World, system: impl IntoSystem<(), (), M>) {
+            let mut system = IntoSystem::into_system(system);
+            system.initialize(world);
+        }
+        let mut world = World::new();
+        init(&mut world, scene::apply_csqc_scene);
+        init(&mut world, scene::hide_view_model);
+        init(&mut world, render::render_csqc_entities);
+        init(&mut world, render::hide_engine_entities);
+        init(&mut world, draw::render_csqc_2d);
+    }
 
     #[test]
     fn mode_is_detected_from_entry_points() {

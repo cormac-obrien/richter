@@ -731,6 +731,11 @@ impl Connection {
         self.client_state.as_ref()
     }
 
+    /// The state of the current level, if there is one.
+    pub fn client_state_mut(&mut self) -> Option<&mut ClientState> {
+        self.client_state.as_mut()
+    }
+
     fn handle_signon(
         &mut self,
         new_stage: SignOnStage,

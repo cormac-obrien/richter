@@ -90,7 +90,9 @@ impl HostCache {
     }
 }
 
-fn with_cache<O>(f: impl FnOnce(&mut HostCache) -> O) -> Result<O, bevy_mod_scripting::bindings::InteropError> {
+fn with_cache<O>(
+    f: impl FnOnce(&mut HostCache) -> O,
+) -> Result<O, bevy_mod_scripting::bindings::InteropError> {
     with_vm_ctx(|ctx| {
         let mut entity = ctx.world.entity_mut(ctx.root);
         let mut entry = entity.entry::<HostCache>().or_default();

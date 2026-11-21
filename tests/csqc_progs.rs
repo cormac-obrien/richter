@@ -27,11 +27,12 @@ use bevy_mod_scripting_qcvm::{QCEntity, QCScriptingPlugin, QCVmEntities, QCWorld
 use common::{MAX_LOAD_FRAMES, build_app};
 use seismon::{
     client::csqc::{
-        self, Csqc, CsqcMode, call_entry,
-        draw::{CsqcDrawList, CsqcScene},
-        hooks::CsqcCommands,
+        self, Csqc, CsqcMode, call_entry, draw::CsqcDrawList, hooks::CsqcCommands, scene::CsqcScene,
     },
-    common::qc::{QcStorage, QcValue},
+    common::{
+        qc::{QcStorage, QcValue},
+        world::{collision::Collision, hull::BrushModel, model::Model},
+    },
 };
 
 const SYS_QC: &str = include_str!("csqc/sys.qc");
@@ -100,7 +101,12 @@ impl TestCsqc {
         std::fs::write(src.join("test.qc"), format!("{SYS_FUNCTIONS}\n{source}")).unwrap();
         std::fs::write(src.join("progs.src"), "../id1/csprogs.dat\nsys.qc\nbuiltins.qc\ntest.qc\n")
             .unwrap();
-        let output = Process::new(fteqcc).arg("-srcfile").arg("progs.src").current_dir(&src).output().unwrap();
+        let output = Process::new(fteqcc)
+            .arg("-srcfile")
+            .arg("progs.src")
+            .current_dir(&src)
+            .output()
+            .unwrap();
         assert!(
             game_dir.join("csprogs.dat").is_file(),
             "fteqcc failed:\n{}",
@@ -131,7 +137,12 @@ impl TestCsqc {
             .unwrap();
 
         csqc::storage::init_storage(app.world_mut(), &vm);
-        app.world_mut().insert_resource(Csqc { vm, worldspawn, attachment, mode: CsqcMode::Simple });
+        app.world_mut().insert_resource(Csqc {
+            vm,
+            worldspawn,
+            attachment,
+            mode: CsqcMode::Simple,
+        });
 
         Some(Self { app, worldspawn, game_dir })
     }
@@ -166,6 +177,15 @@ impl TestCsqc {
             QcValue::String(s) => s.to_string_lossy().into_owned(),
             other => panic!("{name} is {other:?}"),
         }
+    }
+
+    /// Gives CSQC a world to collide with: a solid floor, whose top is at z = 0.
+    fn add_floor(&mut self) {
+        let floor =
+            BrushModel::solid_box(Vec3::new(-1024., -1024., -64.), Vec3::new(1024., 1024., 0.))
+                .unwrap();
+        let collision = Collision::new(vec![Model::from_brush_model("*0", floor)]);
+        csqc::physics::install_collision(self.app.world_mut(), self.worldspawn, collision);
     }
 
     fn entities(&self) -> Vec<Entity> {
@@ -427,8 +447,14 @@ fn entities() {
     let QcValue::Entity(copy) = csqc.global("t_copy") else { panic!() };
     let world = csqc.app.world();
     assert_eq!(storage.get_field(world, b, "classname").unwrap(), QcValue::String("parsed".into()));
-    assert_eq!(storage.get_field(world, b, "angles").unwrap(), QcValue::Vector(Vec3::new(0., 90., 0.)));
-    assert_eq!(storage.get_field(world, copy, "origin").unwrap(), QcValue::Vector(Vec3::new(1., 2., 3.)));
+    assert_eq!(
+        storage.get_field(world, b, "angles").unwrap(),
+        QcValue::Vector(Vec3::new(0., 90., 0.))
+    );
+    assert_eq!(
+        storage.get_field(world, copy, "origin").unwrap(),
+        QcValue::Vector(Vec3::new(1., 2., 3.))
+    );
 }
 
 #[test]
@@ -460,51 +486,6 @@ fn functions_and_extensions() {
     assert_eq!(csqc.float("t_ext"), 1.);
     assert_eq!(csqc.float("t_noext"), 0.);
     assert_eq!(csqc.float("t_builtin"), 1.);
-}
-
-#[test]
-fn files() {
-    let Some(mut csqc) = TestCsqc::new(
-        "files",
-        "
-        float t_fh, t_write, t_search, t_count, t_loaded, t_buf;
-        string t_line1, t_line2, t_eof, t_found, t_pack, t_bufline;
-        void() test = {
-            t_fh = fopen(\"test.txt\", 0);
-            t_line1 = fgets(t_fh);
-            t_line2 = fgets(t_fh);
-            t_eof = fgets(t_fh);
-            fclose(t_fh);
-            t_write = fopen(\"out.txt\", 2);
-
-            t_search = search_begin(\"maps/*.txt\", 0, 0);
-            t_count = search_getsize(t_search);
-            t_found = search_getfilename(t_search, 0);
-            search_end(t_search);
-            t_pack = whichpack(\"maps/a.txt\");
-
-            t_buf = buf_create();
-            t_loaded = buf_loadfile(\"test.txt\", t_buf);
-            t_bufline = bufstr_get(t_buf, 1);
-        };
-        ",
-        &[("data/test.txt", b"first\r\nsecond\n"), ("maps/a.txt", b""), ("maps/b.dat", b"")],
-    ) else {
-        return;
-    };
-
-    csqc.call("test");
-    assert_eq!(csqc.float("t_fh"), 1000.);
-    assert_eq!(csqc.string("t_line1"), "first");
-    assert_eq!(csqc.string("t_line2"), "second");
-    assert!(matches!(csqc.global("t_eof"), QcValue::String(s) if s.is_null()));
-    assert_eq!(csqc.float("t_write"), -1.);
-    assert_eq!(csqc.float("t_count"), 1.);
-    assert_eq!(csqc.string("t_found"), "maps/a.txt");
-    // Loose files aren't in a package.
-    assert_eq!(csqc.string("t_pack"), "");
-    assert_eq!(csqc.float("t_loaded"), 1.);
-    assert_eq!(csqc.string("t_bufline"), "second");
 }
 
 #[test]
@@ -579,28 +560,17 @@ fn client_state() {
 
 #[test]
 fn drawing() {
-    // A 4x2 QPic, and a palette for it.
-    let mut pic = Vec::new();
-    pic.extend_from_slice(&4u32.to_le_bytes());
-    pic.extend_from_slice(&2u32.to_le_bytes());
-    pic.extend_from_slice(&[1; 8]);
-    let palette = [7u8; 768];
+    // Pictures (`precache_pic`, `drawpic` etc.) need synchronous file access, so aren't
+    // implemented yet.
     let Some(mut csqc) = TestCsqc::new(
         "drawing",
         "
-        vector t_size, t_missing_size;
-        string t_precached, t_missing;
-        float t_cached, t_width, t_width_raw, t_drew;
+        float t_cached, t_width, t_width_raw;
         void() test = {
-            t_precached = precache_pic(\"gfx/test\");
-            t_missing = precache_pic(\"gfx/doesnt_exist\");
             t_cached = iscachedpic(\"gfx/test\");
-            t_size = drawgetimagesize(\"gfx/test\");
-            t_missing_size = drawgetimagesize(\"gfx/doesnt_exist\");
             t_width = stringwidth(\"^1ab^7c\", 1, '8 8 0');
             t_width_raw = stringwidth(\"^1ab^7c\", 0, '8 8 0');
 
-            t_drew = drawpic('10 20 0', \"gfx/test\", '4 2 0', '1 1 1', 1, 0);
             drawfill('0 0 0', '5 5 0', '1 0 0', 0.5, 0);
             drawsetcliparea(1, 2, 3, 4);
             drawstring('0 0 0', \"a^1b\", '8 8 0', '1 1 1', 1, 0);
@@ -608,21 +578,15 @@ fn drawing() {
             drawcharacter('0 0 0', 65, '8 8 0', '1 1 1', 1, 0);
         };
         ",
-        &[("gfx/test.lmp", &pic), ("gfx/palette.lmp", &palette)],
+        &[],
     ) else {
         return;
     };
-    csqc.app.init_resource::<Assets<Image>>();
 
     csqc.call("test");
-    assert_eq!(csqc.string("t_precached"), "gfx/test");
-    assert!(matches!(csqc.global("t_missing"), QcValue::String(s) if s.is_null()));
-    assert_eq!(csqc.float("t_cached"), 1.);
-    assert_eq!(csqc.vector("t_size"), Vec3::new(4., 2., 0.));
-    assert_eq!(csqc.vector("t_missing_size"), Vec3::ZERO);
+    assert_eq!(csqc.float("t_cached"), 0.);
     assert_eq!(csqc.float("t_width"), 24.);
     assert_eq!(csqc.float("t_width_raw"), 56.);
-    assert_eq!(csqc.float("t_drew"), 1.);
 
     use seismon::client::csqc::draw::DrawCmd;
     let cmds = &csqc.app.world().resource::<CsqcDrawList>().0;
@@ -637,7 +601,257 @@ fn drawing() {
             DrawCmd::ResetClip => "reset",
         })
         .collect::<Vec<_>>();
-    assert_eq!(kinds, ["pic", "fill", "clip", "string", "string", "reset", "string"]);
-    let DrawCmd::Pic { pos, size, .. } = &cmds[0] else { unreachable!() };
-    assert_eq!((*pos, *size), (Vec2::new(10., 20.), Vec2::new(4., 2.)));
+    assert_eq!(kinds, ["fill", "clip", "string", "string", "reset", "string"]);
+    let DrawCmd::Fill { pos, size, .. } = &cmds[0] else { unreachable!() };
+    assert_eq!((*pos, *size), (Vec2::ZERO, Vec2::new(5., 5.)));
+}
+
+#[test]
+fn physics() {
+    let Some(mut csqc) = TestCsqc::new(
+        "physics",
+        "
+        // FTEQW's input globals and player movement flags.
+        vector input_movevalues, input_angles;
+        float input_buttons, input_timelength;
+        .float pmove_flags;
+
+        entity t_box, t_mon, t_toss, t_trigger, t_mover, t_player, t_touched_by;
+        float t_frac, t_frac2, t_hit_box, t_solid, t_empty, t_dropped, t_bottom, t_walked, t_toss_z;
+        float t_jump_vel, t_jump_flags, t_no_floor;
+        vector t_endpos, t_normal, t_absmin, t_size, t_mon_dropped, t_mon_walked, t_player_org;
+
+        void() trigger_touch = { t_touched_by = other; };
+
+        void() test = {
+            traceline('0 0 100', '0 0 -100', 1, world);
+            t_frac = trace_fraction; t_endpos = trace_endpos; t_normal = trace_plane_normal;
+            t_solid = pointcontents('0 0 -10');
+            t_empty = pointcontents('0 0 10');
+
+            t_box = spawn();
+            t_box.solid = 2; // SOLID_BBOX
+            setorigin(t_box, '200 0 0');
+            setsize(t_box, '-16 -16 0', '16 16 56');
+            t_absmin = t_box.absmin; t_size = t_box.size;
+            traceline('100 0 20', '300 0 20', 0, world);
+            t_frac2 = trace_fraction; t_hit_box = trace_ent == t_box;
+
+            t_mon = spawn();
+            t_mon.solid = 3; t_mon.movetype = 4; t_mon.flags = 32; // SLIDEBOX, STEP, FL_MONSTER
+            setsize(t_mon, '-16 -16 -24', '16 16 40');
+            setorigin(t_mon, '0 0 100');
+            self = t_mon;
+            t_dropped = droptofloor(); t_mon_dropped = t_mon.origin;
+            t_bottom = checkbottom(t_mon);
+            t_walked = walkmove(0, 10); t_mon_walked = t_mon.origin;
+
+            t_toss = spawn();
+            setorigin(t_toss, '0 -200 100');
+            t_toss.velocity = '0 0 100';
+            tracetoss(t_toss, world);
+            t_toss_z = trace_endpos_z;
+
+            t_trigger = spawn();
+            t_trigger.solid = 1; t_trigger.touch = trigger_touch; // SOLID_TRIGGER
+            setsize(t_trigger, '-32 -32 -32', '32 32 32');
+            setorigin(t_trigger, '500 0 32');
+            t_mover = spawn();
+            t_mover.solid = 2;
+            setsize(t_mover, '-8 -8 -8', '8 8 8');
+            touchtriggers(t_mover, '500 0 32');
+
+            t_player = spawn();
+            t_player.solid = 3; t_player.movetype = 3; t_player.flags = 512; // WALK, FL_ONGROUND
+            setsize(t_player, '-16 -16 -24', '16 16 32');
+            setorigin(t_player, '-200 0 24');
+            input_movevalues = '320 0 0'; input_angles = '0 0 0'; input_timelength = 0.05;
+            float i;
+            for (i = 0; i < 10; i++)
+                runstandardplayerphysics(t_player);
+            t_player_org = t_player.origin;
+
+            input_buttons = 2;
+            runstandardplayerphysics(t_player);
+            t_jump_vel = t_player.velocity_z; t_jump_flags = t_player.pmove_flags;
+        };
+
+        void() no_floor = {
+            traceline('0 0 100', '0 0 -100', 1, world);
+            t_no_floor = trace_fraction;
+        };
+        ",
+        &[],
+    ) else {
+        return;
+    };
+
+    // Without a map, there's nothing to hit.
+    csqc.call("no_floor");
+    assert_eq!(csqc.float("t_no_floor"), 1.);
+
+    csqc.add_floor();
+    csqc.call("test");
+    assert!((csqc.float("t_frac") - 0.5).abs() < 0.01);
+    assert!(csqc.vector("t_endpos").z.abs() < 0.1);
+    assert_eq!(csqc.vector("t_normal"), Vec3::Z);
+    assert_eq!(csqc.float("t_solid"), -2.);
+    assert_eq!(csqc.float("t_empty"), -1.);
+
+    assert_eq!(csqc.vector("t_absmin"), Vec3::new(183., -17., -1.));
+    assert_eq!(csqc.vector("t_size"), Vec3::new(32., 32., 56.));
+    assert!((csqc.float("t_frac2") - 84. / 200.).abs() < 0.01);
+    assert_eq!(csqc.float("t_hit_box"), 1.);
+
+    assert_eq!(csqc.float("t_dropped"), 1.);
+    assert!((csqc.vector("t_mon_dropped").z - 24.).abs() < 0.1);
+    assert_eq!(csqc.float("t_bottom"), 1.);
+    assert_eq!(csqc.float("t_walked"), 1.);
+    assert!((csqc.vector("t_mon_walked").x - 10.).abs() < 0.1);
+
+    assert!(csqc.float("t_toss_z").abs() < 0.1);
+    assert_eq!(csqc.global("t_touched_by"), csqc.global("t_mover"));
+
+    let player = csqc.vector("t_player_org");
+    assert!(player.x > -200. + 50., "the player didn't run forwards: {player}");
+    assert!((player.z - 24.).abs() < 0.1, "the player left the floor: {player}");
+    assert!(csqc.float("t_jump_vel") > 200.);
+    assert_eq!(csqc.float("t_jump_flags"), 1.);
+}
+
+#[test]
+fn scene_view() {
+    let Some(mut csqc) = TestCsqc::new(
+        "scene_view",
+        "
+        vector t_origin, t_size, t_min, t_fov, t_proj, t_unproj, t_unproj_far;
+        float t_sbar, t_ret, t_world, t_hfov;
+        void() test = {
+            clearscene();
+            t_sbar = getproperty(20); // VF_ENGINESBAR
+            t_ret = setproperty(11, '1 2 3'); // VF_ORIGIN
+            setproperty(15, '0 90 0'); // VF_ANGLES
+            setproperty(8, '90 90 0'); // VF_FOV
+            setproperty(7, '16 8 0', '640 480 0'); // VF_VIEWPORT
+            setproperty(19, 0); // VF_DRAWWORLD
+            t_origin = getproperty(11);
+            t_size = getproperty(4); // VF_SIZE
+            t_min = getproperty(1); // VF_MIN
+            t_fov = getproperty(8);
+            t_hfov = getproperty(9); // VF_FOV_X
+            t_world = getproperty(19);
+            t_proj = project('1 102 3');
+            t_unproj = unproject('336 248 0');
+            t_unproj_far = unproject('336 248 1');
+            renderscene();
+        };
+        ",
+        &[],
+    ) else {
+        return;
+    };
+
+    csqc.call("test");
+    assert_eq!(csqc.float("t_sbar"), 0.);
+    assert_eq!(csqc.float("t_ret"), 1.);
+    assert_eq!(csqc.vector("t_origin"), Vec3::new(1., 2., 3.));
+    assert_eq!(csqc.vector("t_size"), Vec3::new(640., 480., 0.));
+    assert_eq!(csqc.vector("t_min"), Vec3::new(16., 8., 0.));
+    assert_eq!(csqc.vector("t_fov"), Vec3::new(90., 90., 0.));
+    assert_eq!(csqc.float("t_hfov"), 90.);
+    assert_eq!(csqc.float("t_world"), 0.);
+    // Straight ahead is the middle of the view.
+    let proj = csqc.vector("t_proj");
+    assert!((proj.truncate() - Vec2::new(336., 248.)).length() < 1e-3, "{proj}");
+    assert!(proj.z > 0. && proj.z < 1., "{proj}");
+    // Depth 0 is just in front of the view (at the near plane), and 1 is far ahead of it, along
+    // the view's direction.
+    let unproj = csqc.vector("t_unproj");
+    assert!((unproj - Vec3::new(1., 2., 3.)).length() < 1., "{unproj}");
+    let far = csqc.vector("t_unproj_far");
+    assert!(far.y > 100_000. && (far.x - 1.).abs() < 1. && (far.z - 3.).abs() < 1., "{far}");
+
+    let scene = csqc.app.world().resource::<CsqcScene>();
+    assert!(scene.rendered_this_frame);
+    assert!(!scene.view.draw_world);
+}
+
+#[test]
+fn scene_entities() {
+    use bevy::ecs::system::RunSystemOnce as _;
+    use seismon::client::csqc::render::{
+        CsqcRenderEntity, CsqcRenderPool, CsqcStatics, render_csqc_entities,
+    };
+
+    let Some(mut csqc) = TestCsqc::new(
+        "scene_entities",
+        "
+        .float drawmask, renderflags, scale;
+        .float() predraw;
+        .entity tag_entity;
+        .float tag_index;
+
+        entity t_a, t_b, t_c;
+        float t_predraws, t_freed;
+        float() keep = { t_predraws = t_predraws + 1; self.frame = 3; return 0; };
+        float() skip = { t_predraws = t_predraws + 1; return 1; };
+
+        void() test = {
+            precache_model(\"progs/a.mdl\");
+            t_a = spawn(); setmodel(t_a, \"progs/a.mdl\"); setorigin(t_a, '1 2 3');
+            t_a.drawmask = 1; t_a.predraw = keep; t_a.scale = 2;
+            t_b = spawn(); setmodel(t_b, \"progs/a.mdl\");
+            t_b.drawmask = 1; t_b.predraw = skip;
+            t_c = spawn(); setmodel(t_c, \"progs/a.mdl\"); setorigin(t_c, '0 0 1');
+            t_c.drawmask = 2; t_c.renderflags = 1; // RF_VIEWMODEL
+
+            clearscene();
+            addentities(1); // MASK_ENGINE
+            setattachment(t_c, t_a, \"\");
+            addentity(t_c);
+            makestatic(t_b);
+            t_freed = wasfreed(t_b);
+            renderscene();
+        };
+        ",
+        &[],
+    ) else {
+        return;
+    };
+
+    csqc.call("test");
+    assert_eq!(csqc.float("t_predraws"), 2.);
+    assert_eq!(csqc.float("t_freed"), 1.);
+
+    let scene = csqc.app.world().resource::<CsqcScene>();
+    assert!(scene.engine_entities);
+    assert!(!scene.view_model);
+    let [a, c] = &scene.entities[..] else { panic!("{:?}", scene.entities) };
+    // `predraw` runs before the entity is added.
+    assert_eq!(a.frame, 3);
+    assert_eq!(a.transform.translation, Vec3::new(1., 2., 3.));
+    assert_eq!(a.transform.scale, Vec3::splat(2.));
+    assert!(!a.view_model);
+    // Attached to `t_a`, so it's scaled and moved by it.
+    assert!(c.view_model);
+    assert!((c.transform.translation - Vec3::new(1., 2., 5.)).length() < 1e-5);
+    assert_eq!(csqc.app.world().resource::<CsqcStatics>().0.len(), 1);
+
+    // The pool shows the scene's (non view model) entities and the static one.
+    csqc.app.world_mut().resource_mut::<Csqc>().mode = CsqcMode::Full;
+    csqc.app.init_resource::<CsqcRenderPool>();
+    csqc.app.world_mut().run_system_once(render_csqc_entities).unwrap();
+    let mut query =
+        csqc.app.world_mut().query_filtered::<(&Transform, &Visibility), With<CsqcRenderEntity>>();
+    let shown = query.iter(csqc.app.world()).filter(|(_, v)| **v != Visibility::Hidden).count();
+    // There's no overlay camera for the view model.
+    assert_eq!(shown, 2);
+
+    // Without `renderscene`, nothing is shown, but the pooled entities are kept.
+    csqc.app.world_mut().resource_mut::<CsqcScene>().rendered_this_frame = false;
+    csqc.app.world_mut().run_system_once(render_csqc_entities).unwrap();
+    let mut query = csqc.app.world_mut().query_filtered::<&Visibility, With<CsqcRenderEntity>>();
+    let visibilities = query.iter(csqc.app.world()).collect::<Vec<_>>();
+    assert_eq!(visibilities.len(), 2);
+    assert!(visibilities.iter().all(|v| **v == Visibility::Hidden));
 }

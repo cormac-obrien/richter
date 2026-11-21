@@ -178,10 +178,7 @@ inherits = "dev"
 panic = "abort"
 opt-level = 3
 
-[profile.dev]
-opt-level = 1
-
-[profile.dev.package.bevy]
+[profile.dev.package."*"]
 opt-level = 3
 
 # `bevy_seedling`'s Bevy 0.20 branch (CorvusPrudens/bevy_seedling#137) needs the unreleased

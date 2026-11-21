@@ -79,18 +79,12 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
             let r = f64::from(v).ln();
             (if builtin_argc() > 1 { r / f64::from(base).ln() } else { r }) as f32
         })
-        .register(
-            "min",
-            |a: f32, b: f32, c: f32, d: f32, e: f32, f: f32, g: f32, h: f32| {
-                min_max(&[a, b, c, d, e, f, g, h], builtin_argc(), false)
-            },
-        )
-        .register(
-            "max",
-            |a: f32, b: f32, c: f32, d: f32, e: f32, f: f32, g: f32, h: f32| {
-                min_max(&[a, b, c, d, e, f, g, h], builtin_argc(), true)
-            },
-        )
+        .register("min", |a: f32, b: f32, c: f32, d: f32, e: f32, f: f32, g: f32, h: f32| {
+            min_max(&[a, b, c, d, e, f, g, h], builtin_argc(), false)
+        })
+        .register("max", |a: f32, b: f32, c: f32, d: f32, e: f32, f: f32, g: f32, h: f32| {
+            min_max(&[a, b, c, d, e, f, g, h], builtin_argc(), true)
+        })
         .register("bound", bound)
         .register("mod", modulo)
         .register("bitshift", bitshift)

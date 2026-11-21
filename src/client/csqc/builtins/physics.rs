@@ -30,7 +30,7 @@ use crate::{
         },
     },
     server::{
-        MoveCmd, accelerate, is_liquid,
+        MoveCmd, accelerate,
         math::{AngleVectors, angle_vectors},
         quake_contents, water_move,
     },
@@ -81,7 +81,6 @@ fn set_trace_globals(
 }
 
 /// Traces a box for `traceline` and `tracebox`, ignoring `ignore` (unless it's `world`).
-#[expect(clippy::too_many_arguments)]
 fn trace_box(
     ctx: &mut QcVmCtx<'_>,
     start: Vec3,
@@ -492,10 +491,4 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
             result
         })
     });
-}
-
-/// `is_liquid` is re-exported for the effects builtins.
-#[allow(dead_code)]
-fn _uses() -> fn(crate::common::world::hull::BspLeafContents) -> bool {
-    is_liquid
 }

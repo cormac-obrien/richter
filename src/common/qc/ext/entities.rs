@@ -100,9 +100,10 @@ fn field_def(ctx: &QcVmCtx<'_>, index: f32) -> Result<Option<(String, u16, VmTyp
     if index < 0. {
         return Ok(None);
     }
-    Ok(vm.field_defs().get(index as usize).map(|def| {
-        (def.name.to_string_lossy().into_owned(), def.offset, def.type_)
-    }))
+    Ok(vm
+        .field_defs()
+        .get(index as usize)
+        .map(|def| (def.name.to_string_lossy().into_owned(), def.offset, def.type_)))
 }
 
 /// A field value as text, like FTEQW's `PR_UglyValueString`: numbers as they'd be written,
@@ -121,7 +122,11 @@ pub fn value_string(ctx: &QcVmCtx<'_>, value: &QcValue) -> Result<Vec<u8>, Inter
 }
 
 /// Parses a field value of type `kind` from text (the reverse of [`value_string`]).
-pub fn parse_value(ctx: &QcVmCtx<'_>, kind: Type, s: &[u8]) -> Result<Option<QcValue>, InteropError> {
+pub fn parse_value(
+    ctx: &QcVmCtx<'_>,
+    kind: Type,
+    s: &[u8],
+) -> Result<Option<QcValue>, InteropError> {
     Ok(Some(match kind {
         Type::Float => QcValue::Float(strings::atof(s)),
         Type::Vector => QcValue::Vector(strings::stov(s)),

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy_mod_scripting::bindings::InteropError;
-use bevy_mod_scripting_qcvm::{QCFunction, QCVmContext};
+use bevy_mod_scripting_qcvm::{QCFunction, QCString, QCVmContext};
 use bevy_trenchbroom::bsp::Bsp;
 
 use super::storage::{CsqcEdict, CsqcEdicts, CsqcFields, CsqcStorage, csqc_storage};
@@ -52,6 +52,33 @@ pub fn collision_for_bsp(bsp: &Bsp) -> Result<Collision, CollisionError> {
         return Err(CollisionError::with_msg("The map has no models"));
     }
     Ok(Collision::new(models))
+}
+
+/// Gives the CSQC VM with worldspawn `root` its collision, and makes its `world` entity the world
+/// model (solid, with model index 1), like FTEQW's `CSQC_WorldLoaded`. Like Quake's server world,
+/// it's also `MOVETYPE_PUSH`, which [`Collision`] requires of brush entities.
+pub fn install_collision(world: &mut World, root: Entity, collision: Collision) {
+    let bounds = collision.models().get(1).map(|model| (model.min(), model.max()));
+    world.entity_mut(root).insert(CsqcCollision(collision));
+
+    let Some(storage) = csqc_storage(world, root) else {
+        return;
+    };
+    let model = super::models::model_name(world, root, 1).unwrap_or_default();
+    let hot = storage.hot().clone();
+    let Some(mut fields) = world.get_mut::<CsqcFields>(root) else {
+        return;
+    };
+    fields.set_float(hot.solid, EntitySolid::Bsp as i32 as f32);
+    fields.set_float(hot.movetype, MoveKind::Push as i32 as f32);
+    fields.set_float(hot.modelindex, 1.);
+    let (min, max) = bounds.unwrap_or_default();
+    fields.set_vec3(hot.mins, min);
+    fields.set_vec3(hot.maxs, max);
+    fields.set_vec3(hot.size, max - min);
+    fields.set_vec3(hot.absmin, min);
+    fields.set_vec3(hot.absmax, max);
+    fields.set_string(storage.field_slot("model"), QCString::from(model.as_str()));
 }
 
 /// CSQC's entities, for [`Collision`].

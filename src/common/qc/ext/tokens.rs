@@ -36,8 +36,13 @@ fn set_tokens(ctx: &mut QcVmCtx<'_>, tokens: Vec<Token>) -> f32 {
 }
 
 /// Runs `f` with the calling VM's token at `index`.
-fn with_token<O>(index: f32, f: impl FnOnce(Option<&Token>) -> O) -> Result<O, bevy_mod_scripting::bindings::InteropError> {
-    with_vm_ctx(|ctx| Ok(f(ctx.world.get::<QcTokens>(ctx.root).and_then(|tokens| tokens.get(index)))))
+fn with_token<O>(
+    index: f32,
+    f: impl FnOnce(Option<&Token>) -> O,
+) -> Result<O, bevy_mod_scripting::bindings::InteropError> {
+    with_vm_ctx(|ctx| {
+        Ok(f(ctx.world.get::<QcTokens>(ctx.root).and_then(|tokens| tokens.get(index))))
+    })
 }
 
 pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
@@ -47,17 +52,12 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
     .register("tokenize_console", |s: S| {
         with_vm_ctx(|ctx| Ok(set_tokens(ctx, text::tokenize(string(&s), true))))
     })
-    .register(
-        "tokenizebyseparator",
-        |s: S, a: S, b: S, c: S, d: S, e: S, f: S, g: S| {
-            let separators = [&a, &b, &c, &d, &e, &f, &g];
-            let count = builtin_argc().saturating_sub(1).min(separators.len());
-            let separators = separators[..count].iter().map(|s| string(s)).collect::<Vec<_>>();
-            with_vm_ctx(|ctx| {
-                Ok(set_tokens(ctx, text::tokenize_by_separator(string(&s), &separators)))
-            })
-        },
-    )
+    .register("tokenizebyseparator", |s: S, a: S, b: S, c: S, d: S, e: S, f: S, g: S| {
+        let separators = [&a, &b, &c, &d, &e, &f, &g];
+        let count = builtin_argc().saturating_sub(1).min(separators.len());
+        let separators = separators[..count].iter().map(|s| string(s)).collect::<Vec<_>>();
+        with_vm_ctx(|ctx| Ok(set_tokens(ctx, text::tokenize_by_separator(string(&s), &separators))))
+    })
     .register("argv", |index: f32| {
         with_token(index, |token| match token {
             Some(token) => qc_string(&token.text),

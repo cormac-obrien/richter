@@ -333,7 +333,7 @@ pub fn digest_hex(digest: &[u8], data: &[u8]) -> Option<String> {
         ("SHA256", sha2::Sha256::digest),
         ("SHA384", sha2::Sha384::digest),
         ("SHA512", sha2::Sha512::digest),
-        ("CRC16", |data| format!("{:04x}", crc16(data))),
+        ("CRC16", |data| crc16(data).to_be_bytes()),
     ];
 
     None

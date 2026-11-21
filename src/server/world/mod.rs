@@ -17,11 +17,11 @@
 
 pub mod entity;
 
-pub use crate::common::world::{hull, model, phys};
 pub use self::{
     entity::{EntityError, EntityFlags, EntitySolid},
     phys::{MoveKind, Trace, TraceEnd, TraceEndKind, TraceStart},
 };
+pub use crate::common::world::{hull, model, phys};
 
 use bevy::prelude::*;
 
@@ -66,8 +66,9 @@ impl CollisionEntities for ServerEnts {
     }
 
     fn get(&self, world: &World, entity: Entity) -> Result<CollisionEntity, CollisionError> {
-        let phys =
-            world.get::<EntPhysics>(entity).ok_or_else(|| CollisionError::no_such_entity(entity))?;
+        let phys = world
+            .get::<EntPhysics>(entity)
+            .ok_or_else(|| CollisionError::no_such_entity(entity))?;
         Ok(CollisionEntity {
             solid: phys.solid,
             movetype: phys.movetype,
@@ -80,7 +81,9 @@ impl CollisionEntities for ServerEnts {
             flags: phys.flags(),
             owner: world.get::<EntAi>(entity).map(|ai| ai.owner),
             modelindex: world.get::<EntRender>(entity).map(|render| render.modelindex),
-            has_touch: world.get::<EntCallbacks>(entity).map(|callbacks| !callbacks.touch.is_null()),
+            has_touch: world
+                .get::<EntCallbacks>(entity)
+                .map(|callbacks| !callbacks.touch.is_null()),
         })
     }
 
@@ -123,8 +126,10 @@ impl CollisionEntities for ServerEnts {
         entity: Entity,
         link: Option<usize>,
     ) -> Result<(), CollisionError> {
-        world.get_mut::<AreaLink>(entity).ok_or_else(|| CollisionError::no_such_entity(entity))?.0 =
-            link;
+        world
+            .get_mut::<AreaLink>(entity)
+            .ok_or_else(|| CollisionError::no_such_entity(entity))?
+            .0 = link;
         Ok(())
     }
 }

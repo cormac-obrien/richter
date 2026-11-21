@@ -186,7 +186,9 @@ fn push_int(
         b'u' => (Vec::new(), (value as u64).to_string()),
         b'o' => {
             let digits = format!("{:o}", value as u64);
-            let prefix = if flags.alternate && !digits.starts_with('0') { b"0".to_vec() } else {
+            let prefix = if flags.alternate && !digits.starts_with('0') {
+                b"0".to_vec()
+            } else {
                 Vec::new()
             };
             (prefix, digits)
@@ -416,9 +418,15 @@ mod tests {
     #[test]
     fn integers() {
         assert_eq!(fmt("%d %i", &[A::Float(3.7), A::Float(-2.)]), "3 -2");
-        assert_eq!(fmt("[%5d|%-5d|%05d]", &[A::Float(42.), A::Float(42.), A::Float(-42.)]), "[   42|42   |-0042]");
+        assert_eq!(
+            fmt("[%5d|%-5d|%05d]", &[A::Float(42.), A::Float(42.), A::Float(-42.)]),
+            "[   42|42   |-0042]"
+        );
         assert_eq!(fmt("%+d % d", &[A::Float(1.), A::Float(1.)]), "+1  1");
-        assert_eq!(fmt("%x %X %#x %o", &[A::Float(255.), A::Float(255.), A::Float(255.), A::Float(8.)]), "ff FF 0xff 10");
+        assert_eq!(
+            fmt("%x %X %#x %o", &[A::Float(255.), A::Float(255.), A::Float(255.), A::Float(8.)]),
+            "ff FF 0xff 10"
+        );
         assert_eq!(fmt("%.3d", &[A::Float(5.)]), "005");
         assert_eq!(fmt("%p", &[A::Float(255.)]), "000000ff");
     }
@@ -429,7 +437,10 @@ mod tests {
         assert_eq!(fmt("%.2f", &[A::Float(1.23456)]), "1.23");
         assert_eq!(fmt("%8.3f|", &[A::Float(-1.)]), "  -1.000|");
         assert_eq!(fmt("%e", &[A::Float(1234.5)]), "1.234500e+03");
-        assert_eq!(fmt("%g %g %g", &[A::Float(0.5), A::Float(100000.), A::Float(1000000.)]), "0.5 100000 1e+06");
+        assert_eq!(
+            fmt("%g %g %g", &[A::Float(0.5), A::Float(100000.), A::Float(1000000.)]),
+            "0.5 100000 1e+06"
+        );
         assert_eq!(fmt("%g", &[A::Float(0.0001)]), "0.0001");
         assert_eq!(fmt("%g", &[A::Float(0.00001)]), "1e-05");
         assert_eq!(fmt("%g", &[A::Float(0.)]), "0");
@@ -438,7 +449,10 @@ mod tests {
     #[test]
     fn vectors_strings_and_chars() {
         assert_eq!(fmt("%v", &[A::Vector([1., 2.5, -3.])]), "1 2.5 -3");
-        assert_eq!(fmt("[%5s|%-5s|%.2s]", &[A::String(b"ab"), A::String(b"ab"), A::String(b"abcd")]), "[   ab|ab   |ab]");
+        assert_eq!(
+            fmt("[%5s|%-5s|%.2s]", &[A::String(b"ab"), A::String(b"ab"), A::String(b"abcd")]),
+            "[   ab|ab   |ab]"
+        );
         assert_eq!(fmt("%S", &[A::String(b"a\"b")]), "\"a\\\"b\"");
         assert_eq!(fmt("%c%c", &[A::Float(104.), A::Float(105.)]), "hi");
     }
