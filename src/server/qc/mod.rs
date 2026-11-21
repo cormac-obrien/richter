@@ -41,11 +41,12 @@ pub struct LevelAttachment(pub bevy_mod_scripting::script::ScriptAttachment);
 /// Calls a QuakeC function.
 ///
 /// This is used for every call from the server into QuakeC, including from inside builtins (e.g.
-/// touch functions run by `walkmove`). Calling the null function does nothing, as at `HEAD` (where
-/// it ran function 0, which is just `DONE`).
+/// touch functions run by `walkmove`).
 pub fn call(world: &mut World, function: impl Into<FunctionRef>) -> Result<(), ServerError> {
     let function = function.into();
     if function == FunctionRef::Index(0) {
+        // TODO: This might actually be valid! Check against Quake and re-evaluate.
+        warn!("Tried to call the null function");
         return Ok(());
     }
 
@@ -62,7 +63,7 @@ pub fn call_fn(world: &mut World, function: QCFunction) -> Result<(), ServerErro
 
 /// The configuration of the server's VM, for the worldspawn that `progs.dat` is attached to.
 pub fn vm_config() -> QCVmConfig {
-    QCVmConfig::new::<SsqcBuiltins>(Quake1).with_options(VmOptions {
+    QCVmConfig::new::<SsqcBuiltins>(&Quake1).with_options(VmOptions {
         // `id1/progs.dat` relies on stale parameters: `ogre_smash12` calls `ai_charge()`
         // without its argument, so it gets whatever the last call left in `OFS_PARM0`.
         missing_arguments: MissingArguments::Stale,
