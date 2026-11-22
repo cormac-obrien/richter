@@ -13,6 +13,7 @@ use crate::client::{
 };
 
 use super::*;
+use crate::client::temp_entity::{BeamKey, TempEntityAssets, temp_entity_effects};
 
 /// Everything the server message handlers need access to.
 #[derive(SystemParam)]
@@ -28,6 +29,7 @@ pub struct ServerMsgCtx<'w, 's> {
     pub intermission: ResMut<'w, HudIntermission>,
     /// The loaded CSQC, which may handle some messages instead of the engine.
     pub csqc: Option<Res<'w, crate::client::csqc::Csqc>>,
+    pub temp_entity_assets: Option<Res<'w, TempEntityAssets>>,
 }
 
 impl ServerMsgCtx<'_, '_> {
@@ -285,11 +287,31 @@ impl ServerMsgCtx<'_, '_> {
             .write_message(ParticleEvent::from_particle_cmd(origin, direction, count, color));
     }
 
-    /// `svc_temp_entity`. Only the particles are handled so far: no beams, sounds or lights.
+    /// `svc_temp_entity`: particles, sounds and beams (but no dynamic lights).
     pub fn temp_entity(&mut self, temp_entity: &net::TempEntity) {
-        if let Some(event) = ParticleEvent::from_temp_entity(temp_entity) {
-            self.commands.write_message(event);
-        }
+        let Some(state) = self.conn.client_state.as_ref() else {
+            return;
+        };
+        // The player's own beams (the lightning gun) start at the player, like `CL_UpdateTEnts`.
+        let (key, follow) = match *temp_entity {
+            net::TempEntity::Beam { entity_id, .. } => {
+                let follow = (state.view.map(i32::from) == Some(i32::from(entity_id)))
+                    .then(|| state.server_entity_to_client_entity.get(&(entity_id as u16)))
+                    .flatten()
+                    .copied();
+                (BeamKey::Server(entity_id), follow)
+            }
+            net::TempEntity::Point { .. } => (BeamKey::Server(0), None),
+        };
+        let worldspawn = state.worldspawn;
+        temp_entity_effects(
+            temp_entity,
+            self.temp_entity_assets.as_deref(),
+            key,
+            follow,
+            &mut rand::rng(),
+        )
+        .write_commands(worldspawn, &mut self.commands);
     }
 
     pub fn stuff_text(&mut self, text: QString) {

@@ -299,7 +299,7 @@ mod systems {
         mut mixer: MessageWriter<MixerMessage>,
     ) {
         menu.reset();
-        mixer.write(MixerMessage::StartLocalSound(sounds.enter.clone()));
+        mixer.write(MixerMessage::StartLocalSound { src: sounds.enter.clone(), volume: 1. });
     }
 
     pub fn update_menu_visibility(

@@ -31,6 +31,22 @@ pub fn register_commands(app: &mut App) {
     });
 
     #[derive(Parser)]
+    #[command(name = "unbind", about = "Remove bindings from a key")]
+    struct Unbind {
+        from: String,
+    }
+
+    app.command(|In(Unbind { from }), mut game_input: ResMut<GameInput>| {
+        match game_input.unbind(&from[..]) {
+            Ok(_) => {
+                debug!("Unbound {from:?}");
+                ExecResult::default()
+            }
+            Err(e) => format!("Bind failed: {e}").into(),
+        }
+    });
+
+    #[derive(Parser)]
     #[command(name = "unbindall", about = "Delete all keybindings")]
     struct UnbindAll;
 

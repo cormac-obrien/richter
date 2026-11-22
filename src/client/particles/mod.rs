@@ -247,12 +247,17 @@ impl Plugin for ParticlesPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(HanabiPlugin)
             .add_message::<ParticleEvent>()
+            .add_message::<trails::TrailEvent>()
             .add_systems(Startup, setup)
             .add_systems(Update, update_lut)
             .add_systems(
                 PostUpdate,
                 (
-                    (spawn_particle_effects, trails::spawn_trail_emitters)
+                    (
+                        spawn_particle_effects,
+                        trails::spawn_trail_emitters,
+                        trails::spawn_one_shot_trails,
+                    )
                         .before(EffectSystems::TickSpawners)
                         // So new emitters have a valid `GlobalTransform` for
                         // `update_view_properties`.

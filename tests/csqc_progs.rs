@@ -855,3 +855,55 @@ fn scene_entities() {
     assert_eq!(visibilities.len(), 2);
     assert!(visibilities.iter().all(|v| **v == Visibility::Hidden));
 }
+
+#[test]
+fn sounds() {
+    use bevy_seedling::prelude::AudioSample;
+    use seismon::client::{
+        csqc::builtins::sound::CsqcSounds,
+        sound::{MixerMessage, StartSound},
+    };
+
+    let Some(mut csqc) = TestCsqc::new(
+        "sounds",
+        "
+        entity t_ent;
+        string t_precached;
+        void() test = {
+            t_precached = precache_sound(\"misc/a.wav\");
+            t_ent = spawn();
+            sound(t_ent, 2, \"misc/a.wav\", 0.5, 2);
+            localsound(\"misc/b.wav\", 0, 0.25);
+            SetListener('1 2 3', '0 1 0', '1 0 0', '0 0 1');
+        };
+        ",
+        &[],
+    ) else {
+        return;
+    };
+    csqc.app.add_message::<MixerMessage>().init_asset::<AudioSample>();
+
+    csqc.call("test");
+    assert_eq!(csqc.string("t_precached"), "misc/a.wav");
+    let QcValue::Entity(ent) = csqc.global("t_ent") else { panic!() };
+
+    let messages = csqc.app.world().resource::<Messages<MixerMessage>>();
+    let messages = messages.iter_current_update_messages().collect::<Vec<_>>();
+    let [
+        MixerMessage::StartSound(StartSound { entity, ent_channel, volume, attenuation, .. }),
+        MixerMessage::StartLocalSound { volume: local_volume, .. },
+    ] = &messages[..]
+    else {
+        panic!("{messages:?}")
+    };
+    assert_eq!((*entity, *ent_channel, *volume, *attenuation), (ent, 2, 0.5, 2.));
+    assert_eq!(*local_volume, 0.25);
+
+    // Both sounds were precached, once each.
+    let root = csqc.worldspawn;
+    assert_eq!(csqc.app.world().get::<CsqcSounds>(root).unwrap().len(), 2);
+
+    let listener = csqc.app.world().resource::<CsqcScene>().listener.unwrap();
+    assert_eq!(listener.origin, Vec3::new(1., 2., 3.));
+    assert_eq!(listener.forward, Vec3::Y);
+}

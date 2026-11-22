@@ -160,18 +160,17 @@ impl TempEntity {
                             _ => unreachable!(),
                         };
 
-                        // write code
                         writer.write_u8(code as u8)?;
+                        write_coord_vector3(writer, origin)?;
                     }
                     PointEntityKind::ColorExplosion { color_start, color_len } => {
-                        // write code and colors
+                        // `TE_EXPLOSION2`: the colours come after the origin.
                         writer.write_u8(Code::ColorExplosion as u8)?;
+                        write_coord_vector3(writer, origin)?;
                         writer.write_u8(color_start)?;
                         writer.write_u8(color_len)?;
                     }
                 };
-
-                write_coord_vector3(writer, origin)?;
             }
 
             TempEntity::Beam { kind, entity_id, start, end } => {
@@ -185,13 +184,48 @@ impl TempEntity {
                     },
                     BeamEntityKind::Grapple => Code::Grapple,
                 };
-                writer.write_i16::<LittleEndian>(entity_id)?;
                 writer.write_u8(code as u8)?;
+                writer.write_i16::<LittleEndian>(entity_id)?;
                 write_coord_vector3(writer, start)?;
                 write_coord_vector3(writer, end)?;
             }
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn temp_entities_round_trip() {
+        let origin = Vec3::new(1., -2., 3.5);
+        let entities = [
+            TempEntity::Point { kind: PointEntityKind::Spike, origin },
+            TempEntity::Point {
+                kind: PointEntityKind::ColorExplosion { color_start: 10, color_len: 4 },
+                origin,
+            },
+            TempEntity::Beam {
+                kind: BeamEntityKind::Lightning { model_id: 2 },
+                entity_id: 7,
+                start: origin,
+                end: -origin,
+            },
+            TempEntity::Beam {
+                kind: BeamEntityKind::Grapple,
+                entity_id: 3,
+                start: origin,
+                end: origin,
+            },
+        ];
+        for entity in entities {
+            let mut bytes = Vec::new();
+            entity.write_temp_entity(&mut bytes).unwrap();
+            let read = TempEntity::read_temp_entity(&mut bytes.as_slice()).unwrap();
+            assert_eq!(read, entity);
+        }
     }
 }

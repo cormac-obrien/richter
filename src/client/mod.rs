@@ -16,6 +16,7 @@ mod post_process;
 mod server_msg;
 pub mod sound;
 pub mod state;
+pub mod temp_entity;
 pub mod text;
 pub mod trace;
 pub(crate) mod ui;
@@ -345,6 +346,7 @@ where
             .add_plugins(SeismonInputPlugin)
             .add_plugins(InventoryPlugin::default())
             .add_plugins(particles::ParticlesPlugin)
+            .add_plugins(temp_entity::TempEntityPlugin)
             .add_plugins(csqc::CsqcPlugin)
             .add_plugins(
                 TrenchBroomPlugins(Default::default())

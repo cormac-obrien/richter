@@ -17,48 +17,13 @@ use crate::common::qc::stub::{Any, Ent, S, Vec3Arg, unimplemented_builtin};
 /// client's precaches and collision), so they can't share the server's implementation.
 pub fn engine_builtins<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
     ns
-        // `void(entity e, float chan, string samp, float vol, float atten, optional float speedpct, optional float flags, optional float timeofs)`
-        .register(
-            "sound",
-            |_e: Ent,
-             _chan: f32,
-             _samp: S,
-             _vol: f32,
-             _atten: f32,
-             _speedpct: f32,
-             _flags: f32,
-             _timeofs: f32|
-             -> Result<(), InteropError> { unimplemented_builtin!("sound", 8) },
-        )
-        // `string(string s)`
-        .register("precache_sound", |_s: S| -> Result<V<QCString>, InteropError> {
-            unimplemented_builtin!("precache_sound", 19)
-        })
         // `void(float lightstyle, string stylestring, optional vector rgb)`
         .register(
             "lightstyle",
             |_lightstyle: f32, _stylestring: S, _rgb: Vec3Arg| -> Result<(), InteropError> {
                 unimplemented_builtin!("lightstyle", 35)
             },
-        )
-        // `void(vector pos, vector dir, float colour, float count)`
-        .register(
-            "particle",
-            |_pos: Vec3Arg, _dir: Vec3Arg, _colour: f32, _count: f32| -> Result<(), InteropError> {
-                unimplemented_builtin!("particle", 48)
-            },
-        )
-        // `void(vector pos, string samp, float vol, float atten)`
-        .register(
-            "ambientsound",
-            |_pos: Vec3Arg, _samp: S, _vol: f32, _atten: f32| -> Result<(), InteropError> {
-                unimplemented_builtin!("ambientsound", 74)
-            },
-        )
-        // `string(string str)`
-        .register("precache_sound2", |_str: S| -> Result<V<QCString>, InteropError> {
-            unimplemented_builtin!("precache_sound2", 76)
-        });
+        );
 }
 
 /// Extension builtins that both SSQC and CSQC have in FTEQW, which Seismon's SSQC doesn't
@@ -69,13 +34,6 @@ pub fn extension_builtins<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
         .register("getlight", |_org: Vec3Arg| -> Result<[f32; 3], InteropError> {
             unimplemented_builtin!("getlight", 92)
         })
-        // `void(string soundname, optional float channel, optional float volume)`
-        .register(
-            "localsound",
-            |_soundname: S, _channel: f32, _volume: f32| -> Result<(), InteropError> {
-                unimplemented_builtin!("localsound", 177)
-            },
-        )
         // `void(string texturename, optional float flags, optional float is2d)`
         .register(
             "R_BeginPolygon",
@@ -98,103 +56,6 @@ pub fn extension_builtins<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
         .register("R_EndPolygon", || -> Result<(), InteropError> {
             unimplemented_builtin!("R_EndPolygon", 308)
         })
-        // `float(string effectname)`
-        .register("particleeffectnum", |_effectname: S| -> Result<f32, InteropError> {
-            unimplemented_builtin!("particleeffectnum", 335)
-        })
-        // `void(float effectnum, entity ent, vector start, vector end)`
-        .register(
-            "trailparticles",
-            |_effectnum: f32,
-             _ent: Ent,
-             _start: Vec3Arg,
-             _end: Vec3Arg|
-             -> Result<(), InteropError> {
-                unimplemented_builtin!("trailparticles", 336)
-            },
-        )
-        // `void(float effectnum, vector origin, optional vector dir, optional float count)`
-        .register(
-            "pointparticles",
-            |_effectnum: f32,
-             _origin: Vec3Arg,
-             _dir: Vec3Arg,
-             _count: f32|
-             -> Result<(), InteropError> {
-                unimplemented_builtin!("pointparticles", 337)
-            },
-        )
-        // `void(vector org, optional float count)`
-        .register("te_gunshot", |_org: Vec3Arg, _count: f32| -> Result<(), InteropError> {
-            unimplemented_builtin!("te_gunshot", 418)
-        })
-        // `void(vector org)`
-        .register("te_spike", |_org: Vec3Arg| -> Result<(), InteropError> {
-            unimplemented_builtin!("te_spike", 419)
-        })
-        // `void(vector org)`
-        .register("te_superspike", |_org: Vec3Arg| -> Result<(), InteropError> {
-            unimplemented_builtin!("te_superspike", 420)
-        })
-        // `void(vector org)`
-        .register("te_explosion", |_org: Vec3Arg| -> Result<(), InteropError> {
-            unimplemented_builtin!("te_explosion", 421)
-        })
-        // `void(vector org)`
-        .register("te_tarexplosion", |_org: Vec3Arg| -> Result<(), InteropError> {
-            unimplemented_builtin!("te_tarexplosion", 422)
-        })
-        // `void(vector org)`
-        .register("te_wizspike", |_org: Vec3Arg| -> Result<(), InteropError> {
-            unimplemented_builtin!("te_wizspike", 423)
-        })
-        // `void(vector org)`
-        .register("te_knightspike", |_org: Vec3Arg| -> Result<(), InteropError> {
-            unimplemented_builtin!("te_knightspike", 424)
-        })
-        // `void(vector org)`
-        .register("te_lavasplash", |_org: Vec3Arg| -> Result<(), InteropError> {
-            unimplemented_builtin!("te_lavasplash", 425)
-        })
-        // `void(vector org)`
-        .register("te_teleport", |_org: Vec3Arg| -> Result<(), InteropError> {
-            unimplemented_builtin!("te_teleport", 426)
-        })
-        // `void(vector org, float color, float colorlength)`
-        .register(
-            "te_explosion2",
-            |_org: Vec3Arg, _color: f32, _colorlength: f32| -> Result<(), InteropError> {
-                unimplemented_builtin!("te_explosion2", 427)
-            },
-        )
-        // `void(entity own, vector start, vector end)`
-        .register(
-            "te_lightning1",
-            |_own: Ent, _start: Vec3Arg, _end: Vec3Arg| -> Result<(), InteropError> {
-                unimplemented_builtin!("te_lightning1", 428)
-            },
-        )
-        // `void(entity own, vector start, vector end)`
-        .register(
-            "te_lightning2",
-            |_own: Ent, _start: Vec3Arg, _end: Vec3Arg| -> Result<(), InteropError> {
-                unimplemented_builtin!("te_lightning2", 429)
-            },
-        )
-        // `void(entity own, vector start, vector end)`
-        .register(
-            "te_lightning3",
-            |_own: Ent, _start: Vec3Arg, _end: Vec3Arg| -> Result<(), InteropError> {
-                unimplemented_builtin!("te_lightning3", 430)
-            },
-        )
-        // `void(entity own, vector start, vector end)`
-        .register(
-            "te_beam",
-            |_own: Ent, _start: Vec3Arg, _end: Vec3Arg| -> Result<(), InteropError> {
-                unimplemented_builtin!("te_beam", 431)
-            },
-        )
         // `float(entity e, float s)`
         .register("getsurfacenumpoints", |_e: Ent, _s: f32| -> Result<f32, InteropError> {
             unimplemented_builtin!("getsurfacenumpoints", 434)
@@ -224,15 +85,6 @@ pub fn extension_builtins<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
             |_e: Ent, _s: f32, _p: Vec3Arg| -> Result<[f32; 3], InteropError> {
                 unimplemented_builtin!("getsurfaceclippedpoint", 439)
             },
-        )
-        // `void(vector origin, string sample, float volume, float attenuation)`
-        .register(
-            "pointsound",
-            |_origin: Vec3Arg,
-             _sample: S,
-             _volume: f32,
-             _attenuation: f32|
-             -> Result<(), InteropError> { unimplemented_builtin!("pointsound", 483) },
         )
         // `vector(entity e, float s, float n, float a)`
         .register(
@@ -265,16 +117,6 @@ pub fn csqc_only_builtins<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
          _cubemapname: S,
          _pflags: f32|
          -> Result<f32, InteropError> { unimplemented_builtin!("dynamiclight_add", 305) },
-    )
-    // `void(vector origin, vector forward, vector right, vector up, optional float reverbtype)`
-    .register(
-        "SetListener",
-        |_origin: Vec3Arg,
-         _forward: Vec3Arg,
-         _right: Vec3Arg,
-         _up: Vec3Arg,
-         _reverbtype: f32|
-         -> Result<(), InteropError> { unimplemented_builtin!("SetListener", 351) },
     )
     // `void(string evname, string evargs, ...)`
     .register(

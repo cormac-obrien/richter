@@ -565,11 +565,13 @@ impl Plugin for CsqcPlugin {
                     run_csqc_frame.run_if(
                         resource_exists::<Csqc>.and_then(in_state(ClientGameState::InGame)),
                     ),
+                    storage::sync_csqc_transforms,
                     (
                         draw::render_csqc_2d.run_if(resource_changed::<CsqcDrawList>),
                         scene::apply_csqc_scene,
                         render::render_csqc_entities,
                         render::hide_engine_entities,
+                        scene::apply_csqc_listener,
                         scene::hide_view_model.run_if(csqc_draws_scene),
                     ),
                 )
@@ -605,6 +607,8 @@ mod tests {
         init(&mut world, render::render_csqc_entities);
         init(&mut world, render::hide_engine_entities);
         init(&mut world, draw::render_csqc_2d);
+        init(&mut world, storage::sync_csqc_transforms);
+        init(&mut world, scene::apply_csqc_listener);
     }
 
     #[test]

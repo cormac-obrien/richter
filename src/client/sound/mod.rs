@@ -193,8 +193,11 @@ pub enum MixerMessage {
     StartSound(StartSound),
     StopSound(StopSound),
     StartStaticSound(StartStaticSound),
-    /// Play a non-spatialized sound, like `S_LocalSound`.
-    StartLocalSound(Handle<AudioSample>),
+    /// Play a non-spatialized sound, like `S_LocalSound`. `volume` is linear, from 0 to 1.
+    StartLocalSound {
+        src: Handle<AudioSample>,
+        volume: f32,
+    },
     /// If None, restarts already-playing music
     StartMusic(Option<MusicSource>),
     PauseMusic,
@@ -222,6 +225,26 @@ mod systems {
         }
     }
 
+    /// Stops the sound playing on `channel` of `entity`, if there is one.
+    fn stop_channel(
+        commands: &mut Commands,
+        children: &Query<&Children>,
+        channels: &Query<&Channel, With<Sound>>,
+        entity: Entity,
+        channel: i8,
+    ) {
+        let Ok(children) = children.get(entity) else {
+            return;
+        };
+        for &sound in children {
+            if channels.get(sound).is_ok_and(|c| c.channel == channel)
+                && let Ok(mut e) = commands.get_entity(sound)
+            {
+                e.try_despawn();
+            }
+        }
+    }
+
     pub fn update_mixer(
         channels: Query<&Channel, With<Sound>>,
         mut music_player: ResMut<MusicPlayer>,
@@ -233,20 +256,15 @@ mod systems {
     ) {
         for event in events.read() {
             match *event {
+                // A sound replaces the sound on the same channel of the same entity, except on
+                // channel 0, which never replaces anything (as in Quake's `S_StartSound`).
                 MixerMessage::StartSound(StartSound { entity, ent_channel, .. })
-                | MixerMessage::StopSound(StopSound { entity, ent_channel }) => {
-                    if let Ok(children) = children.get(entity) {
-                        for entity_sound in children {
-                            if let Ok(Channel { channel }) = channels.get(*entity_sound)
-                                && *channel == ent_channel
-                                && let Ok(mut e) = commands.get_entity(*entity_sound)
-                            {
-                                e.try_despawn();
-                            }
-                        }
-                    } else {
-                        continue;
-                    }
+                    if ent_channel != 0 =>
+                {
+                    stop_channel(&mut commands, &children, &channels, entity, ent_channel);
+                }
+                MixerMessage::StopSound(StopSound { entity, ent_channel }) => {
+                    stop_channel(&mut commands, &children, &channels, entity, ent_channel);
                 }
                 _ => {}
             }
@@ -302,8 +320,11 @@ mod systems {
                         ],
                     ));
                 }
-                MixerMessage::StartLocalSound(src) => {
-                    commands.spawn((SamplePlayer::new(src.clone()), LocalPool));
+                MixerMessage::StartLocalSound { src, volume } => {
+                    commands.spawn((
+                        SamplePlayer::new(src.clone()).with_volume(Volume::Linear(*volume)),
+                        LocalPool,
+                    ));
                 }
                 MixerMessage::StartMusic(Some(MusicSource::Named(named))) => {
                     // TODO: Error handling
@@ -320,5 +341,61 @@ mod systems {
                 MixerMessage::PauseMusic => music_player.pause(&mut all_sounds),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app() -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_resource::<MusicPlayer>()
+            .add_message::<MixerMessage>()
+            .add_systems(Update, systems::update_mixer);
+        app
+    }
+
+    fn start(app: &mut App, entity: Entity, ent_channel: i8) {
+        app.world_mut().write_message(MixerMessage::StartSound(StartSound {
+            entity,
+            src: Handle::default(),
+            ent_channel,
+            volume: 1.,
+            attenuation: 1.,
+            origin: Vec3::ZERO,
+        }));
+        app.update();
+    }
+
+    fn channels(app: &mut App, entity: Entity) -> Vec<i8> {
+        let mut query = app.world_mut().query::<(&Channel, &ChildOf)>();
+        let mut channels = query
+            .iter(app.world())
+            .filter(|(_, parent)| parent.parent() == entity)
+            .map(|(channel, _)| channel.channel)
+            .collect::<Vec<_>>();
+        channels.sort();
+        channels
+    }
+
+    #[test]
+    fn sounds_start_on_entities_without_children() {
+        let mut app = app();
+        let entity = app.world_mut().spawn(Transform::default()).id();
+        start(&mut app, entity, 1);
+        assert_eq!(channels(&mut app, entity), [1]);
+    }
+
+    #[test]
+    fn channels_replace_except_channel_0() {
+        let mut app = app();
+        let entity = app.world_mut().spawn(Transform::default()).id();
+        start(&mut app, entity, 1);
+        start(&mut app, entity, 1);
+        start(&mut app, entity, 0);
+        start(&mut app, entity, 0);
+        assert_eq!(channels(&mut app, entity), [0, 0, 1]);
     }
 }

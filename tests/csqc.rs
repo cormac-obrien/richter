@@ -94,7 +94,8 @@ fn csqc_and_server_vms_are_separate() {
     csqc::register_builtins(app.world_mut());
     app.init_resource::<CsqcDrawList>()
         .init_resource::<CsqcScene>()
-        .init_resource::<CsqcCommands>();
+        .init_resource::<CsqcCommands>()
+        .init_asset::<bevy_seedling::prelude::AudioSample>();
 
     load_map(&mut app, "start");
     let csqc_world = load_csqc(&mut app);
@@ -125,9 +126,12 @@ fn csqc_and_server_vms_are_separate() {
     let server_after = server_entities(app.world());
     assert!(!server_after.is_empty());
 
-    // `W_Precache` calls `precache_sound`, which isn't implemented for CSQC yet. That shuts CSQC
-    // down, which leaves the server alone.
-    assert!(call_entry::<()>(app.world_mut(), "W_Precache", vec![]).is_none());
+    // `W_Precache` precaches sounds, which works in CSQC too.
+    assert!(call_entry::<()>(app.world_mut(), "W_Precache", vec![]).is_some());
+    assert!(app.world().contains_resource::<Csqc>());
+
+    // Shutting CSQC down leaves the server alone.
+    csqc::shutdown(app.world_mut(), false);
     assert!(!app.world().contains_resource::<Csqc>());
     assert!(app.world().get_entity(csqc_world).is_err());
     for entity in spawned {

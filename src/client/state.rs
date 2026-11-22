@@ -44,18 +44,6 @@ use bitvec::vec::BitVec;
 use hashbrown::{HashMap, hash_map::Entry};
 use seismon_utils::{QAngles, QString, write_if_neq};
 
-/// When certain temporary entities are spawned, Quake has builtin code to
-/// start sounds without the server instructing it to.
-const TEMP_ENTITY_BUILTIN_SOUNDS: &[&str] = &[
-    "hknight/hit.wav",
-    "weapons/r_exp3.wav",
-    "weapons/ric1.wav",
-    "weapons/ric2.wav",
-    "weapons/ric3.wav",
-    "weapons/tink1.wav",
-    "wizard/hit.wav",
-];
-
 /// The baseline state of a server entity, as sent by `SpawnBaseline`. Entity updates are diffs
 /// against this, not against the previously-received state: a field missing from an update means
 /// "same as the baseline".
@@ -167,11 +155,6 @@ pub struct ClientState {
     /// Sound precache.
     pub sounds: Box<[PrecacheSound]>,
 
-    /// Sounds that are always needed, even if not in precache.
-    /// This does not need to be read, it's just to ensure that
-    /// the handles are not dropped.
-    _cached_sounds: Box<[Handle<AudioSample>]>,
-
     pub server_entity_to_client_entity: HashMap<u16, Entity>,
 
     /// The current lightstyles, i.e. `cl_lightstyle`. Sized by [`max_lightstyles`] when the
@@ -275,12 +258,6 @@ impl ClientState {
             },
         );
 
-        let cached_sounds = TEMP_ENTITY_BUILTIN_SOUNDS
-            .iter()
-            .copied()
-            .map(|snd_name| asset_server.load(format!("sound/{snd_name}")))
-            .collect();
-
         Ok(ClientState {
             view: None,
             look_angles: Default::default(),
@@ -288,7 +265,6 @@ impl ClientState {
             models,
             frame_keepalive: default(),
             sounds: sounds.collect(),
-            _cached_sounds: cached_sounds,
             server_entity_to_client_entity: Default::default(),
             // A new level clears every style, like `CL_ClearState`. The server resends them.
             lightstyles: Default::default(),

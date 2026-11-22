@@ -295,7 +295,7 @@ pub mod systems {
         );
 
         let mut play = |sound: &Handle<AudioSample>| {
-            mixer.write(MixerMessage::StartLocalSound(sound.clone()));
+            mixer.write(MixerMessage::StartLocalSound { src: sound.clone(), volume: 1. });
         };
 
         // TODO: Use a thread_local vector instead of reallocating

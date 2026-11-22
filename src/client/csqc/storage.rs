@@ -374,9 +374,34 @@ impl CsqcStorage {
 
 /// The CSQC storage on a CSQC worldspawn.
 pub fn csqc_storage(world: &World, worldspawn: Entity) -> Option<Arc<CsqcStorage>> {
-    let storage = world.get::<QcStorage>(worldspawn)?.0.clone();
-    let any: Arc<dyn std::any::Any + Send + Sync> = storage;
+    as_csqc_storage(world.get::<QcStorage>(worldspawn)?)
+}
+
+/// The CSQC storage in `storage`, if it is CSQC's.
+pub fn as_csqc_storage(storage: &QcStorage) -> Option<Arc<CsqcStorage>> {
+    let any: Arc<dyn std::any::Any + Send + Sync> = storage.0.clone();
     any.downcast().ok()
+}
+
+/// Moves CSQC's entities' transforms to their `origin`s, so that things attached to them (e.g.
+/// sounds) follow them.
+pub fn sync_csqc_transforms(
+    csqc: Option<Res<super::Csqc>>,
+    storages: Query<&QcStorage>,
+    mut entities: Query<(&mut Transform, &CsqcFields)>,
+) {
+    let Some(storage) =
+        csqc.and_then(|csqc| storages.get(csqc.worldspawn).ok()).and_then(as_csqc_storage)
+    else {
+        return;
+    };
+    let origin = storage.hot().origin;
+    for (mut transform, fields) in &mut entities {
+        let new = fields.vec3(origin);
+        if transform.translation != new {
+            transform.translation = new;
+        }
+    }
 }
 
 /// Sets up the storage of the CSQC VM `vm` on its worldspawn, initialising the globals from the
@@ -577,6 +602,8 @@ impl QcStorageImpl for CsqcStorage {
                 CsqcEdict(edict),
                 CsqcFields(self.fields.zero.clone()),
                 super::physics::CsqcAreaLink::default(),
+                // So that sounds can follow the entity (see `sync_csqc_transforms`).
+                Transform::default(),
             ))
             .id();
 

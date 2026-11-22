@@ -451,6 +451,17 @@ impl GameInput {
         Ok(self.bindings.insert(input, target))
     }
 
+    /// Bind a `BindInput` to a `BindTarget`.
+    pub fn unbind<I>(&mut self, input: I) -> anyhow::Result<Option<Binding<'static>>>
+    where
+        I: TryInto<AnyInput>,
+        I::Error: Display,
+    {
+        let input = input.try_into().map_err(|e| format_err!("Failed to parse input: {}", e))?;
+
+        Ok(self.bindings.remove(&input))
+    }
+
     /// Return the `BindTarget` that `input` is bound to, or `None` if `input` is not present.
     pub fn binding<I>(&self, input: I) -> anyhow::Result<Option<&Binding<'static>>>
     where

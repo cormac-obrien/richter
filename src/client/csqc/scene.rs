@@ -13,6 +13,7 @@ use bevy::{
     window::PrimaryWindow,
 };
 use bevy_mod_commands::Registry;
+use bevy_seedling::spatial::SpatialListener3D;
 use seismon_utils::QAngles;
 
 use super::{Csqc, CsqcMode};
@@ -205,13 +206,21 @@ pub struct CsqcScene {
     pub engine_entities: bool,
     /// Whether `addentities` added the engine's view model (`MASK_VIEWMODEL`).
     pub view_model: bool,
+    /// Where `SetListener` put the listener this frame, instead of the camera.
+    pub listener: Option<super::builtins::sound::CsqcListener>,
 }
 
 impl CsqcScene {
     /// Resets the scene to `view` and no entities, as `clearscene` does (and as it is before CSQC
     /// is called each frame).
     pub fn clear(&mut self, view: CsqcView) {
-        *self = Self { view, rendered_this_frame: self.rendered_this_frame, ..default() };
+        // The listener isn't part of the scene.
+        *self = Self {
+            view,
+            rendered_this_frame: self.rendered_this_frame,
+            listener: self.listener,
+            ..default()
+        };
     }
 
     /// Resets the scene before CSQC is called each frame.
@@ -380,6 +389,56 @@ fn viewport(view: &CsqcView, window: &Window) -> Option<Viewport> {
         physical_size: size,
         ..default()
     })
+}
+
+/// The listener entity for `SetListener`.
+#[derive(Component, Debug)]
+pub struct CsqcListenerEntity;
+
+/// A world camera whose [`SpatialListener3D`] was moved to the [`CsqcListenerEntity`].
+#[derive(Component, Debug)]
+pub struct CsqcMovedListener;
+
+/// Moves the listener to where CSQC put it with `SetListener` this frame, or back to the world
+/// camera if it didn't.
+pub fn apply_csqc_listener(
+    mut commands: Commands,
+    scene: Res<CsqcScene>,
+    mut listeners: Query<&mut Transform, With<CsqcListenerEntity>>,
+    listener_entities: Query<Entity, With<CsqcListenerEntity>>,
+    cameras: Query<Entity, (With<SpatialListener3D>, Without<CsqcListenerEntity>)>,
+    moved: Query<Entity, With<CsqcMovedListener>>,
+) {
+    let Some(listener) = scene.listener else {
+        for entity in &listener_entities {
+            commands.entity(entity).despawn();
+        }
+        for camera in &moved {
+            commands.entity(camera).remove::<CsqcMovedListener>().insert(SpatialListener3D);
+        }
+        return;
+    };
+
+    let transform =
+        Transform::from_translation(listener.origin).looking_to(listener.forward, listener.up);
+    for camera in &cameras {
+        commands.entity(camera).remove::<SpatialListener3D>().insert(CsqcMovedListener);
+    }
+    match listeners.single_mut() {
+        Ok(mut old) => {
+            if *old != transform {
+                *old = transform;
+            }
+        }
+        Err(_) => {
+            commands.spawn((
+                Name::new("CSQC listener"),
+                CsqcListenerEntity,
+                SpatialListener3D,
+                transform,
+            ));
+        }
+    }
 }
 
 /// Hides the view model while full CSQC is drawing the view, unless it added it

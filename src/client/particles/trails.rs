@@ -164,6 +164,58 @@ type FlagFilter = (
     )>,
 );
 
+/// A one-shot trail from `start` to `end` (CSQC's `trailparticles`), as if something had just
+/// moved along it.
+#[derive(Message, Clone, Debug, PartialEq)]
+pub struct TrailEvent {
+    pub kind: TrailKind,
+    pub start: Vec3,
+    pub end: Vec3,
+}
+
+/// Spawns the particles of [`TrailEvent`]s, with an emitter for each that despawns once its
+/// particles have died.
+pub fn spawn_one_shot_trails(
+    mut commands: Commands,
+    mut events: MessageReader<TrailEvent>,
+    conn: Option<Res<Connection>>,
+    effects: Option<Res<QuakeParticleEffects>>,
+) {
+    let worldspawn =
+        conn.as_ref().and_then(|conn| conn.client_state.as_ref()).map(|s| s.worldspawn);
+    let (Some(worldspawn), Some(effects)) = (worldspawn, effects) else {
+        events.clear();
+        return;
+    };
+    if !effects.is_ready() {
+        events.clear();
+        return;
+    }
+
+    for &TrailEvent { kind, start, end } in events.read() {
+        let count = kind.particle_count(start.distance(end));
+        if count == 0 {
+            continue;
+        }
+        let mut properties = kind.properties();
+        properties.set(PROP_TRAIL_START, start.into());
+        properties.set(PROP_TRAIL_END, end.into());
+        if kind.is_tracer() {
+            properties.set(PROP_TRAIL_SIDE, tracer_side(end - start).into());
+        }
+        commands.spawn((
+            Name::new(format!("{kind:?} trail")),
+            ParticleEffect::new(kind.effect(&effects)),
+            EffectMaterial { images: vec![effects.lut.clone()] },
+            properties,
+            EffectSpawner::new(&SpawnerSettings::once((count as f32).into())),
+            DespawnAfter::new(TRAIL_MAX_LIFETIME),
+            Transform::IDENTITY,
+            ChildOf(worldspawn),
+        ));
+    }
+}
+
 /// Spawns an emitter for every model with a trail flag that doesn't have one yet.
 pub fn spawn_trail_emitters(
     mut commands: Commands,
