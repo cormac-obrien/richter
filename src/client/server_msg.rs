@@ -6,7 +6,6 @@ use seismon_utils::QString;
 
 use crate::client::{
     hud::MakeHud,
-    lightstyle::LightStyle,
     particles::ParticleEvent,
     state::{PrecacheModel, PrecacheModelState},
     systems::frame::{ViewEntities, ViewFor},
@@ -343,15 +342,7 @@ impl ServerMsgCtx<'_, '_> {
             return Ok(());
         };
 
-        let num_styles = state.lightstyles.len();
-        state.lightstyles.resize(num_styles.max(id as usize + 1), Default::default());
-        let style = &mut state.lightstyles[id as usize];
-
-        if style.source != value {
-            *style = LightStyle::parse(value);
-            state.lightstyles_changed = true;
-        }
-
+        state.set_lightstyle(id as usize, value);
         Ok(())
     }
 

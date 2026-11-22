@@ -6,6 +6,7 @@ pub mod client;
 pub mod draw;
 pub mod effects;
 pub mod hostcache;
+pub mod light;
 pub mod physics;
 pub mod scene;
 pub mod sound;
@@ -18,6 +19,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
     draw::register(ns);
     effects::register(ns);
     hostcache::register(ns);
+    light::register(ns);
     physics::register(ns);
     scene::register(ns);
     sound::register(ns);

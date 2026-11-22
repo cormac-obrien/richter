@@ -13,27 +13,10 @@ use bevy_mod_scripting_qcvm::QCString;
 
 use crate::common::qc::stub::{Any, Ent, S, Vec3Arg, unimplemented_builtin};
 
-/// Quake builtins whose behaviour depends on running on the client (e.g. local sounds, the
-/// client's precaches and collision), so they can't share the server's implementation.
-pub fn engine_builtins<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
-    ns
-        // `void(float lightstyle, string stylestring, optional vector rgb)`
-        .register(
-            "lightstyle",
-            |_lightstyle: f32, _stylestring: S, _rgb: Vec3Arg| -> Result<(), InteropError> {
-                unimplemented_builtin!("lightstyle", 35)
-            },
-        );
-}
-
 /// Extension builtins that both SSQC and CSQC have in FTEQW, which Seismon's SSQC doesn't
 /// implement yet.
 pub fn extension_builtins<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
     ns
-        // `vector(vector org)`
-        .register("getlight", |_org: Vec3Arg| -> Result<[f32; 3], InteropError> {
-            unimplemented_builtin!("getlight", 92)
-        })
         // `void(string texturename, optional float flags, optional float is2d)`
         .register(
             "R_BeginPolygon",

@@ -36,7 +36,8 @@ pub struct TempEntityAssets {
     pub knight_hit: Handle<AudioSample>,
     /// `progs/bolt.mdl`, `bolt2.mdl` and `bolt3.mdl`.
     pub bolts: [Handle<WorldAsset>; 3],
-    /// `progs/beam.mdl`, for the grappling hook.
+    /// `progs/beam.mdl`, for the grappling hook. Not every game has it; if it's missing, loading it
+    /// just logs an error.
     pub beam: Handle<WorldAsset>,
 }
 

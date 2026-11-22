@@ -141,7 +141,6 @@ pub fn register_builtins(world: &mut World) {
     core_builtins(&mut ns);
     crate::common::qc::ext::ext_builtins(&mut ns);
     builtins::register(&mut ns);
-    stubs::engine_builtins(&mut ns);
     stubs::extension_builtins(&mut ns);
     stubs::csqc_only_builtins(&mut ns);
 }
@@ -609,6 +608,8 @@ mod tests {
         init(&mut world, draw::render_csqc_2d);
         init(&mut world, storage::sync_csqc_transforms);
         init(&mut world, scene::apply_csqc_listener);
+        init(&mut world, crate::client::temp_entity::update_beams);
+        init(&mut world, crate::client::particles::trails::spawn_one_shot_trails);
     }
 
     #[test]

@@ -190,6 +190,25 @@ pub struct PlayerState {
 }
 
 impl ClientState {
+    /// Replaces lightstyle `id` with `source` (like `svc_lightstyle`), growing the list of styles
+    /// if needed.
+    pub fn set_lightstyle(&mut self, id: usize, source: QString) {
+        if self.lightstyles.len() <= id {
+            self.lightstyles.resize(id + 1, Default::default());
+        }
+        let style = &mut self.lightstyles[id];
+        if style.source != source {
+            *style = LightStyle::parse(source);
+            self.lightstyles_changed = true;
+        }
+    }
+
+    /// The brightness multiplier of lightstyle `id` at `time` seconds of client time. Styles that
+    /// haven't been set are at normal brightness.
+    pub fn lightstyle_value(&self, id: usize, time: f64) -> f32 {
+        self.lightstyles.get(id).map_or(1., |style| style.sample(time))
+    }
+
     pub fn populate_model_precache(&mut self, bsp: &Bsp) {
         for model in &mut self.models {
             if let PrecacheModelState::WaitingOnWorldspawn(idx) = model.state {

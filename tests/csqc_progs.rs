@@ -907,3 +907,79 @@ fn sounds() {
     assert_eq!(listener.origin, Vec3::new(1., 2., 3.));
     assert_eq!(listener.forward, Vec3::Y);
 }
+
+#[test]
+fn effects_and_lights() {
+    use seismon::client::{
+        particles::{ParticleEvent, trails::TrailEvent},
+        sound::MixerMessage,
+        temp_entity::{BeamKey, StartBeam, TempEntityAssets},
+    };
+
+    let Some(mut csqc) = TestCsqc::new(
+        "effects",
+        "
+        entity t_ent;
+        float t_rocket, t_unknown;
+        vector t_light;
+        void() test = {
+            t_rocket = particleeffectnum(\"TR_ROCKET\");
+            t_unknown = particleeffectnum(\"not_an_effect\");
+            t_ent = spawn();
+            particle('1 2 3', '0 0 1', 4, 10);
+            te_explosion('0 0 0');
+            pointparticles(particleeffectnum(\"te_spike\"), '0 0 0', '0 0 0', 2);
+            trailparticles(t_rocket, t_ent, '0 0 0', '0 0 100');
+            te_lightning1(t_ent, '0 0 0', '0 100 0');
+
+            // Without a connection to a level, these do nothing.
+            lightstyle(0, \"az\");
+            t_light = getlight('0 0 0');
+        };
+        ",
+        &[],
+    ) else {
+        return;
+    };
+    csqc.app
+        .add_message::<ParticleEvent>()
+        .add_message::<TrailEvent>()
+        .add_message::<StartBeam>()
+        .add_message::<MixerMessage>()
+        .init_asset::<bevy_seedling::prelude::AudioSample>()
+        .init_asset::<bevy::world_serialization::WorldAsset>()
+        .init_resource::<TempEntityAssets>();
+
+    csqc.call("test");
+    assert_eq!(csqc.float("t_rocket"), 11.);
+    assert_eq!(csqc.float("t_unknown"), 0.);
+    assert_eq!(csqc.vector("t_light"), Vec3::ZERO);
+    let QcValue::Entity(ent) = csqc.global("t_ent") else { panic!() };
+
+    let world = csqc.app.world();
+    let particles = world.resource::<Messages<ParticleEvent>>();
+    let particles = particles.iter_current_update_messages().collect::<Vec<_>>();
+    assert!(
+        matches!(
+            &particles[..],
+            [
+                ParticleEvent::RunEffect { color: 4, count: 10, .. },
+                ParticleEvent::Explosion { .. },
+                ParticleEvent::RunEffect { color: 0, count: 20, .. },
+            ]
+        ),
+        "{particles:?}"
+    );
+
+    let trails = world.resource::<Messages<TrailEvent>>();
+    let [trail] = &trails.iter_current_update_messages().collect::<Vec<_>>()[..] else { panic!() };
+    assert_eq!(trail.end, Vec3::new(0., 0., 100.));
+
+    let beams = world.resource::<Messages<StartBeam>>();
+    let [beam] = &beams.iter_current_update_messages().collect::<Vec<_>>()[..] else { panic!() };
+    assert_eq!(beam.key, BeamKey::Csqc(ent));
+    assert_eq!(beam.end, Vec3::new(0., 100., 0.));
+
+    // The explosion's sound.
+    assert_eq!(world.resource::<Messages<MixerMessage>>().iter_current_update_messages().count(), 1);
+}
