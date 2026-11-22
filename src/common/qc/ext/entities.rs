@@ -1,16 +1,15 @@
 //! Entity builtins (`findfloat`, `findchain`, `copyentity`, field introspection etc.), as in
 //! FTEQW. They only see the calling VM's entities and fields, through its storage.
 
-use std::ffi::CString;
-
 use bevy::prelude::*;
 use bevy_mod_scripting::bindings::{InteropError, NamespaceBuilder, V};
 use bevy_mod_scripting_qcvm::{
-    QCField, QCFunction, QCString, builtin_argc,
-    qcvm::{Type, VmScalarType, VmType},
+    QCField, QCString, builtin_argc,
+    qcvm::{Type, VmScalarType},
 };
 
 use super::{AnyArg, qc_string, strings};
+use crate::common::script::ScriptFn;
 use crate::common::qc::{
     QcValue, QcVmCtx, qc_error,
     storage::ref_entity,
@@ -87,23 +86,29 @@ fn find_chain(
 }
 
 /// FTEQW's field type numbers (`ev_*`).
-fn field_type_number(kind: VmType) -> f32 {
-    match kind {
-        VmType::Scalar(scalar) => f32::from(scalar as u8),
-        VmType::Vector => 3.,
-    }
+fn field_type_number(kind: Type) -> f32 {
+    let scalar = match kind {
+        Type::Vector => return 3.,
+        Type::Void | Type::AnyScalar => VmScalarType::Void,
+        Type::String => VmScalarType::String,
+        Type::Float => VmScalarType::Float,
+        Type::Entity => VmScalarType::Entity,
+        Type::Field => VmScalarType::FieldRef,
+        Type::Function => VmScalarType::Function,
+    };
+    f32::from(scalar as u8)
 }
 
 /// The definition of field number `index` of the calling VM (`name`, offset and type).
-fn field_def(ctx: &QcVmCtx<'_>, index: f32) -> Result<Option<(String, u16, VmType)>, InteropError> {
-    let vm = ctx.vm()?;
+fn field_def(ctx: &QcVmCtx<'_>, index: f32) -> Result<Option<(String, u16, Type)>, InteropError> {
     if index < 0. {
         return Ok(None);
     }
-    Ok(vm
-        .field_defs()
+    Ok(ctx
+        .schema()?
+        .fields
         .get(index as usize)
-        .map(|def| (def.name.to_string_lossy().into_owned(), def.offset, def.type_)))
+        .map(|field| (field.name.clone(), field.offset, field.ty)))
 }
 
 /// A field value as text, like FTEQW's `PR_UglyValueString`: numbers as they'd be written,
@@ -114,10 +119,7 @@ pub fn value_string(ctx: &QcVmCtx<'_>, value: &QcValue) -> Result<Vec<u8>, Inter
         QcValue::Vector(v) => format!("{} {} {}", v.x, v.y, v.z).into_bytes(),
         QcValue::String(s) => s.as_bytes().to_vec(),
         QcValue::Entity(e) => edict_of(ctx, *e).to_string().into_bytes(),
-        QcValue::Function(f) => match ctx.vm()?.vm.functions().get_by_index(f.0) {
-            Ok(def) if f.0 != 0 => def.name.to_bytes().to_vec(),
-            _ => Vec::new(),
-        },
+        QcValue::Function(f) => f.name().as_bytes().to_vec(),
     })
 }
 
@@ -139,14 +141,11 @@ pub fn parse_value(
             }
         }
         Type::Function => {
-            let vm = ctx.vm()?;
-            let Ok(name) = CString::new(s) else {
-                return Ok(None);
-            };
-            match vm.vm.functions().get_by_name(&name) {
-                Ok(def) => QcValue::Function(QCFunction(def.index)),
-                Err(_) if s.is_empty() => QcValue::Function(QCFunction::NULL),
-                Err(_) => return Ok(None),
+            let name = String::from_utf8_lossy(s);
+            match ctx.schema()?.function(&name) {
+                Some(function) => QcValue::Function(function.clone()),
+                None if s.is_empty() => QcValue::Function(ScriptFn::NULL),
+                None => return Ok(None),
             }
         }
         Type::Field | Type::AnyScalar | Type::Void => return Ok(None),
@@ -174,9 +173,8 @@ fn put_field_string(
 
 /// Copies every field of `from` to `to`.
 pub fn copy_fields(ctx: &mut QcVmCtx<'_>, from: Entity, to: Entity) -> Result<(), InteropError> {
-    let vm = ctx.vm()?;
-    for def in vm.field_defs() {
-        let name = def.name.to_string_lossy();
+    let names = ctx.schema()?.fields.iter().map(|field| field.name.clone()).collect::<Vec<_>>();
+    for name in names {
         if ctx.storage.field_kind(ctx.world, &name).is_none() {
             continue;
         }
@@ -243,7 +241,8 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
                     (QcValue::Entity(e), AnyArg::Entity(m)) => e == *m,
                     (QcValue::Entity(e), other) => e == ctx.root && other.float() == 0.,
                     (QcValue::Float(f), other) => f == other.float(),
-                    (QcValue::Function(f), other) => f.0 as f32 == other.float(),
+                    (QcValue::Function(f), AnyArg::Function(m)) => f == *m,
+                    (QcValue::Function(f), other) => f.is_null() && other.float() == 0.,
                     _ => false,
                 };
                 if found {
@@ -327,7 +326,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
         })
     })
     .register("numentityfields", || {
-        with_vm_ctx(|ctx| Ok(ctx.vm()?.field_defs().len() as f32))
+        with_vm_ctx(|ctx| Ok(ctx.schema()?.fields.len() as f32))
     })
     .register("entityfieldname", |index: f32| {
         with_vm_ctx(|ctx| {
@@ -346,11 +345,11 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
     .register("findentityfield", |name: S| {
         with_vm_ctx(|ctx| {
             let name = string(&name);
-            let vm = ctx.vm()?;
-            Ok(vm
-                .field_defs()
+            Ok(ctx
+                .schema()?
+                .fields
                 .iter()
-                .position(|def| def.name.to_bytes() == name)
+                .position(|field| field.name.as_bytes() == name)
                 .map_or(0., |index| index as f32))
         })
     })
@@ -365,7 +364,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
             }
             let value = ctx.get_field(entity, &name)?;
             // Like FTEQW, zero vectors are empty.
-            if kind == VmType::Vector && value == QcValue::Vector(Vec3::ZERO) {
+            if kind == Type::Vector && value == QcValue::Vector(Vec3::ZERO) {
                 return Ok(V(QCString::null()));
             }
             Ok(qc_string(value_string(ctx, &value)?))

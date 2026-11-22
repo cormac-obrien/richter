@@ -5,8 +5,8 @@
 //! [`S`], field references are [`Fld`] and functions are [`Func`]. Types that QuakeC can't
 //! represent natively (FTEQW's `int`, `__uint`, `__variant` etc.) are [`Any`] for now.
 
-use bevy_mod_scripting::bindings::{ReflectReference, ScriptValue, V};
-use bevy_mod_scripting_qcvm::{QCField, QCFunction, QCString};
+use bevy_mod_scripting::bindings::{DynamicScriptFunction, ReflectReference, ScriptValue, V};
+use bevy_mod_scripting_qcvm::{QCField, QCString};
 use seismon_utils::QString;
 
 /// A string argument. The null string is `None`.
@@ -17,8 +17,8 @@ pub type Ent = ReflectReference;
 pub type Vec3Arg = [f32; 3];
 /// A field reference argument (`.float` etc.).
 pub type Fld = V<QCField>;
-/// A function argument.
-pub type Func = V<QCFunction>;
+/// A function argument. The null function is `None`.
+pub type Func = Option<DynamicScriptFunction>;
 /// An argument of a type that QuakeC can't represent natively (e.g. FTEQW's `int` or
 /// `__variant`), which is passed as an untyped scalar.
 pub type Any = ScriptValue;

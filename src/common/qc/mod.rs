@@ -26,9 +26,9 @@ use bevy::prelude::*;
 use bevy_mod_scripting::bindings::{
     AppScriptFunctionRegistry, InteropError, MagicFunctions, ReflectReference, ThreadWorldContainer,
 };
-use bevy_mod_scripting_qcvm::{
-    QCField, QCFunction, QCScriptingPlugin, QCString, QCVmContext, current_vm, qcvm::Type,
-};
+use bevy_mod_scripting_qcvm::{QCField, QCString, qcvm::Type};
+
+use crate::common::script::{self, ScriptSchema};
 
 pub use self::{
     storage::{QcComponentIds, QcStorage, QcStorageImpl},
@@ -38,11 +38,6 @@ pub use self::{
 /// The description of cvars created by QuakeC, like FTEQW's. This is how cvars that the engine
 /// created are told apart from QuakeC's.
 pub const QC_CREATED_HELP: &str = "cvar created by QuakeC";
-
-/// The VM of a worldspawn, for builtins that need the `progs.dat` itself (e.g. to look up
-/// functions or field definitions). This is on every VM's worldspawn.
-#[derive(Component, Clone, Debug)]
-pub struct QcVm(pub QCVmContext);
 
 /// The namespace that the server's builtins are registered in.
 pub struct SsqcBuiltins;
@@ -68,9 +63,8 @@ pub struct SeismonQcCorePlugin;
 impl Plugin for SeismonQcCorePlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(bevy_mod_scripting::core::BMSScriptingInfrastructurePlugin::default())
-            .add_plugins(QCScriptingPlugin::default())
+            .add_plugins(script::qc::scripting_plugin())
             .register_type::<QCString>()
-            .register_type::<QCFunction>()
             .register_type::<QCField>();
 
         let ids = QcComponentIds::new(app.world_mut());
@@ -125,12 +119,11 @@ impl QcVmCtx<'_> {
         self.storage.set_field(self.world, entity, name, value)
     }
 
-    /// The calling VM.
-    pub fn vm(&self) -> Result<QCVmContext, InteropError> {
+    /// What the calling VM's script defines.
+    pub fn schema(&self) -> Result<&ScriptSchema, InteropError> {
         self.world
-            .get::<QcVm>(self.root)
-            .map(|vm| vm.0.clone())
-            .ok_or_else(|| qc_error(format!("{} isn't a QuakeC VM", self.root)))
+            .get::<ScriptSchema>(self.root)
+            .ok_or_else(|| qc_error(format!("The VM of {} isn't loaded", self.root)))
     }
 
     /// The entity in the global named `name`.
@@ -146,7 +139,7 @@ impl QcVmCtx<'_> {
 pub fn with_vm_ctx<O>(
     f: impl FnOnce(&mut QcVmCtx<'_>) -> Result<O, InteropError>,
 ) -> Result<O, InteropError> {
-    let root = current_vm().ok_or_else(|| qc_error("No QuakeC VM is running"))?;
+    let root = script::current_root().ok_or_else(|| qc_error("No script is running"))?;
     let thread_ctx = ThreadWorldContainer::try_get_context()?;
     thread_ctx.world.with_world_mut_access_and_then(|world| {
         let storage = world

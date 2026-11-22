@@ -8,24 +8,21 @@
 //! `_x` etc. components alias like they do in Quake. The engine reads the fields it needs through
 //! [`CsqcHotFields`].
 //!
-//! Only the globals in the defs (`progdefs.q1`) are stored here. The `csprogs.dat`'s other globals,
-//! including the engine extension globals that FTEQW defines for CSQC (e.g. `player_localentnum`),
-//! are stored in the VM, and the engine sets them through the same [`QcStorageImpl`] methods.
+//! The globals stored here are those in the defs (`progdefs.q1`), and the engine extension globals
+//! that FTEQW defines for CSQC (e.g. `player_localentnum`, see [`super::HOST_GLOBALS`]). The
+//! `csprogs.dat`'s other globals are its own, and the engine never uses them.
 
 use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy_mod_scripting::bindings::InteropError;
-use bevy_mod_scripting_qcvm::{
-    QCEntity, QCFunction, QCOwnedBy, QCString, QCVmContext,
-    qcvm::{self, Address as _, Type, strum::VariantArray as _},
-};
+use bevy_mod_scripting_qcvm::{QCEntity, QCOwnedBy, QCString, qcvm::Type};
 use hashbrown::HashMap;
-use qcvm_defs_csqc::GlobalAddr;
 
 use crate::{
-    common::qc::{
-        QcStorage, QcStorageImpl, QcValue, QcVm, is_storable, qc_error, storage::no_such_field,
+    common::{
+        qc::{QcStorage, QcStorageImpl, QcValue, is_storable, qc_error, storage::no_such_field},
+        script::{ScriptFn, ScriptSchema},
     },
     server::qc::format_value,
 };
@@ -34,8 +31,8 @@ use crate::{
 #[derive(Component, Debug, Clone)]
 pub struct CsqcFields(pub Vec<QcValue>);
 
-/// The globals of the CSQC VM that the engine accesses (those in its defs), by offset. This is
-/// on the CSQC worldspawn.
+/// The globals of the CSQC VM that the engine stores (see [`super::HOST_GLOBALS`]), by offset.
+/// This is on the CSQC worldspawn.
 #[derive(Component, Debug, Clone)]
 pub struct CsqcGlobals(pub Vec<QcValue>);
 
@@ -103,9 +100,9 @@ impl CsqcFields {
     }
 
     /// A function field, which is `None` if it is null or the field doesn't exist.
-    pub fn function(&self, slot: Option<Slot>) -> Option<QCFunction> {
+    pub fn function(&self, slot: Option<Slot>) -> Option<ScriptFn> {
         match slot.and_then(|slot| self.0.get(slot.index)) {
-            Some(QcValue::Function(f)) if *f != QCFunction::NULL => Some(*f),
+            Some(QcValue::Function(f)) if !f.is_null() => Some(f.clone()),
             _ => None,
         }
     }
@@ -338,7 +335,6 @@ impl SlotTable {
 #[derive(Debug)]
 pub struct CsqcStorage {
     worldspawn: Entity,
-    vm: QCVmContext,
     fields: SlotTable,
     globals: SlotTable,
     hot: CsqcHotFields,
@@ -363,12 +359,6 @@ impl CsqcStorage {
     /// Every field's name, in offset order.
     pub fn field_names(&self) -> &[String] {
         &self.fields.names
-    }
-
-    /// The type of a global stored in the VM rather than in [`CsqcGlobals`].
-    fn vm_global_kind(&self, name: &str) -> Option<Type> {
-        let def = self.vm.vm_global_def(name)?;
-        Type::try_from(def.type_).ok().filter(|kind| is_storable(*kind))
     }
 }
 
@@ -404,33 +394,22 @@ pub fn sync_csqc_transforms(
     }
 }
 
-/// Sets up the storage of the CSQC VM `vm` on its worldspawn, initialising the globals from the
+/// Sets up the storage of the CSQC VM with root `worldspawn`, initialising the globals from the
 /// `csprogs.dat`.
-pub fn init_storage(world: &mut World, vm: &QCVmContext) {
-    let worldspawn = vm.worldspawn;
-
+pub fn init_storage(world: &mut World, worldspawn: Entity, schema: &ScriptSchema) {
     let fields = SlotTable::new(
-        vm.field_defs().iter().filter_map(|def| {
-            let kind = Type::try_from(def.type_).ok()?;
-            Some((def.name.to_str().ok()?, def.offset, kind))
-        }),
+        schema.fields.iter().map(|field| (field.name.as_str(), field.offset, field.ty)),
         worldspawn,
     );
     let globals = SlotTable::new(
-        GlobalAddr::VARIANTS.iter().map(|addr| (addr.name(), addr.to_u16(), addr.type_())),
+        schema.globals.iter().map(|global| (global.name.as_str(), global.offset, global.ty)),
         worldspawn,
     );
 
     let mut global_values = globals.zero.clone();
-    for addr in GlobalAddr::VARIANTS {
-        // Vector components are initialised with the vector.
-        if addr.vector_field_or_scalar().0 != *addr {
-            continue;
-        }
-        if let Some(value) = initial_value(vm, addr.to_u16(), addr.type_(), worldspawn)
-            && let Err(e) = globals.set(&mut global_values, addr.name(), value)
-        {
-            error!("Failed to initialise CSQC global {}: {e}", addr.name());
+    for (name, value) in &schema.initial_globals {
+        if let Err(e) = globals.set(&mut global_values, name, value.clone()) {
+            error!("Failed to initialise CSQC global {name}: {e}");
         }
     }
 
@@ -439,40 +418,14 @@ pub fn init_storage(world: &mut World, vm: &QCVmContext) {
 
     let field_values = CsqcFields(fields.zero.clone());
     let hot = CsqcHotFields::new(&fields);
-    let storage = CsqcStorage { worldspawn, vm: vm.clone(), fields, globals, hot };
+    let storage = CsqcStorage { worldspawn, fields, globals, hot };
     world.entity_mut(worldspawn).insert((
         CsqcGlobals(global_values),
         field_values,
         CsqcEdict(0),
         edicts,
         QcStorage(Arc::new(storage)),
-        QcVm(vm.clone()),
     ));
-}
-
-/// Converts a value from the `csprogs.dat`'s initial values to a [`QcValue`].
-fn initial_value(vm: &QCVmContext, offset: u16, kind: Type, world: Entity) -> Option<QcValue> {
-    if !is_storable(kind) {
-        return None;
-    }
-
-    let value = match kind {
-        Type::Vector => vm.vm.initial_global_vector(offset).ok()?.into(),
-        _ => vm.initial_global(offset).ok()?,
-    };
-
-    Some(match value {
-        qcvm::Value::Float(f) => QcValue::Float(f),
-        qcvm::Value::Vector(v) => QcValue::Vector(v.to_array().into()),
-        qcvm::Value::String(s) => QcValue::String(QCString(s)),
-        // Entities can only be initialised to world.
-        qcvm::Value::Entity(_) => QcValue::Entity(world),
-        qcvm::Value::Function(qcvm::Function::Index(index)) => {
-            QcValue::Function(QCFunction(index.0))
-        }
-        qcvm::Value::Function(qcvm::Function::Host(_)) | qcvm::Value::Field(_) => return None,
-        qcvm::Value::Void => QcValue::zero(kind, world)?,
-    })
 }
 
 impl CsqcStorage {
@@ -487,7 +440,7 @@ impl QcStorageImpl for CsqcStorage {
     }
 
     fn global_kind(&self, _world: &World, name: &str) -> Option<Type> {
-        self.globals.kind(name).or_else(|| self.vm_global_kind(name))
+        self.globals.kind(name)
     }
 
     fn field_name(&self, _world: &World, offset: u16) -> Option<String> {
@@ -520,17 +473,6 @@ impl QcStorageImpl for CsqcStorage {
     }
 
     fn get_global(&self, world: &World, name: &str) -> Result<QcValue, InteropError> {
-        if self.globals.kind(name).is_none()
-            && let Some(kind) = self.vm_global_kind(name)
-        {
-            let value = self
-                .vm
-                .vm_global(name)
-                .ok_or_else(|| no_such_field(name))?
-                .map_err(|e| qc_error(format!("{e:#}")))?;
-            return QcValue::from_vm(value, kind, &self.vm).ok_or_else(|| no_such_field(name));
-        }
-
         let globals = world
             .get::<CsqcGlobals>(self.worldspawn)
             .ok_or_else(|| qc_error("The CSQC worldspawn has no globals"))?;
@@ -543,21 +485,6 @@ impl QcStorageImpl for CsqcStorage {
         name: &str,
         value: QcValue,
     ) -> Result<(), InteropError> {
-        if self.globals.kind(name).is_none()
-            && let Some(kind) = self.vm_global_kind(name)
-        {
-            if value.kind() != kind {
-                return Err(qc_error(format!(
-                    "type mismatch for {name}: expected {kind}, found {}",
-                    value.kind()
-                )));
-            }
-            self.vm
-                .set_vm_global(name, value.to_vm(&self.vm))
-                .map_err(|e| qc_error(format!("{e:#}")))?;
-            return Ok(());
-        }
-
         let mut globals = world
             .get_mut::<CsqcGlobals>(self.worldspawn)
             .ok_or_else(|| qc_error("The CSQC worldspawn has no globals"))?;

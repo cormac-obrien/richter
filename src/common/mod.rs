@@ -23,6 +23,7 @@ pub mod math;
 pub mod net;
 pub mod parse;
 pub mod qc;
+pub mod script;
 pub mod wad;
 pub mod world;
 

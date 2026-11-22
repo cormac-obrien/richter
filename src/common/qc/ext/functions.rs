@@ -1,17 +1,22 @@
 //! Builtins about QuakeC functions and engine extensions (`isfunction`, `callfunction`,
 //! `checkbuiltin`, `checkextension`).
 
-use std::ffi::CString;
+use std::any::TypeId;
 
 use bevy::prelude::*;
-use bevy_mod_scripting::bindings::{InteropError, NamespaceBuilder};
-use bevy_mod_scripting_qcvm::{builtin_argc, builtin_vector_arg, qcvm};
+use bevy_mod_scripting::bindings::{
+    AppScriptFunctionRegistry, InteropError, NamespaceBuilder, ReflectReference, ScriptValue,
+};
+use bevy_mod_scripting_qcvm::{builtin_argc, builtin_vector_arg};
 
 use super::AnyArg;
-use crate::common::qc::{
-    qc_error,
-    stub::{Any, S, string},
-    with_vm_ctx,
+use crate::common::{
+    qc::{
+        qc_error,
+        stub::{Any, S, string},
+        with_vm_ctx,
+    },
+    script,
 };
 
 /// The extensions that both SSQC and CSQC support, see [`ext_builtins`](super::ext_builtins).
@@ -66,10 +71,8 @@ pub struct QcExtensions(pub &'static [&'static str]);
 pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
     ns.register("isfunction", |name: S| {
         with_vm_ctx(|ctx| {
-            let vm = ctx.vm()?;
-            let defined = CString::new(string(&name))
-                .is_ok_and(|name| vm.vm.functions().get_by_name(&name).is_ok());
-            Ok(if defined { 1. } else { 0. })
+            let name = String::from_utf8_lossy(string(&name));
+            Ok(if ctx.schema()?.defines(&name) { 1. } else { 0. })
         })
     })
     .register("callfunction", |a: Any, b: Any, c: Any, d: Any, e: Any, f: Any, g: Any, h: Any| {
@@ -88,11 +91,11 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
         };
 
         with_vm_ctx(|ctx| {
-            let vm = ctx.vm()?;
+            let name = name.to_string_lossy();
             // FTEQW does nothing for undefined functions.
-            if vm.vm.functions().get_by_name(&*name.0).is_err() {
+            let Some(function) = ctx.schema()?.function(&name).cloned() else {
                 return Ok(());
-            }
+            };
 
             // The arguments are passed through as they are. Their types aren't known, so
             // anything that isn't a string or entity is passed as a vector, which a float
@@ -101,21 +104,21 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
                 .iter()
                 .enumerate()
                 .map(|(i, arg)| match arg {
-                    AnyArg::Void => qcvm::Value::Void,
-                    AnyArg::String(s) => qcvm::Value::String(s.0.clone()),
-                    AnyArg::Entity(e) => vm.entity_value(*e),
-                    AnyArg::Function(f) => {
-                        qcvm::Value::Function(qcvm::Function::Index(qcvm::FunctionIndex(f.0)))
-                    }
-                    AnyArg::Field(f) => qcvm::Value::Field((*f).into()),
+                    AnyArg::Void => ScriptValue::Unit,
+                    AnyArg::String(s) => ScriptValue::Reference(ReflectReference::new_allocated(s.clone())),
+                    AnyArg::Entity(e) => ScriptValue::Reference(ctx.entity_ref(*e)),
+                    AnyArg::Function(f) => f.to_script(),
+                    AnyArg::Field(f) => ScriptValue::Reference(ReflectReference::new_allocated(*f)),
                     AnyArg::Float(x) => match builtin_vector_arg(i) {
-                        Some(v) => qcvm::Value::Vector(v.to_array().into()),
-                        None => qcvm::Value::Float(*x),
+                        Some(v) => ScriptValue::List(
+                            v.to_array().into_iter().map(|f| ScriptValue::Float(f.into())).collect(),
+                        ),
+                        None => ScriptValue::Float((*x).into()),
                     },
                 })
                 .collect::<Vec<_>>();
 
-            vm.call_with_world::<()>(ctx.world, name.0.clone(), args)
+            script::call_fn_with(ctx.world, &function, args).map(drop)
         })
     })
     .register("checkbuiltin", |function: Any| {
@@ -124,8 +127,17 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
             let AnyArg::Function(function) = function else {
                 return Ok(0.);
             };
-            let vm = ctx.vm()?;
-            Ok(if vm.has_builtin(ctx.world, function.0) { 1. } else { 0. })
+            let Some(function) = function.function() else {
+                return Ok(0.);
+            };
+            // Builtins are the functions registered in this namespace.
+            let registered = ctx
+                .world
+                .resource::<AppScriptFunctionRegistry>()
+                .read()
+                .get_function(TypeId::of::<N>(), function.name().clone())
+                .is_ok_and(|registered| registered == function);
+            Ok(if registered { 1. } else { 0. })
         })
     })
     .register("checkextension", |name: S| {

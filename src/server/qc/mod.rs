@@ -16,13 +16,16 @@ use bevy::prelude::*;
 use bevy_mod_scripting::bindings::InteropError;
 pub use bevy_mod_scripting_qcvm::QCScriptingPlugin;
 use bevy_mod_scripting_qcvm::{
-    QCFunction, QCVmConfig, QCVmContext,
-    qcvm::{FunctionRef, MissingArguments, Type, VmOptions},
+    QCVmConfig,
+    qcvm::{MissingArguments, Type, VmOptions},
 };
 use qcvm_defs_quake1::Quake1;
 
 pub use crate::common::qc::is_storable;
-use crate::common::qc::{QcStorage, QcStorageImpl, SsqcBuiltins, add_core_plugin, storage};
+use crate::common::{
+    qc::{QcStorage, QcStorageImpl, SsqcBuiltins, add_core_plugin, storage},
+    script::{self, ScriptFn},
+};
 
 use self::{
     edict::{Edict, EdictTable},
@@ -30,35 +33,23 @@ use self::{
 };
 use super::{ServerCtx, error::ServerError, rng::ServerRng};
 
-/// The VM for the current level.
-#[derive(Resource, Clone, Debug)]
-pub struct LevelVm(pub QCVmContext);
-
-/// The script attachment that the current level's VM was loaded for.
-#[derive(Resource, Clone, Debug)]
-pub struct LevelAttachment(pub bevy_mod_scripting::script::ScriptAttachment);
-
-/// Calls a QuakeC function.
+/// Calls a function value of the level's script (e.g. an entity's `think`), ignoring what it
+/// returns.
 ///
-/// This is used for every call from the server into QuakeC, including from inside builtins (e.g.
-/// touch functions run by `walkmove`).
-pub fn call(world: &mut World, function: impl Into<FunctionRef>) -> Result<(), ServerError> {
-    let function = function.into();
-    if function == FunctionRef::Index(0) {
-        // TODO: This might actually be valid! Check against Quake and re-evaluate.
-        warn!("Tried to call the null function");
-        return Ok(());
-    }
-
-    let vm = world.resource::<LevelVm>().0.clone();
-    vm.call_with_world::<()>(world, function, ())?;
-
+/// This is used for every call from the server into the script by function value, including from
+/// inside builtins (e.g. touch functions run by `walkmove`).
+pub fn call_fn(world: &mut World, function: &ScriptFn) -> Result<(), ServerError> {
+    script::call_fn(world, function, [])?;
     Ok(())
 }
 
-/// Calls a QuakeC function given as a [`QCFunction`].
-pub fn call_fn(world: &mut World, function: QCFunction) -> Result<(), ServerError> {
-    call(world, FunctionRef::Index(function.0))
+/// Calls the function called `name` of the level's script (e.g. a spawn function), ignoring what
+/// it returns. Returns whether the script defines it.
+pub fn call_named(world: &mut World, name: &str) -> Result<bool, ServerError> {
+    let Some(root) = world.get_resource::<QcTables>().map(|tables| tables.worldspawn) else {
+        return Ok(false);
+    };
+    Ok(script::call_named(world, root, name, [])?.is_some())
 }
 
 /// The configuration of the server's VM, for the worldspawn that `progs.dat` is attached to.
@@ -201,7 +192,7 @@ pub fn format_entity(world: &World, entity: Entity) -> String {
     out
 }
 
-/// Formats a value using QuakeC-level concepts (edict numbers, function indices).
+/// Formats a value using QuakeC-level concepts (edict numbers, function names).
 pub fn format_value(world: &World, value: &QcValue) -> String {
     match value {
         QcValue::Float(f) => format!("{f:?}"),
@@ -216,6 +207,7 @@ pub fn format_value(world: &World, value: &QcValue) -> String {
                 None => format!("{e}"),
             },
         },
-        QcValue::Function(f) => format!("f{}", f.0),
+        QcValue::Function(f) if f.is_null() => "null".to_owned(),
+        QcValue::Function(f) => format!("{}()", f.name()),
     }
 }

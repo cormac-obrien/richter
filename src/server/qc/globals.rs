@@ -1,21 +1,17 @@
 //! QuakeC globals defined by `progdefs.h`, which are stored on worldspawn in [`QcGlobals`].
 //!
-//! Globals defined by the `progs.dat` itself (e.g. `newmis`) are stored in the VM.
+//! Globals defined by the `progs.dat` itself (e.g. `newmis`) are stored in the VM, and the engine
+//! never uses them.
 
 use bevy::prelude::*;
-use bevy_mod_scripting_qcvm::qcvm::strum::VariantArray as _;
-use bevy_mod_scripting_qcvm::{
-    QCFunction, QCString, QCVmContext,
-    qcvm::{self, Address as _, Type},
-};
+use bevy_mod_scripting_qcvm::{QCString, qcvm::Type};
 use hashbrown::HashMap;
-use qcvm_defs_quake1::GlobalAddr;
 
-use crate::server::{
-    limit_vec3,
-    qc::{
-        fields::{Accessor, FieldError, QcValue, qc_components, type_mismatch},
-        is_storable,
+use crate::{
+    common::script::ScriptSchema,
+    server::{
+        limit_vec3,
+        qc::fields::{Accessor, FieldError, QcValue, qc_components, type_mismatch},
     },
 };
 
@@ -170,61 +166,30 @@ impl QcGlobalTable {
     }
 }
 
-/// Converts a value from the VM's `progs.dat` initial values to a [`QcValue`].
-fn initial_value(vm: &QCVmContext, addr: GlobalAddr, world: Entity) -> Option<QcValue> {
-    let kind = addr.type_();
-    if !is_storable(kind) {
-        return None;
-    }
-
-    let value = match kind {
-        Type::Vector => vm.vm.initial_global_vector(addr.to_u16()).ok()?.into(),
-        _ => vm.initial_global(addr.to_u16()).ok()?,
-    };
-
-    Some(match value {
-        qcvm::Value::Float(f) => QcValue::Float(f),
-        qcvm::Value::Vector(v) => QcValue::Vector(v.to_array().into()),
-        qcvm::Value::String(s) => QcValue::String(QCString(s)),
-        // Entities can only be initialised to world.
-        qcvm::Value::Entity(_) => QcValue::Entity(world),
-        qcvm::Value::Function(qcvm::Function::Index(index)) => {
-            QcValue::Function(QCFunction(index.0))
-        }
-        // The progs can only initialise globals to their own functions.
-        qcvm::Value::Function(qcvm::Function::Host(_)) => return None,
-        qcvm::Value::Void => QcValue::zero(kind, world)?,
-        // `progdefs.h` has no field-typed globals.
-        qcvm::Value::Field(_) => return None,
-    })
-}
-
-/// Initialises the globals on `worldspawn` from the `progs.dat`'s initial values (e.g. so that
+/// Initialises the globals on `worldspawn` from the script's initial values (e.g. so that
 /// `StartFrame` refers to the right function).
 pub fn init_globals(
     world: &mut World,
-    vm: &QCVmContext,
+    schema: &ScriptSchema,
     worldspawn: Entity,
     table: &QcGlobalTable,
 ) {
-    for addr in GlobalAddr::VARIANTS {
-        // Vector components are initialised with the vector.
-        if addr.vector_field_or_scalar().0 != *addr {
+    for (name, value) in &schema.initial_globals {
+        // The script's own globals aren't stored by the engine.
+        if table.kind(name).is_none() {
             continue;
         }
-
-        let Some(value) = initial_value(vm, *addr, worldspawn) else {
-            continue;
-        };
-
-        if let Err(e) = table.set(world, worldspawn, addr.name(), value) {
-            error!("Failed to initialise global {}: {e}", addr.name());
+        if let Err(e) = table.set(world, worldspawn, name, value.clone()) {
+            error!("Failed to initialise global {name}: {e}");
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use bevy_mod_scripting_qcvm::qcvm::{Address as _, strum::VariantArray as _};
+    use qcvm_defs_quake1::GlobalAddr;
+
     use super::*;
 
     #[test]

@@ -20,17 +20,19 @@ use std::{
 use bevy::prelude::*;
 use bevy_mod_scripting::{
     asset::ScriptAsset,
-    core::{commands::AttachScript, script::ScriptContexts},
+    core::script::{ScriptComponent, ScriptContexts},
+    bindings::NamespaceBuilder,
     script::ScriptAttachment,
 };
-use bevy_mod_scripting_qcvm::{QCEntity, QCScriptingPlugin, QCVmEntities, QCWorldspawn};
+use bevy_mod_scripting_qcvm::{QCEntity, QCScriptingPlugin, QCString, QCVmEntities, qcvm};
 use common::{MAX_LOAD_FRAMES, build_app};
 use seismon::{
     client::csqc::{
         self, Csqc, CsqcMode, call_entry, draw::CsqcDrawList, hooks::CsqcCommands, scene::CsqcScene,
     },
     common::{
-        qc::{QcStorage, QcValue},
+        qc::{CsqcBuiltins, QcStorage, QcValue, with_vm_ctx},
+        script::{self, ScriptSchema},
         world::{collision::Collision, hull::BrushModel, model::Model},
     },
 };
@@ -120,42 +122,50 @@ impl TestCsqc {
             .init_resource::<CsqcCommands>();
 
         let handle: Handle<ScriptAsset> = app.world().resource::<AssetServer>().load("csprogs.dat");
-        let worldspawn = app.world_mut().spawn((QCWorldspawn, QCEntity, csqc::vm_config())).id();
-        let attachment = ScriptAttachment::EntityScript(worldspawn, handle);
-        AttachScript::<QCScriptingPlugin>::new(attachment.clone()).apply(app.world_mut());
+        let worldspawn =
+            script::qc::spawn_vm(app.world_mut(), handle, csqc::vm_config(), QCEntity);
 
-        let vm = (0..)
+        let schema = (0..)
             .find_map(|frame| {
                 assert!(frame < MAX_LOAD_FRAMES, "csprogs.dat didn't load");
                 app.update();
-                app.world()
-                    .resource::<ScriptContexts<QCScriptingPlugin>>()
-                    .read()
-                    .get_context(&attachment)
-                    .and_then(|context| context.as_loaded().map(|vm| vm.lock().clone()))
+                app.world().get::<ScriptSchema>(worldspawn).cloned()
             })
             .unwrap();
 
-        csqc::storage::init_storage(app.world_mut(), &vm);
-        app.world_mut().insert_resource(Csqc {
-            vm,
-            worldspawn,
-            attachment,
-            mode: CsqcMode::Simple,
-        });
+        csqc::storage::init_storage(app.world_mut(), worldspawn, &schema);
+        app.world_mut().insert_resource(Csqc { worldspawn, mode: CsqcMode::Simple });
 
         Some(Self { app, worldspawn, game_dir })
     }
 
     /// Calls the QuakeC function `name`, which must succeed.
     fn call(&mut self, name: &str) {
-        call_entry::<()>(self.app.world_mut(), name, vec![]);
+        call_entry(self.app.world_mut(), name, vec![]);
         assert!(self.app.world().contains_resource::<Csqc>(), "{name} failed, so CSQC shut down");
     }
 
+    /// The global `name`: one that the engine stores, or else one that the test's QuakeC defines
+    /// for its results (which only the VM has, so these tests read it from the QuakeC VM).
     fn global(&self, name: &str) -> QcValue {
-        let storage = self.app.world().get::<QcStorage>(self.worldspawn).unwrap().0.clone();
-        storage.get_global(self.app.world(), name).unwrap_or_else(|e| panic!("{name}: {e}"))
+        let world = self.app.world();
+        let storage = world.get::<QcStorage>(self.worldspawn).unwrap().0.clone();
+        if let Ok(value) = storage.get_global(world, name) {
+            return value;
+        }
+
+        let progs = world.get::<ScriptComponent>(self.worldspawn).unwrap()[0].clone();
+        let attachment = ScriptAttachment::EntityScript(self.worldspawn, progs);
+        let contexts = world.resource::<ScriptContexts<QCScriptingPlugin>>().read();
+        let vm = contexts.get_context(&attachment).unwrap().as_loaded().unwrap().lock().clone();
+        match vm.vm_global(name).unwrap_or_else(|| panic!("{name} isn't a global")) {
+            Ok(qcvm::Value::Float(f)) => QcValue::Float(f),
+            Ok(qcvm::Value::Vector(v)) => QcValue::Vector(v.to_array().into()),
+            Ok(qcvm::Value::String(s)) => QcValue::String(QCString(s)),
+            Ok(qcvm::Value::Entity(e)) => QcValue::Entity(vm.value_entity(e)),
+            Ok(other) => panic!("{name} is {other:?}"),
+            Err(e) => panic!("{name}: {e}"),
+        }
     }
 
     fn float(&self, name: &str) -> f32 {
@@ -982,4 +992,41 @@ fn effects_and_lights() {
 
     // The explosion's sound.
     assert_eq!(world.resource::<Messages<MixerMessage>>().iter_current_update_messages().count(), 1);
+}
+
+#[test]
+fn named_calls() {
+    let Some(mut csqc) = TestCsqc::new(
+        "named_calls",
+        "
+        float t_nested;
+        float(float x) t_double = { return x * 2; };
+        // Calls `t_double` by name from inside a builtin, while this VM is running.
+        float(float x) test_call_named = #0;
+        void() test = { t_nested = test_call_named(5); };
+        ",
+        &[],
+    ) else {
+        return;
+    };
+
+    // Named calls from outside the VM go through `bevy_mod_scripting`'s callback runners.
+    let world = csqc.app.world_mut();
+    let result = script::call_named(world, csqc.worldspawn, "t_double", [QcValue::Float(21.)]);
+    assert_eq!(result.unwrap().map(|value| script::as_f32(&value)), Some(42.));
+    let result = script::call_named(world, csqc.worldspawn, "doesnt_exist", []);
+    assert!(result.unwrap().is_none());
+
+    // From inside the VM, they call the function value (callbacks can't re-enter the VM).
+    NamespaceBuilder::<CsqcBuiltins>::new_unregistered(csqc.app.world_mut()).register(
+        "test_call_named",
+        |x: f32| {
+            with_vm_ctx(|ctx| {
+                let result = script::call_named(ctx.world, ctx.root, "t_double", [QcValue::Float(x)])?;
+                Ok(result.map_or(-1., |value| script::as_f32(&value)))
+            })
+        },
+    );
+    csqc.call("test");
+    assert_eq!(csqc.float("t_nested"), 10.);
 }

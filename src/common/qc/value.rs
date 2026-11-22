@@ -1,10 +1,9 @@
 //! Values of QuakeC fields and globals.
 
 use bevy::prelude::*;
-use bevy_mod_scripting_qcvm::{
-    QCFunction, QCString, QCVmContext,
-    qcvm::{self, Type},
-};
+use bevy_mod_scripting_qcvm::{QCString, qcvm::Type};
+
+use crate::common::script::ScriptFn;
 
 /// The value of a field or global.
 #[derive(Debug, Clone, PartialEq)]
@@ -14,7 +13,7 @@ pub enum QcValue {
     String(QCString),
     /// An entity. `world` is the worldspawn entity.
     Entity(Entity),
-    Function(QCFunction),
+    Function(ScriptFn),
 }
 
 impl QcValue {
@@ -26,7 +25,7 @@ impl QcValue {
             Type::Vector => Self::Vector(Vec3::ZERO),
             Type::String => Self::String(QCString::null()),
             Type::Entity => Self::Entity(world),
-            Type::Function => Self::Function(QCFunction::NULL),
+            Type::Function => Self::Function(ScriptFn::NULL),
             Type::AnyScalar | Type::Void | Type::Field => return None,
         })
     }
@@ -39,38 +38,5 @@ impl QcValue {
             Self::Entity(_) => Type::Entity,
             Self::Function(_) => Type::Function,
         }
-    }
-}
-
-impl QcValue {
-    /// The value to pass to the VM `vm`.
-    pub fn to_vm(&self, vm: &QCVmContext) -> qcvm::Value {
-        match self {
-            Self::Float(f) => qcvm::Value::Float(*f),
-            Self::Vector(v) => qcvm::Value::Vector(v.to_array().into()),
-            Self::String(s) => qcvm::Value::String(s.0.clone()),
-            Self::Entity(e) => vm.entity_value(*e),
-            Self::Function(f) => {
-                qcvm::Value::Function(qcvm::Function::Index(qcvm::FunctionIndex(f.0)))
-            }
-        }
-    }
-
-    /// Converts a value from the VM `vm`, or `None` for values that fields and globals can't
-    /// hold (`void` is the zero of `kind`).
-    pub fn from_vm(value: qcvm::Value, kind: Type, vm: &QCVmContext) -> Option<Self> {
-        Some(match value {
-            qcvm::Value::Float(f) => Self::Float(f),
-            qcvm::Value::Vector(v) => Self::Vector(v.to_array().into()),
-            qcvm::Value::String(s) => Self::String(QCString(s)),
-            qcvm::Value::Entity(e) => Self::Entity(vm.value_entity(e)),
-            qcvm::Value::Function(qcvm::Function::Index(index)) => {
-                Self::Function(QCFunction(index.0))
-            }
-            qcvm::Value::Function(qcvm::Function::Host(_)) | qcvm::Value::Field(_) => {
-                return None;
-            }
-            qcvm::Value::Void => Self::zero(kind, vm.worldspawn)?,
-        })
     }
 }

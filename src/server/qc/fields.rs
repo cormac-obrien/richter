@@ -11,16 +11,16 @@
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use bevy_mod_scripting_qcvm::{
-    QCEntity, QCFunction, QCString,
-    qcvm::{FieldDef, Type, VmScalarType, VmType},
-};
+use bevy_mod_scripting_qcvm::{QCEntity, QCString, qcvm::Type};
 use hashbrown::HashMap;
 use snafu::Snafu;
 
-use crate::server::{
-    limit_vec3,
-    qc::{edict::Edict, is_storable},
+use crate::{
+    common::script::ScriptVar,
+    server::{
+        limit_vec3,
+        qc::{edict::Edict, is_storable},
+    },
 };
 
 /// The first field offset after the fields defined by `progdefs.h`.
@@ -86,13 +86,13 @@ macro_rules! qc_components {
     (@type V) => { Vec3 };
     (@type S) => { QCString };
     (@type E) => { Entity };
-    (@type Fn) => { QCFunction };
+    (@type Fn) => { $crate::common::script::ScriptFn };
 
     (@zero F, $world:ident) => { 0. };
     (@zero V, $world:ident) => { Vec3::ZERO };
     (@zero S, $world:ident) => { QCString::null() };
     (@zero E, $world:ident) => { $world };
-    (@zero Fn, $world:ident) => { QCFunction::NULL };
+    (@zero Fn, $world:ident) => { $crate::common::script::ScriptFn::NULL };
 
     (@accessor $out:ident, $component:ident, $field:ident, F, $name:literal) => {
         $out.push(($name, Accessor {
@@ -168,7 +168,7 @@ macro_rules! qc_components {
     (@accessor $out:ident, $component:ident, $field:ident, Fn, $name:literal) => {
         $out.push(($name, Accessor {
             kind: Type::Function,
-            get: |world, entity| Some(QcValue::Function(world.get::<$component>(entity)?.$field)),
+            get: |world, entity| Some(QcValue::Function(world.get::<$component>(entity)?.$field.clone())),
             set: |world, entity, value| {
                 let QcValue::Function(value) = value else {
                     return Err(type_mismatch(Type::Function, &value));
@@ -357,8 +357,9 @@ pub struct QcFieldTable {
 }
 
 impl QcFieldTable {
-    /// Builds the table for the fields defined by a `progs.dat`.
-    pub fn new(field_defs: &[FieldDef], world: Entity) -> Self {
+    /// Builds the table for the fields defined by the level's script (see
+    /// [`ScriptSchema::fields`](crate::common::script::ScriptSchema::fields)).
+    pub fn new(field_defs: &[ScriptVar], world: Entity) -> Self {
         let mut by_name = PROGDEFS_FIELD_ACCESSORS
             .iter()
             .map(|&(name, accessor)| (name.to_owned(), FieldAccess::Component(accessor)))
@@ -369,27 +370,27 @@ impl QcFieldTable {
 
         let mut defs = field_defs.iter().collect::<Vec<_>>();
         // Vectors first, so that the `_x` etc. aliases can be recognised.
-        defs.sort_by_key(|def| (def.offset, def.type_ != VmType::Vector));
+        defs.sort_by_key(|def| (def.offset, def.ty != Type::Vector));
 
-        let is_alias = |def: &FieldDef| {
-            let name = def.name.to_string_lossy();
-            def.type_ == VmType::Scalar(VmScalarType::Float)
+        let is_alias = |def: &ScriptVar| {
+            def.ty == Type::Float
                 && ["_x", "_y", "_z"].iter().enumerate().any(|(i, suffix)| {
-                    name.strip_suffix(suffix).is_some_and(|base| {
+                    def.name.strip_suffix(suffix).is_some_and(|base| {
                         field_defs.iter().any(|other| {
-                            other.type_ == VmType::Vector
+                            other.ty == Type::Vector
                                 && other.offset + i as u16 == def.offset
-                                && *other.name.to_string_lossy() == *base
+                                && other.name == base
                         })
                     })
                 })
         };
 
         for def in defs {
-            let Some(kind) = Type::try_from(def.type_).ok().filter(|ty| is_storable(*ty)) else {
+            let kind = def.ty;
+            if !is_storable(kind) {
                 continue;
-            };
-            let name = def.name.to_string_lossy().into_owned();
+            }
+            let name = def.name.clone();
 
             by_offset.entry(def.offset).or_insert_with(|| name.clone());
 

@@ -30,22 +30,15 @@ pub mod scene;
 pub mod storage;
 pub mod stubs;
 
-use std::ffi::CString;
-
 use bevy::prelude::*;
 use bevy_mod_commands::{RegisterCmdExt as _, Registry};
 use bevy_mod_scripting::{
     asset::ScriptAsset,
-    bindings::NamespaceBuilder,
-    core::{
-        commands::{AttachScript, DetachScript},
-        script::ScriptContexts,
-    },
-    script::ScriptAttachment,
+    bindings::{NamespaceBuilder, ScriptValue},
 };
 use bevy_mod_scripting_qcvm::{
-    QCEntity, QCScriptingPlugin, QCVmConfig, QCVmContext, QCWorldspawn,
-    qcvm::{self, FromReturnValue, MissingArguments, QCDefs as _, VmOptions},
+    QCEntity, QCVmConfig,
+    qcvm::{MissingArguments, QCDefs as _, VmOptions},
 };
 use qcvm_defs_csqc::{CSQC_API_VERSION, entry_points};
 
@@ -59,7 +52,10 @@ use crate::{
         ClientGameState, Connection, InputHistory, IntermissionKind, hud::HudIntermission,
         input::InputFocus,
     },
-    common::qc::{CsqcBuiltins, QcStorage, QcValue, add_core_plugin, core_builtins::core_builtins},
+    common::{
+        qc::{CsqcBuiltins, QcStorage, QcValue, add_core_plugin, core_builtins::core_builtins},
+        script::{self, ScriptSchema},
+    },
 };
 
 /// What CSQC draws, which depends on the entry points that the `csprogs.dat` defines.
@@ -90,9 +86,8 @@ impl CsqcMode {
 /// The loaded CSQC VM. CSQC is active while this exists.
 #[derive(Resource, Clone, Debug)]
 pub struct Csqc {
-    pub vm: QCVmContext,
+    /// The root of the VM, which `csprogs.dat` is attached to.
     pub worldspawn: Entity,
-    pub attachment: ScriptAttachment,
     pub mode: CsqcMode,
 }
 
@@ -104,24 +99,46 @@ pub enum CsqcLoad {
     /// Waiting for the VM to load.
     Attaching {
         worldspawn: Entity,
-        attachment: ScriptAttachment,
-        /// The frames that have passed without the VM being found.
+        /// The frames that have passed without the VM loading.
         frames_missing: u32,
     },
     /// Finished, whether or not CSQC loaded.
     Done,
 }
 
-/// How many frames to wait for the VM to appear after attaching `csprogs.dat`, before giving up.
-/// Contexts that fail to load are never created.
+/// How many frames to wait for the VM to load after attaching `csprogs.dat`, before giving up.
+/// `bevy_mod_scripting` reports why if it fails to load.
 const MAX_ATTACH_FRAMES: u32 = 60;
+
+/// The globals that the engine reads and writes that aren't in the defs (`progdefs.q1`): engine
+/// extension globals, which "simple CSQC" mods declare themselves (as FTEQW defines them). These
+/// are stored by the engine like the globals in the defs, so builtins that use other extension
+/// globals need them to be added here.
+pub const HOST_GLOBALS: &[&str] = &[
+    "cltime",
+    "player_localentnum",
+    "player_localnum",
+    "maxclients",
+    "view_angles",
+    "intermission",
+    "intermission_time",
+    "clientcommandframe",
+    "servercommandframe",
+    "input_timelength",
+    "input_angles",
+    "input_movevalues",
+    "input_buttons",
+    "input_impulse",
+];
 
 /// The configuration of the CSQC VM, for the worldspawn that `csprogs.dat` is attached to.
 pub fn vm_config() -> QCVmConfig {
-    QCVmConfig::new::<CsqcBuiltins>(&qcvm_defs_csqc::Csqc).with_options(VmOptions {
-        // As for the server's VM: QuakeC compilers allow calls with missing arguments.
-        missing_arguments: MissingArguments::Stale,
-    })
+    QCVmConfig::new::<CsqcBuiltins>(&qcvm_defs_csqc::Csqc)
+        .with_options(VmOptions {
+            // As for the server's VM: QuakeC compilers allow calls with missing arguments.
+            missing_arguments: MissingArguments::Stale,
+        })
+        .with_host_globals(HOST_GLOBALS)
 }
 
 /// Whether CSQC is drawing the HUD (in either mode), so the engine shouldn't.
@@ -145,23 +162,15 @@ pub fn register_builtins(world: &mut World) {
     stubs::csqc_only_builtins(&mut ns);
 }
 
-/// Calls the CSQC entry point `name` if CSQC is loaded and defines it, returning what it returned.
+/// Calls the CSQC entry point `name` if CSQC is loaded and defines it, returning what it returned
+/// (see [`script::as_f32`] for entry points that return whether they handled something).
 ///
 /// If the call fails, CSQC is shut down (so the engine draws everything again) and this returns
 /// `None`.
-pub fn call_entry<R: FromReturnValue>(
-    world: &mut World,
-    name: &str,
-    args: Vec<qcvm::Value>,
-) -> Option<R> {
-    let csqc = world.get_resource::<Csqc>()?.clone();
-    let name_c = CString::new(name).ok()?;
-    if csqc.vm.vm.functions().get_by_name(&name_c).is_err() {
-        return None;
-    }
-
-    match csqc.vm.call_with_world::<R>(world, name_c, args) {
-        Ok(ret) => Some(ret),
+pub fn call_entry(world: &mut World, name: &str, args: Vec<QcValue>) -> Option<ScriptValue> {
+    let root = world.get_resource::<Csqc>()?.worldspawn;
+    match script::call_named(world, root, name, args) {
+        Ok(ret) => ret,
         Err(e) => {
             error!("CSQC error in {name}, disabling CSQC: {e}");
             shutdown(world, false);
@@ -173,12 +182,11 @@ pub fn call_entry<R: FromReturnValue>(
 /// Unloads CSQC, if it is loaded or loading. If `call_qc`, `CSQC_Shutdown` is called first.
 pub fn shutdown(world: &mut World, call_qc: bool) {
     if call_qc {
-        call_entry::<()>(world, entry_points::SHUTDOWN, vec![]);
+        call_entry(world, entry_points::SHUTDOWN, vec![]);
     }
 
-    let unload = |world: &mut World, worldspawn: Entity, attachment: ScriptAttachment| {
-        DetachScript::<QCScriptingPlugin>::new(attachment).apply(world);
-        // This also despawns every entity that belongs to CSQC.
+    let unload = |world: &mut World, worldspawn: Entity| {
+        // This detaches `csprogs.dat`, and despawns every entity that belongs to CSQC.
         if let Ok(entity) = world.get_entity_mut(worldspawn) {
             entity.despawn();
         }
@@ -186,12 +194,10 @@ pub fn shutdown(world: &mut World, call_qc: bool) {
 
     if let Some(csqc) = world.remove_resource::<Csqc>() {
         info!("Unloading CSQC");
-        unload(world, csqc.worldspawn, csqc.attachment);
+        unload(world, csqc.worldspawn);
     }
-    if let Some(CsqcLoad::Attaching { worldspawn, attachment, .. }) =
-        world.remove_resource::<CsqcLoad>()
-    {
-        unload(world, worldspawn, attachment);
+    if let Some(CsqcLoad::Attaching { worldspawn, .. }) = world.remove_resource::<CsqcLoad>() {
+        unload(world, worldspawn);
     }
 
     if let Some(mut draw_list) = world.get_resource_mut::<CsqcDrawList>() {
@@ -243,11 +249,6 @@ pub fn csqc_loading(load: Option<&CsqcLoad>) -> bool {
     matches!(load, Some(CsqcLoad::Pending(_) | CsqcLoad::Attaching { .. }))
 }
 
-/// The CRC in the header of a `progs.dat`.
-fn progs_crc(bytes: &[u8]) -> Option<i32> {
-    Some(i32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?))
-}
-
 /// Advances [`CsqcLoad`]: waits for `csprogs.dat`, attaches it to a new worldspawn, waits for the
 /// VM, and then starts CSQC.
 pub fn advance_csqc_load(world: &mut World) {
@@ -271,10 +272,10 @@ pub fn advance_csqc_load(world: &mut World) {
                 return;
             };
 
-            // Check the CRC here so that the error is clear, as contexts that fail to load are
+            // Check the CRC here so that the error is clear, as scripts that fail to load are
             // only logged.
             let expected = qcvm_defs_csqc::Csqc::CRC;
-            match progs_crc(&asset.content) {
+            match script::qc::progs_crc(&asset.content) {
                 Some(crc) if crc == expected => {}
                 crc => {
                     warn!(
@@ -286,45 +287,29 @@ pub fn advance_csqc_load(world: &mut World) {
                 }
             }
 
-            let worldspawn = world
-                .spawn((Name::new("CSQC worldspawn"), QCWorldspawn, QCEntity, vm_config()))
-                .id();
-            let attachment = ScriptAttachment::EntityScript(worldspawn, handle);
-            AttachScript::<QCScriptingPlugin>::new(attachment.clone()).apply(world);
-            world.insert_resource(CsqcLoad::Attaching {
-                worldspawn,
-                attachment,
-                frames_missing: 0,
-            });
+            let worldspawn = script::qc::spawn_vm(
+                world,
+                handle,
+                vm_config(),
+                (Name::new("CSQC worldspawn"), QCEntity),
+            );
+            world.insert_resource(CsqcLoad::Attaching { worldspawn, frames_missing: 0 });
         }
-        CsqcLoad::Attaching { worldspawn, attachment, frames_missing } => {
-            let (worldspawn, attachment, frames_missing) =
-                (*worldspawn, attachment.clone(), *frames_missing);
+        CsqcLoad::Attaching { worldspawn, frames_missing } => {
+            let (worldspawn, frames_missing) = (*worldspawn, *frames_missing);
 
-            let context = world
-                .resource::<ScriptContexts<QCScriptingPlugin>>()
-                .read()
-                .get_context(&attachment);
-            let vm = match context {
-                Some(context) => match context.as_loaded() {
-                    Some(vm) => vm.lock().clone(),
-                    // Still loading.
-                    None => return,
-                },
-                None if frames_missing < MAX_ATTACH_FRAMES => {
+            let Some(schema) = world.get::<ScriptSchema>(worldspawn).cloned() else {
+                if frames_missing < MAX_ATTACH_FRAMES {
                     world.insert_resource(CsqcLoad::Attaching {
                         worldspawn,
-                        attachment,
                         frames_missing: frames_missing + 1,
                     });
-                    return;
-                }
-                None => {
+                } else {
                     warn!("Not using CSQC: csprogs.dat failed to load");
                     shutdown(world, false);
                     world.insert_resource(CsqcLoad::Done);
-                    return;
                 }
+                return;
             };
 
             // CSQC can trace against the map as soon as it starts, so wait for it to load.
@@ -334,7 +319,7 @@ pub fn advance_csqc_load(world: &mut World) {
                 return;
             }
 
-            start(world, vm, worldspawn, attachment);
+            start(world, &schema, worldspawn);
         }
     }
 }
@@ -362,38 +347,33 @@ fn init_collision(world: &mut World, worldspawn: Entity) {
 }
 
 /// Starts CSQC once its VM has loaded.
-fn start(world: &mut World, vm: QCVmContext, worldspawn: Entity, attachment: ScriptAttachment) {
+fn start(world: &mut World, schema: &ScriptSchema, worldspawn: Entity) {
     world.insert_resource(CsqcLoad::Done);
 
-    let defines = |name: &str| {
-        CString::new(name).is_ok_and(|name| vm.vm.functions().get_by_name(&name).is_ok())
-    };
-    let Some(mode) = CsqcMode::detect(defines) else {
+    let Some(mode) = CsqcMode::detect(|name| schema.defines(name)) else {
         warn!(
             "Not using CSQC: csprogs.dat defines none of {}, {} or {}",
             entry_points::UPDATE_VIEW,
             entry_points::DRAW_HUD,
             entry_points::DRAW_SCORES,
         );
-        DetachScript::<QCScriptingPlugin>::new(attachment).apply(world);
         world.despawn(worldspawn);
         return;
     };
 
     info!("Using {mode:?} CSQC");
-    vm.vm.reset_globals();
-    storage::init_storage(world, &vm);
+    storage::init_storage(world, worldspawn, schema);
     init_collision(world, worldspawn);
-    world.insert_resource(Csqc { vm, worldspawn, attachment, mode });
+    world.insert_resource(Csqc { worldspawn, mode });
 
     set_frame_globals(world);
-    call_entry::<()>(
+    call_entry(
         world,
         entry_points::INIT,
         vec![
-            qcvm::Value::Float(CSQC_API_VERSION),
+            QcValue::Float(CSQC_API_VERSION),
             hooks::qc_string(b"Seismon"),
-            qcvm::Value::Float(env!("CARGO_PKG_VERSION_MINOR").parse().unwrap_or(0.)),
+            QcValue::Float(env!("CARGO_PKG_VERSION_MINOR").parse().unwrap_or(0.)),
         ],
     );
 }
@@ -496,7 +476,7 @@ pub fn run_csqc_frame(world: &mut World) {
     set_frame_globals(world);
 
     let size = scene::virtual_screen_size(world);
-    let size_vec = qcvm::Value::Vector([size.x, size.y, 0.].into());
+    let size_vec = QcValue::Vector(Vec3::new(size.x, size.y, 0.));
 
     match mode {
         CsqcMode::Simple => {
@@ -504,28 +484,28 @@ pub fn run_csqc_frame(world: &mut World) {
             let show_scores = world.resource::<Registry>().is_pressed("showscores");
             let scores_shown = if show_scores { 1. } else { 0. };
 
-            call_entry::<()>(
+            call_entry(
                 world,
                 entry_points::DRAW_HUD,
-                vec![size_vec.clone(), qcvm::Value::Float(scores_shown)],
+                vec![size_vec.clone(), QcValue::Float(scores_shown)],
             );
             if show_scores {
-                call_entry::<()>(
+                call_entry(
                     world,
                     entry_points::DRAW_SCORES,
-                    vec![size_vec, qcvm::Value::Float(scores_shown)],
+                    vec![size_vec, QcValue::Float(scores_shown)],
                 );
             }
         }
         CsqcMode::Full => {
             let not_menu = *world.resource::<State<InputFocus>>().get() == InputFocus::Game;
-            call_entry::<()>(
+            call_entry(
                 world,
                 entry_points::UPDATE_VIEW,
                 vec![
-                    qcvm::Value::Float(size.x),
-                    qcvm::Value::Float(size.y),
-                    qcvm::Value::Float(if not_menu { 1. } else { 0. }),
+                    QcValue::Float(size.x),
+                    QcValue::Float(size.y),
+                    QcValue::Float(if not_menu { 1. } else { 0. }),
                 ],
             );
         }

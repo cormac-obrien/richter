@@ -1869,7 +1869,6 @@ dependencies = [
 [[package]]
 name = "bevy_mod_scripting_qcvm"
 version = "0.5.0"
-source = "git+https://github.com/eira-fransham/bevy_mod_scripting_qcvm.git#19a54d680aedf8b6fe47cfbf307a476f713e0137"
 dependencies = [
  "bevy_app",
  "bevy_asset",
@@ -1887,6 +1886,7 @@ dependencies = [
  "hashbrown 0.16.1",
  "itertools 0.14.0",
  "num",
+ "parking_lot",
  "qcvm",
 ]
 
@@ -6701,7 +6701,6 @@ dependencies = [
 [[package]]
 name = "qcvm"
 version = "0.5.0"
-source = "git+https://github.com/eira-fransham/bevy_mod_scripting_qcvm.git#19a54d680aedf8b6fe47cfbf307a476f713e0137"
 dependencies = [
  "anyhow",
  "arc-slice",
@@ -6727,7 +6726,6 @@ dependencies = [
 [[package]]
 name = "qcvm-defs-csqc"
 version = "0.5.0"
-source = "git+https://github.com/eira-fransham/bevy_mod_scripting_qcvm.git#19a54d680aedf8b6fe47cfbf307a476f713e0137"
 dependencies = [
  "qcvm",
  "qcvm-defs-quake1",
@@ -6737,7 +6735,6 @@ dependencies = [
 [[package]]
 name = "qcvm-defs-quake1"
 version = "0.5.0"
-source = "git+https://github.com/eira-fransham/bevy_mod_scripting_qcvm.git#19a54d680aedf8b6fe47cfbf307a476f713e0137"
 dependencies = [
  "num",
  "qcvm",

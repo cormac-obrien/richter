@@ -18,28 +18,29 @@ use bevy::prelude::*;
 use bevy_mod_commands::RunCmd;
 use bevy_mod_scripting::{
     asset::ScriptAsset,
-    core::{commands::AttachScript, script::ScriptContexts},
-    script::ScriptAttachment,
 };
-use bevy_mod_scripting_qcvm::{QCEntity, QCOwnedBy, QCScriptingPlugin, QCVmEntities, QCWorldspawn};
+use bevy_mod_scripting_qcvm::{QCEntity, QCOwnedBy, QCVmEntities};
 use common::{MAX_LOAD_FRAMES, build_app, quake_dir};
 use seismon::{
     client::csqc::{
         self, Csqc, CsqcMode, call_entry, draw::CsqcDrawList, hooks::CsqcCommands, scene::CsqcScene,
     },
-    common::qc::{QcStorage, QcValue},
-    server::qc::{LevelVm, edict::EdictTable},
+    common::{
+        qc::{QcStorage, QcValue},
+        script::{self, ScriptSchema},
+    },
+    server::qc::{edict::EdictTable, fields::QcTables},
 };
 
 /// Loads `map` on the server.
 fn load_map(app: &mut App, map: &str) {
-    let old = app.world().get_resource::<LevelVm>().map(|vm| vm.0.worldspawn);
+    let old = app.world().get_resource::<QcTables>().map(|tables| tables.worldspawn);
     app.world_mut().write_message(RunCmd::parse(&format!("map {map}")).unwrap().into_owned());
     for frame in 0.. {
         assert!(frame < MAX_LOAD_FRAMES, "{map} didn't load");
         app.update();
-        if let Some(vm) = app.world().get_resource::<LevelVm>()
-            && Some(vm.0.worldspawn) != old
+        if let Some(tables) = app.world().get_resource::<QcTables>()
+            && Some(tables.worldspawn) != old
         {
             break;
         }
@@ -58,24 +59,19 @@ fn load_csqc(app: &mut App) -> Entity {
         app.update();
     }
 
-    let worldspawn = app.world_mut().spawn((QCWorldspawn, QCEntity, csqc::vm_config())).id();
-    let attachment = ScriptAttachment::EntityScript(worldspawn, handle);
-    AttachScript::<QCScriptingPlugin>::new(attachment.clone()).apply(app.world_mut());
+    let worldspawn =
+        script::qc::spawn_vm(app.world_mut(), handle, csqc::vm_config(), QCEntity);
 
-    let vm = (0..)
+    let schema = (0..)
         .find_map(|frame| {
             assert!(frame < MAX_LOAD_FRAMES, "the CSQC VM didn't load");
             app.update();
-            app.world()
-                .resource::<ScriptContexts<QCScriptingPlugin>>()
-                .read()
-                .get_context(&attachment)
-                .and_then(|context| context.as_loaded().map(|vm| vm.lock().clone()))
+            app.world().get::<ScriptSchema>(worldspawn).cloned()
         })
         .unwrap();
 
-    csqc::storage::init_storage(app.world_mut(), &vm);
-    app.world_mut().insert_resource(Csqc { vm, worldspawn, attachment, mode: CsqcMode::Simple });
+    csqc::storage::init_storage(app.world_mut(), worldspawn, &schema);
+    app.world_mut().insert_resource(Csqc { worldspawn, mode: CsqcMode::Simple });
     worldspawn
 }
 
@@ -103,7 +99,7 @@ fn csqc_and_server_vms_are_separate() {
 
     // `InitBodyQue` spawns 4 entities with the core `spawn` builtin and sets their fields, which
     // must all go to CSQC's VM rather than the server's.
-    call_entry::<()>(app.world_mut(), "InitBodyQue", vec![]).expect("InitBodyQue failed");
+    call_entry(app.world_mut(), "InitBodyQue", vec![]).expect("InitBodyQue failed");
     assert!(app.world().contains_resource::<Csqc>());
 
     let spawned = csqc_entities(app.world(), csqc_world);
@@ -127,7 +123,7 @@ fn csqc_and_server_vms_are_separate() {
     assert!(!server_after.is_empty());
 
     // `W_Precache` precaches sounds, which works in CSQC too.
-    assert!(call_entry::<()>(app.world_mut(), "W_Precache", vec![]).is_some());
+    assert!(call_entry(app.world_mut(), "W_Precache", vec![]).is_some());
     assert!(app.world().contains_resource::<Csqc>());
 
     // Shutting CSQC down leaves the server alone.

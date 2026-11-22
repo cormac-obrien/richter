@@ -25,7 +25,10 @@ use super::{
 };
 use crate::{
     client::{Connection, OVERLAY_RENDER_LAYER},
-    common::qc::{QcStorageImpl as _, QcValue, QcVm, qc_error},
+    common::{
+        qc::{QcStorageImpl as _, QcValue, qc_error},
+        script,
+    },
 };
 
 /// `addentities` masks (FTEQW's `MASK_*`).
@@ -186,7 +189,6 @@ pub fn add_entity(world: &mut World, root: Entity, entity: Entity) -> Result<(),
 /// `PF_R_AddEntityMask`.
 pub fn add_entities(world: &mut World, root: Entity, mask: i32) -> Result<(), InteropError> {
     let storage = csqc_storage(world, root).ok_or_else(|| qc_error("CSQC isn't loaded"))?;
-    let vm = world.get::<QcVm>(root).ok_or_else(|| qc_error("CSQC isn't loaded"))?.0.clone();
     let hot = storage.hot().clone();
     let entities = world
         .get::<CsqcEdicts>(root)
@@ -204,11 +206,7 @@ pub fn add_entities(world: &mut World, root: Entity, mask: i32) -> Result<(), In
         }
         if let Some(predraw) = fields.function(hot.predraw) {
             storage.set_global(world, "self", QcValue::Entity(entity))?;
-            match vm.call_with_world::<f32>(
-                world,
-                predraw.0,
-                Vec::<bevy_mod_scripting_qcvm::qcvm::Value>::new(),
-            ) {
+            match script::call_fn(world, &predraw, []).map(|ret| script::as_f32(&ret)) {
                 // Removed by its `predraw`, or it asked not to be drawn.
                 Ok(skip) if skip != 0. || world.get::<CsqcFields>(entity).is_none() => continue,
                 Ok(_) => {}

@@ -26,7 +26,9 @@ use bevy::prelude::*;
 use bevy_mod_scripting::bindings::{
     InteropError, NamespaceBuilder, ReflectBase, ScriptValue, ThreadWorldContainer, V,
 };
-use bevy_mod_scripting_qcvm::{QCEntity, QCField, QCFunction, QCString};
+use bevy_mod_scripting_qcvm::{QCEntity, QCField, QCString};
+
+use crate::common::script::ScriptFn;
 
 /// Registers the extension builtins that both SSQC and CSQC have.
 pub fn ext_builtins<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
@@ -68,7 +70,7 @@ pub enum AnyArg {
     Float(f32),
     String(QCString),
     Entity(Entity),
-    Function(QCFunction),
+    Function(ScriptFn),
     Field(QCField),
 }
 
@@ -82,6 +84,7 @@ impl AnyArg {
             ScriptValue::Integer(i) => Self::Float(*i as f32),
             ScriptValue::Bool(b) => Self::Float(if *b { 1. } else { 0. }),
             ScriptValue::String(s) => Self::String(QCString::from(&**s)),
+            ScriptValue::Function(f) => Self::Function(ScriptFn::new(f.clone())),
             ScriptValue::List(list) => match list.front() {
                 Some(first) => Self::decode(first)?,
                 None => Self::Void,
@@ -97,8 +100,6 @@ impl AnyArg {
                 let type_id = r.base.type_id();
                 if type_id == std::any::TypeId::of::<QCString>() {
                     Self::String(r.downcast::<QCString>(guard)?)
-                } else if type_id == std::any::TypeId::of::<QCFunction>() {
-                    Self::Function(r.downcast::<QCFunction>(guard)?)
                 } else if type_id == std::any::TypeId::of::<QCField>() {
                     Self::Field(r.downcast::<QCField>(guard)?)
                 } else {
@@ -117,7 +118,14 @@ impl AnyArg {
     pub fn float(&self) -> f32 {
         match self {
             Self::Float(f) => *f,
-            Self::Function(f) => f.0 as f32,
+            // Functions aren't numbers, but null is 0 (and other functions aren't).
+            Self::Function(f) => {
+                if f.is_null() {
+                    0.
+                } else {
+                    1.
+                }
+            }
             Self::Field(f) => f32::from(f.0),
             _ => 0.,
         }

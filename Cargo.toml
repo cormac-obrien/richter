@@ -185,3 +185,10 @@ opt-level = 3
 # Firewheel 0.15 from BillyDM/Firewheel#146. Remove once both are published.
 [patch.crates-io]
 firewheel = { git = "https://github.com/eswartz/Firewheel-fork.git", branch = "bevy-0.20" }
+
+# TODO: Remove once the language-agnostic scripting changes are pushed to
+#       `bevy_mod_scripting_qcvm`, and bump `Cargo.lock` instead.
+[patch."https://github.com/eira-fransham/bevy_mod_scripting_qcvm.git"]
+bevy_mod_scripting_qcvm = { path = "../bevy_mod_scripting_qcvm" }
+qcvm-defs-quake1 = { path = "../bevy_mod_scripting_qcvm/crates/qcvm-defs-quake1" }
+qcvm-defs-csqc = { path = "../bevy_mod_scripting_qcvm/crates/qcvm-defs-csqc" }

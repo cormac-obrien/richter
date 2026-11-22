@@ -5,8 +5,6 @@
 //! CSQC is loaded. Each command calls CSQC, and does what the engine would have done if CSQC
 //! doesn't handle the event (including if CSQC isn't loaded any more, or fails).
 
-use std::ffi::CString;
-
 use bevy::{
     ecs::message::{MessageCursor, MessageId},
     input::{
@@ -16,7 +14,7 @@ use bevy::{
     },
     prelude::*,
 };
-use bevy_mod_scripting_qcvm::qcvm;
+use bevy_mod_scripting_qcvm::QCString;
 use hashbrown::HashSet;
 use qcvm_defs_csqc::entry_points;
 use seismon_utils::QString;
@@ -28,7 +26,7 @@ use crate::{
         input::game::{AnyInput, named_inputs},
         view,
     },
-    common::console::ConsoleOutput,
+    common::{console::ConsoleOutput, qc::QcValue, script::as_f32},
 };
 
 /// `CSQC_InputEvent` event types (`IE_*`).
@@ -57,14 +55,10 @@ impl Default for CsqcSensitivity {
     }
 }
 
-/// A QuakeC string value.
-pub fn qc_string(bytes: &[u8]) -> qcvm::Value {
+/// A string argument for CSQC. NULs are removed, as QuakeC strings can't contain them.
+pub fn qc_string(bytes: &[u8]) -> QcValue {
     let bytes = bytes.iter().copied().filter(|b| *b != 0).collect::<Vec<_>>();
-    qcvm::Value::String(CString::new(bytes).expect("NULs were removed").into())
-}
-
-fn qc_vector(v: Vec3) -> qcvm::Value {
-    qcvm::Value::Vector(v.to_array().into())
+    QcValue::String(QCString::from_bytes(&bytes))
 }
 
 /// Shows a centerprint from the server, unless `CSQC_Parse_CenterPrint` handles it.
@@ -74,12 +68,12 @@ impl Command for CenterPrint {
     type Out = ();
 
     fn apply(self, world: &mut World) {
-        let handled = call_entry::<f32>(
+        let handled = call_entry(
             world,
             entry_points::PARSE_CENTER_PRINT,
             vec![qc_string(&self.0.raw)],
         )
-        .is_some_and(|handled| handled != 0.);
+        .is_some_and(|handled| as_f32(&handled) != 0.);
         if !handled {
             world.resource_scope(|world, mut output: Mut<ConsoleOutput>| {
                 output.set_center_print(self.0, world.resource::<Time<Real>>());
@@ -99,10 +93,10 @@ impl Command for Print {
         // FTEQW's print levels; Quake's prints are all `PRINT_HIGH`.
         const PRINT_HIGH: f32 = 2.;
 
-        let handled = call_entry::<()>(
+        let handled = call_entry(
             world,
             entry_points::PARSE_PRINT,
-            vec![qc_string(&self.0.raw), qcvm::Value::Float(PRINT_HIGH)],
+            vec![qc_string(&self.0.raw), QcValue::Float(PRINT_HIGH)],
         )
         .is_some();
         if !handled {
@@ -125,16 +119,16 @@ impl Command for Damage {
 
     fn apply(self, world: &mut World) {
         let Self { armor, blood, source } = self;
-        let handled = call_entry::<f32>(
+        let handled = call_entry(
             world,
             entry_points::PARSE_DAMAGE,
             vec![
-                qcvm::Value::Float(armor as f32),
-                qcvm::Value::Float(blood as f32),
-                qc_vector(source),
+                QcValue::Float(armor as f32),
+                QcValue::Float(blood as f32),
+                QcValue::Vector(source),
             ],
         )
-        .is_some_and(|handled| handled != 0.);
+        .is_some_and(|handled| as_f32(&handled) != 0.);
         if !handled
             && let Err(e) =
                 world.run_system_cached_with(view::handle_damage, (armor, blood, source))
@@ -156,12 +150,12 @@ impl Command for ConsoleCommand {
     type Out = ();
 
     fn apply(self, world: &mut World) {
-        let handled = call_entry::<f32>(
+        let handled = call_entry(
             world,
             entry_points::CONSOLE_COMMAND,
             vec![qc_string(self.0.as_bytes())],
         )
-        .is_some_and(|handled| handled != 0.);
+        .is_some_and(|handled| as_f32(&handled) != 0.);
         if !handled {
             world.write_message(string_cmd_message(&self.0));
         }
@@ -222,17 +216,17 @@ pub fn csqc_input_events(world: &mut World) {
     }
 
     let input_event = |world: &mut World, ty: f32, scan: f32, chr: f32| {
-        call_entry::<f32>(
+        call_entry(
             world,
             entry_points::INPUT_EVENT,
             vec![
-                qcvm::Value::Float(ty),
-                qcvm::Value::Float(scan),
-                qcvm::Value::Float(chr),
-                qcvm::Value::Float(0.),
+                QcValue::Float(ty),
+                QcValue::Float(scan),
+                QcValue::Float(chr),
+                QcValue::Float(0.),
             ],
         )
-        .is_some_and(|handled| handled != 0.)
+        .is_some_and(|handled| as_f32(&handled) != 0.)
     };
     let event_type = |state: ButtonState| match state {
         ButtonState::Pressed => input_event::KEY_DOWN,

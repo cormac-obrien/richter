@@ -12,7 +12,9 @@ use bevy_mod_scripting::bindings::{
     FunctionCallContext, InteropError, MagicFunctions, ReflectBase, ReflectReference, ScriptValue,
     WorldGuard,
 };
-use bevy_mod_scripting_qcvm::{QCEntity, QCFunction, QCString, QCWorldspawn, qcvm::Type, vm_root};
+use bevy_mod_scripting_qcvm::{QCEntity, QCString, QCWorldspawn, qcvm::Type, vm_root};
+
+use crate::common::script::ScriptFn;
 
 use super::{QcValue, qc_error};
 
@@ -132,7 +134,7 @@ pub fn ref_entity(reference: &ReflectReference) -> Result<Entity, InteropError> 
     }
 }
 
-/// Converts a field value to the representation `bevy_mod_scripting_qcvm` expects.
+/// Converts a field value to the representation that scripts are passed values in.
 pub fn to_script(value: QcValue, ids: &QcComponentIds) -> ScriptValue {
     match value {
         QcValue::Float(f) => ScriptValue::Float(f as f64),
@@ -141,7 +143,7 @@ pub fn to_script(value: QcValue, ids: &QcComponentIds) -> ScriptValue {
         }
         QcValue::String(s) => ScriptValue::Reference(ReflectReference::new_allocated(s)),
         QcValue::Entity(e) => ScriptValue::Reference(entity_ref(ids, e)),
-        QcValue::Function(f) => ScriptValue::Reference(ReflectReference::new_allocated(f)),
+        QcValue::Function(f) => f.to_script(),
     }
 }
 
@@ -193,9 +195,7 @@ pub fn from_script(
             _ => return Err(mismatch(&value)),
         },
         Type::Function => match value {
-            ScriptValue::Reference(r) => {
-                QcValue::Function(r.downcast::<QCFunction>(guard.clone())?)
-            }
+            ScriptValue::Function(f) => QcValue::Function(ScriptFn::new(f)),
             other => return Err(mismatch(&other)),
         },
         _ => return Err(mismatch(&value)),

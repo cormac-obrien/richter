@@ -127,7 +127,7 @@ impl ServerCtx<'_> {
         callbacks.nextthink = 0.0;
 
         // Call entity's think function.
-        let think = callbacks.think;
+        let think = callbacks.think.clone();
         let worldspawn = self.worldspawn();
         let mut globals = self.globals_mut();
         globals.time = think_time;
@@ -147,7 +147,7 @@ impl ServerCtx<'_> {
         globals.world = worldspawn;
         globals.time = time;
 
-        let start_frame = globals.start_frame;
+        let start_frame = globals.start_frame.clone();
         self.call(start_frame)?;
 
         Ok(())
@@ -246,7 +246,7 @@ impl ServerCtx<'_> {
 
         let time = duration_to_f32(self.time());
         let mut globals = self.globals_mut();
-        let pre_think = globals.player_pre_think;
+        let pre_think = globals.player_pre_think.clone();
         globals.time = time;
         globals.self_ = player_id;
         self.call(pre_think)?;
@@ -310,7 +310,7 @@ impl ServerCtx<'_> {
 
         let time = duration_to_f32(self.time());
         let mut globals = self.globals_mut();
-        let post_think = globals.player_post_think;
+        let post_think = globals.player_post_think.clone();
         globals.time = time;
         globals.self_ = player_id;
         self.call(post_think)?;
@@ -627,7 +627,7 @@ impl ServerCtx<'_> {
             callbacks.nextthink = 0.;
 
             // Call entity's think function.
-            let think = callbacks.think;
+            let think = callbacks.think.clone();
             let time = duration_to_f32(self.time());
             let worldspawn = self.worldspawn();
             let mut globals = self.globals_mut();
@@ -924,7 +924,7 @@ impl ServerCtx<'_> {
 
             // If the pusher has a `blocked` function, call it. Otherwise, just stay in place until
             // the obstacle is gone.
-            let pusher_blocked_fn = self.callbacks(pusher_id)?.blocked;
+            let pusher_blocked_fn = self.callbacks(pusher_id)?.blocked.clone();
 
             if !pusher_blocked_fn.is_null() {
                 let worldspawn = self.worldspawn();
@@ -995,7 +995,7 @@ impl ServerCtx<'_> {
             let result = touched.iter().try_for_each(|&trigger_id| {
                 // An earlier touch may have freed or changed this trigger, so check it again.
                 let Some(trigger_touch) =
-                    self.world.get::<EntCallbacks>(trigger_id).map(|cb| cb.touch)
+                    self.world.get::<EntCallbacks>(trigger_id).map(|cb| cb.touch.clone())
                 else {
                     return Ok(());
                 };
@@ -1036,7 +1036,7 @@ impl ServerCtx<'_> {
         self.globals_mut().time = time;
 
         // Set up and run Entity A's touch function.
-        let touch_a = self.callbacks(ent_a)?.touch;
+        let touch_a = self.callbacks(ent_a)?.touch.clone();
         let solid_a = self.phys(ent_a)?.solid()?;
         if !touch_a.is_null() && solid_a != EntitySolid::Not {
             let mut globals = self.globals_mut();
@@ -1047,7 +1047,7 @@ impl ServerCtx<'_> {
         }
 
         // Set up and run Entity B's touch function.
-        let touch_b = self.callbacks(ent_b)?.touch;
+        let touch_b = self.callbacks(ent_b)?.touch.clone();
         let solid_b = self.phys(ent_b)?.solid()?;
         if !touch_b.is_null() && solid_b != EntitySolid::Not {
             let mut globals = self.globals_mut();

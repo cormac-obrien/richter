@@ -9,10 +9,11 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy_mod_scripting::bindings::InteropError;
-use bevy_mod_scripting_qcvm::{QCFunction, QCString, QCVmContext};
+use bevy_mod_scripting_qcvm::QCString;
 use bevy_trenchbroom::bsp::Bsp;
 
 use super::storage::{CsqcEdict, CsqcEdicts, CsqcFields, CsqcStorage, csqc_storage};
+use crate::common::script::{self, ScriptFn};
 use crate::{
     common::{
         qc::{QcStorageImpl as _, QcValue, qc_error},
@@ -177,19 +178,13 @@ fn collision_error(e: CollisionError) -> InteropError {
 pub struct CsqcMoveCtx<'w> {
     pub world: &'w mut World,
     pub storage: Arc<CsqcStorage>,
-    pub vm: QCVmContext,
 }
 
 impl<'w> CsqcMoveCtx<'w> {
     /// The movement context of the CSQC VM with worldspawn `root`.
     pub fn new(world: &'w mut World, root: Entity) -> Result<Self, InteropError> {
         let storage = csqc_storage(world, root).ok_or_else(|| qc_error("CSQC isn't loaded"))?;
-        let vm = world
-            .get::<crate::common::qc::QcVm>(root)
-            .ok_or_else(|| qc_error("CSQC isn't loaded"))?
-            .0
-            .clone();
-        Ok(Self { world, storage, vm })
+        Ok(Self { world, storage })
     }
 
     fn ents(&self) -> CsqcEnts {
@@ -259,18 +254,14 @@ impl<'w> CsqcMoveCtx<'w> {
     /// Calls `function` with `self` and `other` set, restoring them afterwards.
     pub fn call_with(
         &mut self,
-        function: QCFunction,
+        function: ScriptFn,
         this: Entity,
         other: Entity,
     ) -> Result<(), InteropError> {
         let (old_self, old_other) = self.self_other()?;
         self.storage.set_global(self.world, "self", QcValue::Entity(this))?;
         self.storage.set_global(self.world, "other", QcValue::Entity(other))?;
-        let result = self.vm.call_with_world::<()>(
-            self.world,
-            function.0,
-            Vec::<bevy_mod_scripting_qcvm::qcvm::Value>::new(),
-        );
+        let result = script::call_fn(self.world, &function, []).map(drop);
         self.storage.set_global(self.world, "self", old_self)?;
         self.storage.set_global(self.world, "other", old_other)?;
         result

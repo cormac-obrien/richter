@@ -33,12 +33,13 @@ use std::time::Duration;
 
 use bevy_mod_commands::{Registry, RunCmd};
 use bevy_mod_scripting::asset::ScriptAsset;
-use bevy_mod_scripting_qcvm::{QCFunction, QCOwnedBy, QCString};
+use bevy_mod_scripting_qcvm::{QCOwnedBy, QCString};
 
 use crate::{
     common::{
         console::SeismonConsoleCorePlugin,
         net::{ClientCmd, ClientMessage, EntityState, ServerCmd, ServerMessage},
+        script::ScriptFn,
     },
     server::{
         error::ServerError,
@@ -816,9 +817,9 @@ impl<'w> ServerCtx<'w> {
         entity == self.worldspawn()
     }
 
-    /// Calls a QuakeC function.
-    pub fn call(&mut self, function: QCFunction) -> Result<(), ServerError> {
-        qc::call_fn(self.world, function)
+    /// Calls a function value of the level's script (e.g. an entity's `think`).
+    pub fn call(&mut self, function: ScriptFn) -> Result<(), ServerError> {
+        qc::call_fn(self.world, &function)
     }
 
     pub fn server_vars(&self) -> Result<ServerVars, ServerError> {
@@ -1016,7 +1017,7 @@ impl ServerCtx<'_> {
             bail!("No such client slot {slot}");
         }
 
-        let set_new_parms = self.globals().set_new_parms;
+        let set_new_parms = self.globals().set_new_parms.clone();
         self.call(set_new_parms)?;
 
         let parms = self.globals().parms();
@@ -1052,7 +1053,7 @@ impl ServerCtx<'_> {
             globals.self_ = entity;
             globals.world = worldspawn;
             globals.time = time;
-            let set_change_parms = globals.set_change_parms;
+            let set_change_parms = globals.set_change_parms.clone();
             self.call(set_change_parms)?;
 
             let parms = self.globals().parms();
@@ -1118,14 +1119,14 @@ impl ServerCtx<'_> {
         globals.self_ = client_entity;
         globals.world = worldspawn;
         globals.time = time;
-        let client_connect = globals.client_connect;
+        let client_connect = globals.client_connect.clone();
         self.call(client_connect)?;
 
         let mut globals = self.globals_mut();
         globals.self_ = client_entity;
         globals.world = worldspawn;
         globals.time = time;
-        let put_client_in_server = globals.put_client_in_server;
+        let put_client_in_server = globals.put_client_in_server.clone();
         self.call(put_client_in_server)?;
 
         Ok(())
@@ -1259,20 +1260,15 @@ pub mod systems {
 
     use bevy::{asset::LoadState, ecs::message::MessageCursor};
     use bevy_mod_commands::CmdName;
-    use bevy_mod_scripting::{
-        core::{
-            commands::{AttachScript, DetachScript},
-            script::ScriptContexts,
-        },
-        script::ScriptAttachment,
-    };
     use bevy_mod_scripting_qcvm::{QCEntity, QCWorldspawn};
 
     use crate::{
-        common::net::{self, ClientCmd, ClientMessage, GameType, ServerMessage, SignOnStage},
+        common::{
+            net::{self, ClientCmd, ClientMessage, GameType, ServerMessage, SignOnStage},
+            script::{self, ScriptSchema},
+        },
         server::{
             qc::{
-                LevelAttachment, LevelVm, QCScriptingPlugin,
                 fields::QcFieldTable,
                 globals::{QcGlobalTable, init_globals},
             },
@@ -1370,14 +1366,12 @@ pub mod systems {
 
     /// Removes everything from the previous level.
     fn despawn_level(world: &mut World) {
-        if let Some(LevelAttachment(attachment)) = world.remove_resource::<LevelAttachment>() {
-            DetachScript::<QCScriptingPlugin>::new(attachment).apply(world);
-        }
-
         // Only despawn this level's VM: other VMs (e.g. the client's CSQC on a listen server)
-        // share the world. Despawning worldspawn despawns every entity that it owns.
-        if let Some(LevelVm(vm)) = world.remove_resource::<LevelVm>() {
-            world.despawn(vm.worldspawn);
+        // share the world. Despawning worldspawn detaches its script, and despawns every entity
+        // that it owns.
+        if let Some(tables) = world.get_resource::<QcTables>() {
+            let worldspawn = tables.worldspawn;
+            world.despawn(worldspawn);
         }
         if let Some(pending) = world.get_resource::<PendingLevel>()
             && let Some(worldspawn) = pending.worldspawn
@@ -1419,32 +1413,22 @@ pub mod systems {
             None => {
                 despawn_level(world);
 
-                let worldspawn =
-                    world.spawn((QCWorldspawn, qc::vm_config(), qc::server_storage())).id();
+                let worldspawn = script::qc::spawn_vm(
+                    world,
+                    progs,
+                    qc::vm_config(),
+                    (qc::server_storage(), Name::new("Server worldspawn")),
+                );
                 assert_ne!(worldspawn.to_bits(), 0);
-                AttachScript::<QCScriptingPlugin>::new(ScriptAttachment::EntityScript(
-                    worldspawn,
-                    progs.clone(),
-                ))
-                .apply(world);
                 world.resource_mut::<PendingLevel>().worldspawn = Some(worldspawn);
                 worldspawn
             }
         };
 
-        let attachment = ScriptAttachment::EntityScript(worldspawn, progs);
-        let Some(context) = world
-            .resource::<ScriptContexts<QCScriptingPlugin>>()
-            .read()
-            .get_context(&attachment)
-            .and_then(|context| context.as_loaded().cloned())
-        else {
+        let Some(schema) = world.get::<ScriptSchema>(worldspawn).cloned() else {
             // Not loaded yet.
             return Ok(());
         };
-        let vm = context.lock().clone();
-        // Belt-and-braces: the context should be new anyway.
-        vm.vm.reset_globals();
 
         let mut pending = world.remove_resource::<PendingLevel>().expect("Checked above");
         let bsp = world.resource::<Assets<Bsp>>().get(&pending.bsp).expect("Checked above");
@@ -1461,15 +1445,11 @@ pub mod systems {
 
         let seed = world.resource::<Registry>().read_cvar::<u64>("sv_seed").unwrap_or_default();
 
-        world.insert_resource(LevelVm(vm.clone()));
-        world.insert_resource(LevelAttachment(attachment));
         world.insert_resource(ServerRng::new(seed));
         world.insert_resource(EdictTable::new(worldspawn, MAX_CLIENTS));
-        world.entity_mut(worldspawn).insert((
-            qc_entity_bundle(worldspawn, 0),
-            QcGlobals::new(worldspawn),
-            crate::common::qc::QcVm(vm.clone()),
-        ));
+        world
+            .entity_mut(worldspawn)
+            .insert((qc_entity_bundle(worldspawn, 0), QcGlobals::new(worldspawn)));
 
         let mut persist =
             pending.persist.take().unwrap_or_else(|| SessionPersistent::new(MAX_CLIENTS));
@@ -1481,11 +1461,11 @@ pub mod systems {
         }
 
         let globals = QcGlobalTable::default();
-        init_globals(world, &vm, worldspawn, &globals);
+        init_globals(world, &schema, worldspawn, &globals);
         let qc_entity_component = world.register_component::<QCEntity>();
         let qc_worldspawn_component = world.register_component::<QCWorldspawn>();
         world.insert_resource(QcTables {
-            fields: Arc::new(QcFieldTable::new(vm.field_defs(), worldspawn)),
+            fields: Arc::new(QcFieldTable::new(&schema.fields, worldspawn)),
             globals: Arc::new(globals),
             worldspawn,
             qc_entity_component,
