@@ -5,7 +5,7 @@
 
 use bevy::prelude::*;
 use bevy_mod_scripting::bindings::{NamespaceBuilder, V};
-use bevy_mod_scripting_qcvm::QCString;
+use bevy_mod_scripting_qcvm::QcString;
 
 use super::qc_string;
 use crate::common::qc::{QcVmCtx, stub::S, stub::string, with_vm_ctx};
@@ -164,7 +164,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
             with_vm_ctx(|ctx| {
                 Ok(with_buffers(ctx, |b| match b.get(handle) {
                     Some(buffer) => qc_string(buffer.implode(string(&glue))),
-                    None => V(QCString::null()),
+                    None => V(QcString::null()),
                 }))
             })
         })
@@ -173,7 +173,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
                 Ok(with_buffers(ctx, |b| {
                     match b.get(handle).and_then(|b| b.strings.get(index as usize)?.as_ref()) {
                         Some(s) if index >= 0. => qc_string(s),
-                        _ => V(QCString::null()),
+                        _ => V(QcString::null()),
                     }
                 }))
             })

@@ -33,7 +33,7 @@ use std::time::Duration;
 
 use bevy_mod_commands::{Registry, RunCmd};
 use bevy_mod_scripting::asset::ScriptAsset;
-use bevy_mod_scripting_qcvm::{QCOwnedBy, QCString};
+use bevy_mod_scripting_qcvm::{QcOwnedBy, QcString};
 
 use crate::{
     common::{
@@ -610,7 +610,7 @@ pub struct LevelState {
     sound_precache: Precache,
     model_precache: Precache,
     /// One entry per lightstyle, sized by [`max_lightstyles`] when the level is created.
-    lightstyles: Vec<QCString>,
+    lightstyles: Vec<QcString>,
 
     /// Amount of time the current level has been active.
     time: Duration,
@@ -678,11 +678,11 @@ impl LevelState {
         }
     }
 
-    pub fn sound_id(&self, name: &QCString) -> Option<usize> {
+    pub fn sound_id(&self, name: &QcString) -> Option<usize> {
         self.sound_precache.find(name.to_string_lossy())
     }
 
-    pub fn model_id(&self, name: &QCString) -> Option<usize> {
+    pub fn model_id(&self, name: &QcString) -> Option<usize> {
         self.model_precache.find(name.to_string_lossy())
     }
 
@@ -699,7 +699,7 @@ impl LevelState {
     /// The empty model name is always index 0.
     ///
     /// Equivalent to `SV_ModelIndex`.
-    fn model_index(&self, model_name: &QCString) -> Result<usize, ServerError> {
+    fn model_index(&self, model_name: &QcString) -> Result<usize, ServerError> {
         if model_name.as_bytes().is_empty() {
             return Ok(0);
         }
@@ -883,7 +883,7 @@ impl<'w> ServerCtx<'w> {
     fn spawn_in_slot(&mut self, edict: u16) -> Entity {
         let worldspawn = self.worldspawn();
         let entity =
-            self.world.spawn((qc_entity_bundle(worldspawn, edict), QCOwnedBy(worldspawn))).id();
+            self.world.spawn((qc_entity_bundle(worldspawn, edict), QcOwnedBy(worldspawn))).id();
         assert_ne!(entity.to_bits(), 0, "Entities with all-zero bits can't be passed to QuakeC");
         self.world.resource_mut::<EdictTable>().occupy(edict, entity);
         entity
@@ -1260,7 +1260,7 @@ pub mod systems {
 
     use bevy::{asset::LoadState, ecs::message::MessageCursor};
     use bevy_mod_commands::CmdName;
-    use bevy_mod_scripting_qcvm::{QCEntity, QCWorldspawn};
+    use bevy_mod_scripting_qcvm::{QcEntity, QcWorldspawn};
 
     use crate::{
         common::{
@@ -1462,8 +1462,8 @@ pub mod systems {
 
         let globals = QcGlobalTable::default();
         init_globals(world, &schema, worldspawn, &globals);
-        let qc_entity_component = world.register_component::<QCEntity>();
-        let qc_worldspawn_component = world.register_component::<QCWorldspawn>();
+        let qc_entity_component = world.register_component::<QcEntity>();
+        let qc_worldspawn_component = world.register_component::<QcWorldspawn>();
         world.insert_resource(QcTables {
             fields: Arc::new(QcFieldTable::new(&schema.fields, worldspawn)),
             globals: Arc::new(globals),
@@ -1488,7 +1488,7 @@ pub mod systems {
             let mut globals = world.get_mut::<QcGlobals>(worldspawn).expect("Inserted above");
             globals.frametime = TICK_RATE;
             globals.serverflags = persist.serverflags;
-            globals.mapname = QCString::from(mapname.as_str());
+            globals.mapname = QcString::from(mapname.as_str());
             globals.coop = coop;
             globals.deathmatch = deathmatch;
         }
@@ -1496,7 +1496,7 @@ pub mod systems {
         world.insert_resource(LevelState::new(&pending.map_name, MAX_CLIENTS, &models));
 
         // generate world entity
-        let world_model_name = QCString::from(models[0].name());
+        let world_model_name = QcString::from(models[0].name());
         world.insert_resource(LevelCollision::new(models));
         {
             let mut ctx = ServerCtx::new(world);

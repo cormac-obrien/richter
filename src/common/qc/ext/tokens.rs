@@ -3,7 +3,7 @@
 
 use bevy::prelude::*;
 use bevy_mod_scripting::bindings::{NamespaceBuilder, V};
-use bevy_mod_scripting_qcvm::{QCString, builtin_argc};
+use bevy_mod_scripting_qcvm::{QcString, builtin_argc};
 
 use super::qc_string;
 use crate::common::qc::{
@@ -61,7 +61,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
     .register("argv", |index: f32| {
         with_token(index, |token| match token {
             Some(token) => qc_string(&token.text),
-            None => V(QCString::null()),
+            None => V(QcString::null()),
         })
     })
     .register("argv_start_index", |index: f32| {

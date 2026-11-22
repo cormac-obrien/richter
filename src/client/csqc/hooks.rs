@@ -14,7 +14,7 @@ use bevy::{
     },
     prelude::*,
 };
-use bevy_mod_scripting_qcvm::QCString;
+use bevy_mod_scripting_qcvm::QcString;
 use hashbrown::HashSet;
 use qcvm_defs_csqc::entry_points;
 use seismon_utils::QString;
@@ -58,7 +58,7 @@ impl Default for CsqcSensitivity {
 /// A string argument for CSQC. NULs are removed, as QuakeC strings can't contain them.
 pub fn qc_string(bytes: &[u8]) -> QcValue {
     let bytes = bytes.iter().copied().filter(|b| *b != 0).collect::<Vec<_>>();
-    QcValue::String(QCString::from_bytes(&bytes))
+    QcValue::String(QcString::from_bytes(&bytes))
 }
 
 /// Shows a centerprint from the server, unless `CSQC_Parse_CenterPrint` handles it.

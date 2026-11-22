@@ -3,7 +3,7 @@
 
 use bevy::{prelude::*, window::PrimaryWindow};
 use bevy_mod_scripting::bindings::{NamespaceBuilder, V};
-use bevy_mod_scripting_qcvm::{QCString, builtin_argc};
+use bevy_mod_scripting_qcvm::{QcString, builtin_argc};
 
 use crate::{
     client::{
@@ -35,9 +35,9 @@ fn client_state(world: &World) -> Option<&ClientState> {
 }
 
 /// A string to return, which is null if it's empty (as FTEQW returns for missing keys).
-fn non_empty(s: impl AsRef<[u8]>) -> V<QCString> {
+fn non_empty(s: impl AsRef<[u8]>) -> V<QcString> {
     let s = s.as_ref();
-    if s.is_empty() { V(QCString::null()) } else { qc_string(s) }
+    if s.is_empty() { V(QcString::null()) } else { qc_string(s) }
 }
 
 /// Player number `number` for `getplayerkeyvalue`: negative numbers are positions on the
@@ -252,13 +252,13 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
         })
     })
     // Quake servers have no string stats.
-    .register("getstats", |_stat: f32| V(QCString::null()))
+    .register("getstats", |_stat: f32| V(QcString::null()))
     .register("getplayerkeyvalue", |player: f32, key: S| {
         with_vm_ctx(|ctx| {
             let players = client_state(ctx.world).map(|s| s.players.as_slice()).unwrap_or_default();
             Ok(match player_slot(players, player) {
                 Some(slot) => non_empty(player_key(players, slot, &lossy(&key))),
-                None => V(QCString::null()),
+                None => V(QcString::null()),
             })
         })
     })
@@ -428,7 +428,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
                 // The name and the description (which is the name, as there's no `modinfo`).
                 Some(dir) if property == 0. || property == 1. => qc_string(dir),
                 Some(_) => qc_string(""),
-                None => V(QCString::null()),
+                None => V(QcString::null()),
             })
         })
     })
@@ -474,7 +474,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
                 // An empty string resets to the map's entities.
                 tokens.data = if reset.is_empty() { map } else { Some(reset) };
                 tokens.pos = 0;
-                return Ok(V(QCString::null()));
+                return Ok(V(QcString::null()));
             }
             if tokens.data.is_none() {
                 tokens.data = map;
@@ -485,7 +485,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
                     tokens.pos = token.end;
                     qc_string(token.text)
                 }
-                None => V(QCString::null()),
+                None => V(QcString::null()),
             })
         })
     })
@@ -493,7 +493,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
         with_vm_ctx(|ctx| {
             Ok(match models::model_name(ctx.world, ctx.root, index as i32) {
                 Some(name) => qc_string(name),
-                None => V(QCString::null()),
+                None => V(QcString::null()),
             })
         })
     })
@@ -502,7 +502,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
             let entity = ref_entity(&e)?;
             let name = models::model_name(ctx.world, ctx.root, index as i32).unwrap_or_default();
             ctx.set_field(entity, "modelindex", QcValue::Float(index.trunc()))?;
-            ctx.set_field(entity, "model", QcValue::String(QCString::from(&*name)))?;
+            ctx.set_field(entity, "model", QcValue::String(QcString::from(&*name)))?;
             Ok(())
         })
     })
@@ -521,7 +521,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
                     .and_then(|mdl| mdl.frames().get(frame.max(0.) as usize))
                 {
                     Some(frame) => qc_string(&frame.name),
-                    None => V(QCString::null()),
+                    None => V(QcString::null()),
                 },
             )
         })

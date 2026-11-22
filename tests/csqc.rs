@@ -19,7 +19,7 @@ use bevy_mod_commands::RunCmd;
 use bevy_mod_scripting::{
     asset::ScriptAsset,
 };
-use bevy_mod_scripting_qcvm::{QCEntity, QCOwnedBy, QCVmEntities};
+use bevy_mod_scripting_qcvm::{QcEntity, QcOwnedBy, QcVmEntities};
 use common::{MAX_LOAD_FRAMES, build_app, quake_dir};
 use seismon::{
     client::csqc::{
@@ -60,7 +60,7 @@ fn load_csqc(app: &mut App) -> Entity {
     }
 
     let worldspawn =
-        script::qc::spawn_vm(app.world_mut(), handle, csqc::vm_config(), QCEntity);
+        script::qc::spawn_vm(app.world_mut(), handle, csqc::vm_config(), QcEntity);
 
     let schema = (0..)
         .find_map(|frame| {
@@ -80,7 +80,7 @@ fn server_entities(world: &World) -> Vec<Entity> {
 }
 
 fn csqc_entities(world: &World, worldspawn: Entity) -> Vec<Entity> {
-    world.get::<QCVmEntities>(worldspawn).map(|e| e.iter().collect()).unwrap_or_default()
+    world.get::<QcVmEntities>(worldspawn).map(|e| e.iter().collect()).unwrap_or_default()
 }
 
 #[test]
@@ -107,7 +107,7 @@ fn csqc_and_server_vms_are_separate() {
     assert_eq!(server_entities(app.world()), server_before);
     let storage = app.world().get::<QcStorage>(csqc_world).unwrap().0.clone();
     for &entity in &spawned {
-        assert_eq!(app.world().get::<QCOwnedBy>(entity), Some(&QCOwnedBy(csqc_world)));
+        assert_eq!(app.world().get::<QcOwnedBy>(entity), Some(&QcOwnedBy(csqc_world)));
         assert!(app.world().get::<seismon::server::qc::edict::Edict>(entity).is_none());
         assert_eq!(
             storage.get_field(app.world(), entity, "classname").unwrap(),

@@ -4,7 +4,7 @@
 
 use bevy::prelude::*;
 use bevy_mod_scripting::bindings::{NamespaceBuilder, V};
-use bevy_mod_scripting_qcvm::QCString;
+use bevy_mod_scripting_qcvm::QcString;
 
 use crate::common::qc::{
     stub::{S, string},
@@ -103,7 +103,7 @@ fn with_cache<O>(
 pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
     ns.register("gethostcachevalue", |kind: f32| with_cache(|cache| cache.value(kind)))
         // There are no hosts.
-        .register("gethostcachestring", |_field: f32, _host: f32| V(QCString::null()))
+        .register("gethostcachestring", |_field: f32, _host: f32| V(QcString::null()))
         .register("gethostcachenumber", |_field: f32, _host: f32| 0.)
         .register("gethostcacheindexforkey", |key: S| {
             with_cache(|cache| cache.key(&String::from_utf8_lossy(string(&key))))

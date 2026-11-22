@@ -6,7 +6,7 @@
 //! script to load (and how, see [`qc`]) knows which language it is.
 //!
 //! - Each script runs in a VM, which is the root entity the script is attached to with
-//!   `bevy_mod_scripting`'s [`ScriptComponent`]. Entities belong to a VM through `QCOwnedBy`.
+//!   `bevy_mod_scripting`'s [`ScriptComponent`]. Entities belong to a VM through `QcOwnedBy`.
 //! - Named functions (entry points such as `StartFrame` and `CSQC_UpdateView`, and spawn functions)
 //!   are run as callbacks with [`AppScriptCallbackRunners`] (the Rust side of
 //!   `run_script_callback`), see [`call_named`].

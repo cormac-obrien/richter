@@ -13,7 +13,7 @@ use bevy_mod_scripting::{
     core::script::{ScriptComponent, ScriptContexts},
     script::ScriptAttachment,
 };
-use bevy_mod_scripting_qcvm::{QCScriptingPlugin, QCVmContext};
+use bevy_mod_scripting_qcvm::{QcScriptingPlugin, QcVmContext};
 
 use super::{
     LevelState, PendingLevel, ServerCtx,
@@ -27,11 +27,11 @@ use super::{
 };
 
 /// The level's QuakeC VM, as loaded by `bevy_mod_scripting`.
-fn level_vm(world: &World, tables: &QcTables) -> Option<QCVmContext> {
+fn level_vm(world: &World, tables: &QcTables) -> Option<QcVmContext> {
     let root = tables.worldspawn;
     let progs = world.get::<ScriptComponent>(root)?.first()?.clone();
     let attachment = ScriptAttachment::EntityScript(root, progs);
-    let contexts = world.get_resource::<ScriptContexts<QCScriptingPlugin>>()?.read();
+    let contexts = world.get_resource::<ScriptContexts<QcScriptingPlugin>>()?.read();
     let context = contexts.get_context(&attachment)?;
     let vm = context.as_loaded()?.lock().clone();
     Some(vm)
@@ -39,7 +39,7 @@ fn level_vm(world: &World, tables: &QcTables) -> Option<QCVmContext> {
 
 /// Formats a value as [`format_value`] does, except that functions are their index in the
 /// `progs.dat` (`f{index}`, as Quake would store them).
-fn parity_value(world: &World, vm: Option<&QCVmContext>, value: &QcValue) -> String {
+fn parity_value(world: &World, vm: Option<&QcVmContext>, value: &QcValue) -> String {
     match value {
         QcValue::Function(f) => {
             let index = match f.function() {
@@ -170,7 +170,7 @@ pub fn edict_is_stuck(world: &mut World, edict: u16) -> Result<bool, ServerError
 /// Every named global, for debugging (see `SEISMON_PARITY_ALL_FIELDS`).
 fn debug_globals(world: &World, tables: &QcTables) -> Vec<(String, String)> {
     use bevy_mod_scripting_qcvm::{
-        QCString,
+        QcString,
         qcvm::{Function, Value, VmScalarType, VmType},
     };
 
@@ -197,8 +197,8 @@ fn debug_globals(world: &World, tables: &QcTables) -> Vec<(String, String)> {
             (None, VmType::Scalar(ty)) => match (vm.global(def.offset), ty) {
                 (Ok(Value::Float(f)), VmScalarType::Float) => QcValue::Float(f),
                 (Ok(Value::Void), VmScalarType::Float) => QcValue::Float(0.),
-                (Ok(Value::String(s)), VmScalarType::String) => QcValue::String(QCString(s)),
-                (Ok(Value::Void), VmScalarType::String) => QcValue::String(QCString::null()),
+                (Ok(Value::String(s)), VmScalarType::String) => QcValue::String(QcString(s)),
+                (Ok(Value::Void), VmScalarType::String) => QcValue::String(QcString::null()),
                 (Ok(Value::Entity(e)), VmScalarType::Entity) => QcValue::Entity(
                     e.map(|e| Entity::from_bits(e.get())).unwrap_or(tables.worldspawn),
                 ),

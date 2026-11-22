@@ -3,8 +3,8 @@
 //! Builtins are registered by name in the [`SsqcBuiltins`] namespace, along with the
 //! [`core_builtins`] shared with CSQC. Arguments and return values
 //! are converted by `bevy_mod_scripting`: floats are `f32`, vectors are `[f32; 3]`, entities are
-//! references to their `QCEntity` component, strings are `QCString` and field references are
-//! `QCField`.
+//! references to their `QcEntity` component, strings are `QcString` and field references are
+//! `QcField`.
 
 use std::{any::TypeId, io::Write as _};
 
@@ -12,7 +12,7 @@ use bevy::prelude::*;
 use bevy_mod_scripting::bindings::{
     InteropError, NamespaceBuilder, ReflectBase, ReflectReference, ThreadWorldContainer,
 };
-use bevy_mod_scripting_qcvm::{QCEntity, QCString};
+use bevy_mod_scripting_qcvm::{QcEntity, QcString};
 use byteorder::{LittleEndian, WriteBytesExt as _};
 use num::FromPrimitive as _;
 use seismon_utils::QString;
@@ -63,7 +63,7 @@ fn with_ctx<O>(
 fn entity(reference: &ReflectReference) -> Result<Entity, ServerError> {
     match *reference.base.base_id() {
         ReflectBase::Component(entity, _)
-            if reference.base.type_id() == TypeId::of::<QCEntity>() =>
+            if reference.base.type_id() == TypeId::of::<QcEntity>() =>
         {
             Ok(entity)
         }
@@ -74,9 +74,9 @@ fn entity(reference: &ReflectReference) -> Result<Entity, ServerError> {
 /// A reference to pass an entity to QuakeC.
 fn entity_ref(ctx: &ServerCtx<'_>, entity: Entity) -> ReflectReference {
     let component = ctx.world.resource::<QcTables>().qc_entity_component;
-    // Safety: `qc_entity_component` is the component ID of `QCEntity`.
+    // Safety: `qc_entity_component` is the component ID of `QcEntity`.
     unsafe {
-        ReflectReference::new_component_ref_by_id(entity, component, TypeId::of::<QCEntity>())
+        ReflectReference::new_component_ref_by_id(entity, component, TypeId::of::<QcEntity>())
     }
 }
 
@@ -400,7 +400,7 @@ fn builtin_trace_line(
 fn builtin_lightstyle(
     ctx: &mut ServerCtx<'_>,
     style: f32,
-    value: QCString,
+    value: QcString,
 ) -> Result<(), ServerError> {
     let index = match style as i32 {
         i if i < 0 => return Err(ServerError::with_msg("negative lightstyle ID")),
@@ -411,7 +411,7 @@ fn builtin_lightstyle(
     let id = u8::try_from(index)
         .map_err(|_| ServerError::with_msg(format!("lightstyle {index} out of range")))?;
     let num_styles = level.lightstyles.len();
-    level.lightstyles.resize(num_styles.max(index + 1), QCString::null());
+    level.lightstyles.resize(num_styles.max(index + 1), QcString::null());
 
     if level.lightstyles[index] == value {
         return Ok(());

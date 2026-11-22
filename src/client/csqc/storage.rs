@@ -1,7 +1,7 @@
 //! Where CSQC's fields, globals and entities are stored.
 //!
 //! CSQC entities only have the components here (never the server's), and belong to the CSQC VM
-//! through [`QCOwnedBy`], so the server can't see them even on a listen server.
+//! through [`QcOwnedBy`], so the server can't see them even on a listen server.
 //!
 //! Fields and globals are stored by offset: [`CsqcGlobals`] on the CSQC worldspawn and
 //! [`CsqcFields`] on each entity. Vectors are stored as three floats, so that vectors and their
@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy_mod_scripting::bindings::InteropError;
-use bevy_mod_scripting_qcvm::{QCEntity, QCOwnedBy, QCString, qcvm::Type};
+use bevy_mod_scripting_qcvm::{QcEntity, QcOwnedBy, QcString, qcvm::Type};
 use hashbrown::HashMap;
 
 use crate::{
@@ -84,10 +84,10 @@ impl CsqcFields {
     }
 
     /// A string field, which is null if the field doesn't exist.
-    pub fn string(&self, slot: Option<Slot>) -> QCString {
+    pub fn string(&self, slot: Option<Slot>) -> QcString {
         match slot.and_then(|slot| self.0.get(slot.index)) {
             Some(QcValue::String(s)) => s.clone(),
-            _ => QCString::null(),
+            _ => QcString::null(),
         }
     }
 
@@ -137,7 +137,7 @@ impl CsqcFields {
     }
 
     /// Sets a string field, if it exists.
-    pub fn set_string(&mut self, slot: Option<Slot>, value: QCString) {
+    pub fn set_string(&mut self, slot: Option<Slot>, value: QcString) {
         if let Some(slot) = slot.filter(|slot| slot.kind == Type::String)
             && let Some(out) = self.0.get_mut(slot.index)
         {
@@ -524,8 +524,8 @@ impl QcStorageImpl for CsqcStorage {
 
         let entity = world
             .spawn((
-                QCEntity,
-                QCOwnedBy(self.worldspawn),
+                QcEntity,
+                QcOwnedBy(self.worldspawn),
                 CsqcEdict(edict),
                 CsqcFields(self.fields.zero.clone()),
                 super::physics::CsqcAreaLink::default(),

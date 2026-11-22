@@ -14,9 +14,9 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy_mod_scripting::bindings::InteropError;
-pub use bevy_mod_scripting_qcvm::QCScriptingPlugin;
+pub use bevy_mod_scripting_qcvm::QcScriptingPlugin;
 use bevy_mod_scripting_qcvm::{
-    QCVmConfig,
+    QcVmConfig,
     qcvm::{MissingArguments, Type, VmOptions},
 };
 use qcvm_defs_quake1::Quake1;
@@ -53,8 +53,8 @@ pub fn call_named(world: &mut World, name: &str) -> Result<bool, ServerError> {
 }
 
 /// The configuration of the server's VM, for the worldspawn that `progs.dat` is attached to.
-pub fn vm_config() -> QCVmConfig {
-    QCVmConfig::new::<SsqcBuiltins>(&Quake1).with_options(VmOptions {
+pub fn vm_config() -> QcVmConfig {
+    QcVmConfig::new::<SsqcBuiltins>(&Quake1).with_options(VmOptions {
         // `id1/progs.dat` relies on stale parameters: `ogre_smash12` calls `ai_charge()`
         // without its argument, so it gets whatever the last call left in `OFS_PARM0`.
         missing_arguments: MissingArguments::Stale,

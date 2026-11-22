@@ -1,7 +1,7 @@
 //! Values of QuakeC fields and globals.
 
 use bevy::prelude::*;
-use bevy_mod_scripting_qcvm::{QCString, qcvm::Type};
+use bevy_mod_scripting_qcvm::{QcString, qcvm::Type};
 
 use crate::common::script::ScriptFn;
 
@@ -10,7 +10,7 @@ use crate::common::script::ScriptFn;
 pub enum QcValue {
     Float(f32),
     Vector(Vec3),
-    String(QCString),
+    String(QcString),
     /// An entity. `world` is the worldspawn entity.
     Entity(Entity),
     Function(ScriptFn),
@@ -23,7 +23,7 @@ impl QcValue {
         Some(match ty {
             Type::Float => Self::Float(0.),
             Type::Vector => Self::Vector(Vec3::ZERO),
-            Type::String => Self::String(QCString::null()),
+            Type::String => Self::String(QcString::null()),
             Type::Entity => Self::Entity(world),
             Type::Function => Self::Function(ScriptFn::NULL),
             Type::AnyScalar | Type::Void | Type::Field => return None,

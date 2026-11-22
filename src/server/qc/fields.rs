@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use bevy_mod_scripting_qcvm::{QCEntity, QCString, qcvm::Type};
+use bevy_mod_scripting_qcvm::{QcEntity, QcString, qcvm::Type};
 use hashbrown::HashMap;
 use snafu::Snafu;
 
@@ -84,13 +84,13 @@ macro_rules! qc_components {
 
     (@type F) => { f32 };
     (@type V) => { Vec3 };
-    (@type S) => { QCString };
+    (@type S) => { QcString };
     (@type E) => { Entity };
     (@type Fn) => { $crate::common::script::ScriptFn };
 
     (@zero F, $world:ident) => { 0. };
     (@zero V, $world:ident) => { Vec3::ZERO };
-    (@zero S, $world:ident) => { QCString::null() };
+    (@zero S, $world:ident) => { QcString::null() };
     (@zero E, $world:ident) => { $world };
     (@zero Fn, $world:ident) => { $crate::common::script::ScriptFn::NULL };
 
@@ -305,7 +305,7 @@ pub struct AreaLink(pub Option<usize>);
 /// All of the components of a QuakeC entity, with every field zero.
 pub fn qc_entity_bundle(world: Entity, edict: u16) -> impl Bundle {
     (
-        QCEntity,
+        QcEntity,
         Edict(edict),
         EntPhysics::new(world),
         EntRender::new(world),

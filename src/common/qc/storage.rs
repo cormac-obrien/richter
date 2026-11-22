@@ -12,7 +12,7 @@ use bevy_mod_scripting::bindings::{
     FunctionCallContext, InteropError, MagicFunctions, ReflectBase, ReflectReference, ScriptValue,
     WorldGuard,
 };
-use bevy_mod_scripting_qcvm::{QCEntity, QCString, QCWorldspawn, qcvm::Type, vm_root};
+use bevy_mod_scripting_qcvm::{QcEntity, QcString, QcWorldspawn, qcvm::Type, vm_root};
 
 use crate::common::script::ScriptFn;
 
@@ -93,7 +93,7 @@ pub fn storage_of(world: &World, entity: Entity) -> Option<(Entity, Arc<dyn QcSt
     Some((root, storage.0.clone()))
 }
 
-/// The component IDs of [`QCEntity`] and [`QCWorldspawn`], which references to entities and
+/// The component IDs of [`QcEntity`] and [`QcWorldspawn`], which references to entities and
 /// globals are to.
 #[derive(Resource, Clone, Copy, Debug)]
 pub struct QcComponentIds {
@@ -104,20 +104,20 @@ pub struct QcComponentIds {
 impl QcComponentIds {
     pub fn new(world: &mut World) -> Self {
         Self {
-            entity: world.register_component::<QCEntity>(),
-            worldspawn: world.register_component::<QCWorldspawn>(),
+            entity: world.register_component::<QcEntity>(),
+            worldspawn: world.register_component::<QcWorldspawn>(),
         }
     }
 }
 
 /// A reference to `entity` to pass to QuakeC.
 pub fn entity_ref(ids: &QcComponentIds, entity: Entity) -> ReflectReference {
-    // Safety: `ids.entity` is the component ID of `QCEntity`.
+    // Safety: `ids.entity` is the component ID of `QcEntity`.
     unsafe {
         ReflectReference::new_component_ref_by_id(
             entity,
             ids.entity,
-            std::any::TypeId::of::<QCEntity>(),
+            std::any::TypeId::of::<QcEntity>(),
         )
     }
 }
@@ -126,7 +126,7 @@ pub fn entity_ref(ids: &QcComponentIds, entity: Entity) -> ReflectReference {
 pub fn ref_entity(reference: &ReflectReference) -> Result<Entity, InteropError> {
     match *reference.base.base_id() {
         ReflectBase::Component(entity, _)
-            if reference.base.type_id() == std::any::TypeId::of::<QCEntity>() =>
+            if reference.base.type_id() == std::any::TypeId::of::<QcEntity>() =>
         {
             Ok(entity)
         }
@@ -183,8 +183,8 @@ pub fn from_script(
             QcValue::Vector(Vec3::new(x, y, z))
         }
         Type::String => match value {
-            ScriptValue::String(s) => QcValue::String(QCString::from(&*s)),
-            ScriptValue::Reference(r) => QcValue::String(r.downcast::<QCString>(guard.clone())?),
+            ScriptValue::String(s) => QcValue::String(QcString::from(&*s)),
+            ScriptValue::Reference(r) => QcValue::String(r.downcast::<QcString>(guard.clone())?),
             other => return Err(mismatch(&other)),
         },
         Type::Entity => match &value {

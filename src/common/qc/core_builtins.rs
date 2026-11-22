@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 use bevy::prelude::*;
 use bevy_mod_commands::{ConsoleError, Registry, RunCmd};
 use bevy_mod_scripting::bindings::{InteropError, NamespaceBuilder, V};
-use bevy_mod_scripting_qcvm::QCString;
+use bevy_mod_scripting_qcvm::QcString;
 use dashmap::DashSet;
 
 use super::{
@@ -131,8 +131,8 @@ pub fn core_builtins<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
         let string = var_string(&[&a, &b, &c, &d, &e, &f, &g, &h]);
         debug!("DPRINT: {string}");
     })
-    .register("ftos", |f: f32| V(QCString::from(&*crate::server::ftos(f))))
-    .register("vtos", |v: Vec3Arg| V(QCString::from(&*crate::server::vtos(v.into()))))
+    .register("ftos", |f: f32| V(QcString::from(&*crate::server::ftos(f))))
+    .register("vtos", |v: Vec3Arg| V(QcString::from(&*crate::server::vtos(v.into()))))
     .register("coredump", || todo_builtin!("coredump"))
     .register("traceon", || todo_builtin!("traceon"))
     .register("traceoff", || todo_builtin!("traceoff"))

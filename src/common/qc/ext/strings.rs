@@ -3,7 +3,7 @@
 
 use bevy::prelude::*;
 use bevy_mod_scripting::bindings::{InteropError, NamespaceBuilder, V};
-use bevy_mod_scripting_qcvm::{QCString, builtin_argc, builtin_vector_arg};
+use bevy_mod_scripting_qcvm::{QcString, builtin_argc, builtin_vector_arg};
 use sha1::Digest as _;
 
 use super::{
@@ -509,7 +509,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
                         "digest_hex: unknown digest {:?}",
                         String::from_utf8_lossy(string(&digest))
                     );
-                    V(QCString::null())
+                    V(QcString::null())
                 }
             }
         })

@@ -4,7 +4,7 @@
 //! never uses them.
 
 use bevy::prelude::*;
-use bevy_mod_scripting_qcvm::{QCString, qcvm::Type};
+use bevy_mod_scripting_qcvm::{QcString, qcvm::Type};
 use hashbrown::HashMap;
 
 use crate::{

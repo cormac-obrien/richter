@@ -20,11 +20,11 @@ use std::{
 use bevy::prelude::*;
 use bevy_mod_scripting::{
     asset::ScriptAsset,
-    core::script::{ScriptComponent, ScriptContexts},
     bindings::NamespaceBuilder,
+    core::script::{ScriptComponent, ScriptContexts},
     script::ScriptAttachment,
 };
-use bevy_mod_scripting_qcvm::{QCEntity, QCScriptingPlugin, QCString, QCVmEntities, qcvm};
+use bevy_mod_scripting_qcvm::{QcEntity, QcScriptingPlugin, QcString, QcVmEntities, qcvm};
 use common::{MAX_LOAD_FRAMES, build_app};
 use seismon::{
     client::csqc::{
@@ -122,8 +122,7 @@ impl TestCsqc {
             .init_resource::<CsqcCommands>();
 
         let handle: Handle<ScriptAsset> = app.world().resource::<AssetServer>().load("csprogs.dat");
-        let worldspawn =
-            script::qc::spawn_vm(app.world_mut(), handle, csqc::vm_config(), QCEntity);
+        let worldspawn = script::qc::spawn_vm(app.world_mut(), handle, csqc::vm_config(), QcEntity);
 
         let schema = (0..)
             .find_map(|frame| {
@@ -156,12 +155,12 @@ impl TestCsqc {
 
         let progs = world.get::<ScriptComponent>(self.worldspawn).unwrap()[0].clone();
         let attachment = ScriptAttachment::EntityScript(self.worldspawn, progs);
-        let contexts = world.resource::<ScriptContexts<QCScriptingPlugin>>().read();
+        let contexts = world.resource::<ScriptContexts<QcScriptingPlugin>>().read();
         let vm = contexts.get_context(&attachment).unwrap().as_loaded().unwrap().lock().clone();
         match vm.vm_global(name).unwrap_or_else(|| panic!("{name} isn't a global")) {
             Ok(qcvm::Value::Float(f)) => QcValue::Float(f),
             Ok(qcvm::Value::Vector(v)) => QcValue::Vector(v.to_array().into()),
-            Ok(qcvm::Value::String(s)) => QcValue::String(QCString(s)),
+            Ok(qcvm::Value::String(s)) => QcValue::String(QcString(s)),
             Ok(qcvm::Value::Entity(e)) => QcValue::Entity(vm.value_entity(e)),
             Ok(other) => panic!("{name} is {other:?}"),
             Err(e) => panic!("{name}: {e}"),
@@ -201,7 +200,7 @@ impl TestCsqc {
     fn entities(&self) -> Vec<Entity> {
         self.app
             .world()
-            .get::<QCVmEntities>(self.worldspawn)
+            .get::<QcVmEntities>(self.worldspawn)
             .map(|e| e.iter().collect())
             .unwrap_or_default()
     }
@@ -991,7 +990,10 @@ fn effects_and_lights() {
     assert_eq!(beam.end, Vec3::new(0., 100., 0.));
 
     // The explosion's sound.
-    assert_eq!(world.resource::<Messages<MixerMessage>>().iter_current_update_messages().count(), 1);
+    assert_eq!(
+        world.resource::<Messages<MixerMessage>>().iter_current_update_messages().count(),
+        1
+    );
 }
 
 #[test]
@@ -1022,7 +1024,8 @@ fn named_calls() {
         "test_call_named",
         |x: f32| {
             with_vm_ctx(|ctx| {
-                let result = script::call_named(ctx.world, ctx.root, "t_double", [QcValue::Float(x)])?;
+                let result =
+                    script::call_named(ctx.world, ctx.root, "t_double", [QcValue::Float(x)])?;
                 Ok(result.map_or(-1., |value| script::as_f32(&value)))
             })
         },

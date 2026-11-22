@@ -1,22 +1,22 @@
 //! Argument types and helpers for builtins, and stubs for builtins that aren't implemented yet.
 //!
 //! Builtins receive arguments as converted by `bevy_mod_scripting`: floats are `f32`, vectors are
-//! [`Vec3Arg`], entities are references to their `QCEntity` component ([`Ent`]), strings are
+//! [`Vec3Arg`], entities are references to their `QcEntity` component ([`Ent`]), strings are
 //! [`S`], field references are [`Fld`] and functions are [`Func`]. Types that QuakeC can't
 //! represent natively (FTEQW's `int`, `__uint`, `__variant` etc.) are [`Any`] for now.
 
 use bevy_mod_scripting::bindings::{DynamicScriptFunction, ReflectReference, ScriptValue, V};
-use bevy_mod_scripting_qcvm::{QCField, QCString};
+use bevy_mod_scripting_qcvm::{QcField, QcString};
 use seismon_utils::QString;
 
 /// A string argument. The null string is `None`.
-pub type S = Option<V<QCString>>;
+pub type S = Option<V<QcString>>;
 /// An entity argument.
 pub type Ent = ReflectReference;
 /// A vector argument.
 pub type Vec3Arg = [f32; 3];
 /// A field reference argument (`.float` etc.).
-pub type Fld = V<QCField>;
+pub type Fld = V<QcField>;
 /// A function argument. The null function is `None`.
 pub type Func = Option<DynamicScriptFunction>;
 /// An argument of a type that QuakeC can't represent natively (e.g. FTEQW's `int` or

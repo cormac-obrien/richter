@@ -3,7 +3,7 @@
 
 use bevy::prelude::*;
 use bevy_mod_commands::Registry;
-use bevy_mod_scripting_qcvm::{QCString, qcvm::Type};
+use bevy_mod_scripting_qcvm::{QcString, qcvm::Type};
 use snafu::Report;
 
 use crate::{
@@ -193,9 +193,9 @@ impl ServerCtx<'_> {
                     let value = match kind {
                         Type::String => QcValue::String(if val.is_empty() {
                             // The string table had the empty string as string 0, i.e. null.
-                            QCString::null()
+                            QcString::null()
                         } else {
-                            QCString::from(unescape_map_string(val).as_ref())
+                            QcString::from(unescape_map_string(val).as_ref())
                         }),
                         Type::Float => QcValue::Float(map_float(val)),
                         Type::Vector => QcValue::Vector(parse::vec3(val)),

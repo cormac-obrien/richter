@@ -1,7 +1,7 @@
 //! Loading QuakeC (`progs.dat` and `csprogs.dat`) VMs.
 //!
 //! This is the only part of the engine that knows that the game's scripts are QuakeC: it spawns
-//! the root entity that a `progs.dat` is attached to (with the [`QCVmConfig`] that
+//! the root entity that a `progs.dat` is attached to (with the [`QcVmConfig`] that
 //! `bevy_mod_scripting_qcvm` loads it with), and makes the [`ScriptSchema`] from the loaded VM.
 //! Once a VM is loaded, everything goes through `bevy_mod_scripting`'s language-agnostic APIs
 //! (see [`super`]).
@@ -14,7 +14,7 @@ use bevy_mod_scripting::{
     script::ScriptAttachment,
 };
 use bevy_mod_scripting_qcvm::{
-    QCScriptingPlugin, QCString, QCVmConfig, QCVmContext, QCWorldspawn,
+    QcScriptingPlugin, QcString, QcVmConfig, QcVmContext, QcWorldspawn,
     qcvm::{self, Type},
 };
 use hashbrown::HashMap;
@@ -23,8 +23,8 @@ use super::{ScriptFn, ScriptSchema, ScriptVar};
 use crate::common::qc::{QcValue, is_storable, qc_error};
 
 /// The `bevy_mod_scripting` plugin for QuakeC, set up to make the [`ScriptSchema`] of each VM.
-pub fn scripting_plugin() -> QCScriptingPlugin {
-    QCScriptingPlugin::default().add_context_initializer(insert_schema)
+pub fn scripting_plugin() -> QcScriptingPlugin {
+    QcScriptingPlugin::default().add_context_initializer(insert_schema)
 }
 
 /// Spawns the root of a QuakeC VM, with `progs` attached to it. The VM is loaded once the root has
@@ -37,10 +37,10 @@ pub fn scripting_plugin() -> QCScriptingPlugin {
 pub fn spawn_vm(
     world: &mut World,
     progs: Handle<ScriptAsset>,
-    config: QCVmConfig,
+    config: QcVmConfig,
     bundle: impl Bundle,
 ) -> Entity {
-    world.spawn((QCWorldspawn, config, bundle, ScriptComponent(vec![progs]))).id()
+    world.spawn((QcWorldspawn, config, bundle, ScriptComponent(vec![progs]))).id()
 }
 
 /// The CRC in the header of a `progs.dat`, which says which defs it was compiled against.
@@ -52,7 +52,7 @@ pub fn progs_crc(bytes: &[u8]) -> Option<i32> {
 /// its root.
 fn insert_schema(
     _attachment: &ScriptAttachment,
-    context: &mut QCVmContext,
+    context: &mut QcVmContext,
 ) -> Result<(), InteropError> {
     let schema = schema(context)?;
     let root = context.worldspawn;
@@ -67,7 +67,7 @@ fn insert_schema(
     })?
 }
 
-fn schema(context: &QCVmContext) -> Result<ScriptSchema, InteropError> {
+fn schema(context: &QcVmContext) -> Result<ScriptSchema, InteropError> {
     let vm = context.vm();
 
     let mut functions = HashMap::new();
@@ -129,7 +129,7 @@ fn schema(context: &QCVmContext) -> Result<ScriptSchema, InteropError> {
 }
 
 /// The initial value of the global at `offset` from the `progs.dat`.
-fn initial_value(context: &QCVmContext, offset: u16, ty: Type) -> Option<QcValue> {
+fn initial_value(context: &QcVmContext, offset: u16, ty: Type) -> Option<QcValue> {
     let world = context.worldspawn;
     let value = match ty {
         Type::Vector => {
@@ -141,7 +141,7 @@ fn initial_value(context: &QCVmContext, offset: u16, ty: Type) -> Option<QcValue
     Some(match value {
         qcvm::Value::Float(f) => QcValue::Float(f),
         qcvm::Value::Vector(v) => QcValue::Vector(v.to_array().into()),
-        qcvm::Value::String(s) => QcValue::String(QCString(s)),
+        qcvm::Value::String(s) => QcValue::String(QcString(s)),
         // Entities can only be initialised to world.
         qcvm::Value::Entity(_) => QcValue::Entity(world),
         qcvm::Value::Function(qcvm::Function::Index(index)) => {

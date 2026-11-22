@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 use bevy_mod_commands::{CmdKind, Registry};
 use bevy_mod_scripting::bindings::{NamespaceBuilder, V};
-use bevy_mod_scripting_qcvm::{QCString, builtin_argc};
+use bevy_mod_scripting_qcvm::{QcString, builtin_argc};
 use serde_lexpr::Value;
 
 use super::{buffers::with_buffers, qc_string};
@@ -136,7 +136,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
             let registry = ctx.world.resource::<Registry>();
             Ok(match registry.get_cvar(lossy(&name)) {
                 Some(cvar) => qc_string(cvar_value_string(cvar.value())),
-                None => V(QCString::from("")),
+                None => V(QcString::from("")),
             })
         })
     })
@@ -145,7 +145,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
             let registry = ctx.world.resource::<Registry>();
             Ok(match registry.get_cvar(lossy(&name)) {
                 Some(cvar) => qc_string(cvar_value_string(&cvar.default)),
-                None => V(QCString::from("")),
+                None => V(QcString::from("")),
             })
         })
     })
@@ -156,7 +156,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
                 Some(command) if matches!(command.kind, CmdKind::Cvar { .. }) => {
                     qc_string(command.help.as_bytes())
                 }
-                _ => V(QCString::from("")),
+                _ => V(QcString::from("")),
             })
         })
     })

@@ -2,7 +2,11 @@
 
 use std::{path::PathBuf, time::Duration};
 
-use bevy::{prelude::*, time::TimeUpdateStrategy};
+use bevy::{
+    log::{self, LogPlugin},
+    prelude::*,
+    time::TimeUpdateStrategy,
+};
 use bevy_mod_pakfile::PakfilePlugin;
 use bevy_trenchbroom::{
     TrenchBroomPlugins,
@@ -20,31 +24,35 @@ pub const MAX_LOAD_FRAMES: usize = 10_000;
 
 pub fn build_app(quake_dir: PathBuf) -> App {
     let mut app = App::new();
-    app.add_plugins(PakfilePlugin::from_paths([quake_dir]))
-        .add_plugins((
-            MinimalPlugins,
-            bevy::log::LogPlugin {
-                level: bevy::log::Level::WARN,
-                filter: std::env::var("RUST_LOG").unwrap_or_else(|_| "warn".into()),
-                ..default()
-            },
-            AssetPlugin::default(),
-            bevy::transform::TransformPlugin,
-            bevy::image::ImagePlugin::default(),
-            bevy::mesh::MeshPlugin,
-            bevy::world_serialization::WorldSerializationPlugin,
-        ))
-        // The BSP loader creates materials, but nothing renders them.
-        .init_asset::<StandardMaterial>()
-        .init_asset::<bevy_trenchbroom::bsp::lighting::AnimatedLighting>()
-        .add_plugins(
-            TrenchBroomPlugins(TrenchBroomConfig { no_bsp_lighting: true, ..default() })
-                .build()
-                .disable::<WriteTrenchBroomConfigOnStartPlugin>(),
-        )
-        .add_plugins(SeismonServerPlugin)
-        // Every `update` advances exactly one server tick.
-        .insert_resource(TimeUpdateStrategy::ManualDuration(TICK));
+
+    app.add_plugins(PakfilePlugin::from_paths([quake_dir])).add_plugins(MinimalPlugins);
+
+    if std::env::var("SEISMON_TEST_LOG").is_ok_and(|log_enabled| !log_enabled.is_empty()) {
+        app.add_plugins(LogPlugin {
+            level: log::Level::WARN,
+            filter: std::env::var("RUST_LOG").unwrap_or_else(|_| "warn".into()),
+            ..default()
+        });
+    }
+
+    app.add_plugins((
+        AssetPlugin::default(),
+        bevy::transform::TransformPlugin,
+        bevy::image::ImagePlugin::default(),
+        bevy::mesh::MeshPlugin,
+        bevy::world_serialization::WorldSerializationPlugin,
+    ))
+    // The BSP loader creates materials, but nothing renders them.
+    .init_asset::<StandardMaterial>()
+    .init_asset::<bevy_trenchbroom::bsp::lighting::AnimatedLighting>()
+    .add_plugins(
+        TrenchBroomPlugins(TrenchBroomConfig { no_bsp_lighting: true, ..default() })
+            .build()
+            .disable::<WriteTrenchBroomConfigOnStartPlugin>(),
+    )
+    .add_plugins(SeismonServerPlugin)
+    // Every `update` advances exactly one server tick.
+    .insert_resource(TimeUpdateStrategy::ManualDuration(TICK));
     app.finish();
     app.cleanup();
     app

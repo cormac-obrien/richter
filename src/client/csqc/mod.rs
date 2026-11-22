@@ -15,10 +15,10 @@
 //! it is shut down and the engine draws everything as usual.
 //!
 //! CSQC runs in its own VM, with its own builtin namespace ([`CsqcBuiltins`]) and storage (see
-//! [`storage`]). Its entities belong to its worldspawn (see [`QCOwnedBy`]), so they're separate
+//! [`storage`]). Its entities belong to its worldspawn (see [`QcOwnedBy`]), so they're separate
 //! from the server's even on a listen server.
 //!
-//! [`QCOwnedBy`]: bevy_mod_scripting_qcvm::QCOwnedBy
+//! [`QcOwnedBy`]: bevy_mod_scripting_qcvm::QcOwnedBy
 
 pub mod builtins;
 pub mod draw;
@@ -37,8 +37,8 @@ use bevy_mod_scripting::{
     bindings::{NamespaceBuilder, ScriptValue},
 };
 use bevy_mod_scripting_qcvm::{
-    QCEntity, QCVmConfig,
-    qcvm::{MissingArguments, QCDefs as _, VmOptions},
+    QcEntity, QcVmConfig,
+    qcvm::{MissingArguments, QcDefs as _, VmOptions},
 };
 use qcvm_defs_csqc::{CSQC_API_VERSION, entry_points};
 
@@ -132,8 +132,8 @@ pub const HOST_GLOBALS: &[&str] = &[
 ];
 
 /// The configuration of the CSQC VM, for the worldspawn that `csprogs.dat` is attached to.
-pub fn vm_config() -> QCVmConfig {
-    QCVmConfig::new::<CsqcBuiltins>(&qcvm_defs_csqc::Csqc)
+pub fn vm_config() -> QcVmConfig {
+    QcVmConfig::new::<CsqcBuiltins>(&qcvm_defs_csqc::Csqc)
         .with_options(VmOptions {
             // As for the server's VM: QuakeC compilers allow calls with missing arguments.
             missing_arguments: MissingArguments::Stale,
@@ -291,7 +291,7 @@ pub fn advance_csqc_load(world: &mut World) {
                 world,
                 handle,
                 vm_config(),
-                (Name::new("CSQC worldspawn"), QCEntity),
+                (Name::new("CSQC worldspawn"), QcEntity),
             );
             world.insert_resource(CsqcLoad::Attaching { worldspawn, frames_missing: 0 });
         }
@@ -373,7 +373,7 @@ fn start(world: &mut World, schema: &ScriptSchema, worldspawn: Entity) {
         vec![
             QcValue::Float(CSQC_API_VERSION),
             hooks::qc_string(b"Seismon"),
-            QcValue::Float(env!("CARGO_PKG_VERSION_MINOR").parse().unwrap_or(0.)),
+            QcValue::String(env!("CARGO_PKG_VERSION").into()),
         ],
     );
 }

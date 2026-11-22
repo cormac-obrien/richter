@@ -9,7 +9,7 @@ use std::{
 };
 
 use bevy::prelude::*;
-use bevy_mod_scripting_qcvm::QCString;
+use bevy_mod_scripting_qcvm::QcString;
 use hashbrown::HashMap;
 use seismon_utils::{duration_from_f32, duration_to_f32};
 
@@ -70,7 +70,7 @@ impl ServerCtx<'_> {
     pub fn set_entity_model(
         &mut self,
         ent_id: Entity,
-        model_name: QCString,
+        model_name: QcString,
     ) -> Result<(), ServerError> {
         /// The server ignores the actual model data and assigns this size
         /// to all alias models (i.e. models loaded from `.mdl` files).

@@ -9,7 +9,7 @@
 //! implemented. Calling one shuts CSQC down (see [`super::call_entry`]).
 
 use bevy_mod_scripting::bindings::{InteropError, NamespaceBuilder, V};
-use bevy_mod_scripting_qcvm::QCString;
+use bevy_mod_scripting_qcvm::QcString;
 
 use crate::common::qc::stub::{Any, Ent, S, Vec3Arg, unimplemented_builtin};
 
@@ -55,7 +55,7 @@ pub fn extension_builtins<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
             unimplemented_builtin!("getsurfacenormal", 436)
         })
         // `string(entity e, float s)`
-        .register("getsurfacetexture", |_e: Ent, _s: f32| -> Result<V<QCString>, InteropError> {
+        .register("getsurfacetexture", |_e: Ent, _s: f32| -> Result<V<QcString>, InteropError> {
             unimplemented_builtin!("getsurfacetexture", 437)
         })
         // `float(entity e, vector p)`
@@ -139,7 +139,7 @@ pub fn csqc_only_builtins<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
         unimplemented_builtin!("readangle", 365)
     })
     // `string()`
-    .register("readstring", || -> Result<V<QCString>, InteropError> {
+    .register("readstring", || -> Result<V<QcString>, InteropError> {
         unimplemented_builtin!("readstring", 366)
     })
     // `float()`

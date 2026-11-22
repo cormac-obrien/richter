@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy_mod_scripting::bindings::InteropError;
-use bevy_mod_scripting_qcvm::QCString;
+use bevy_mod_scripting_qcvm::QcString;
 use bevy_trenchbroom::bsp::Bsp;
 
 use super::storage::{CsqcEdict, CsqcEdicts, CsqcFields, CsqcStorage, csqc_storage};
@@ -79,7 +79,7 @@ pub fn install_collision(world: &mut World, root: Entity, collision: Collision) 
     fields.set_vec3(hot.size, max - min);
     fields.set_vec3(hot.absmin, min);
     fields.set_vec3(hot.absmax, max);
-    fields.set_string(storage.field_slot("model"), QCString::from(model.as_str()));
+    fields.set_string(storage.field_slot("model"), QcString::from(model.as_str()));
 }
 
 /// CSQC's entities, for [`Collision`].

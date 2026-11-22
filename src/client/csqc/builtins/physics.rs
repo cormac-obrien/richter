@@ -5,7 +5,7 @@
 
 use bevy::prelude::*;
 use bevy_mod_scripting::bindings::{InteropError, NamespaceBuilder, V};
-use bevy_mod_scripting_qcvm::{QCString, builtin_argc};
+use bevy_mod_scripting_qcvm::{QcString, builtin_argc};
 use num::FromPrimitive as _;
 use qbsp::{BspData, data::nodes::BspNodeRef};
 
@@ -385,7 +385,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
             let entity = ref_entity(&e)?;
             let name = String::from_utf8_lossy(string(&name)).into_owned();
             let index = models::precache_model(ctx.world, ctx.root, &name);
-            ctx.set_field(entity, "model", QcValue::String(QCString::from(&*name)))?;
+            ctx.set_field(entity, "model", QcValue::String(QcString::from(&*name)))?;
             ctx.set_field(entity, "modelindex", QcValue::Float(index as f32))?;
             let (min, max) = model_bounds(ctx, index).unwrap_or((Vec3::ZERO, Vec3::ZERO));
             let mut move_ctx = move_ctx(ctx)?;
@@ -399,13 +399,13 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
     .register("precache_model", |name: S| {
         with_vm_ctx(|ctx| {
             models::precache_model(ctx.world, ctx.root, &String::from_utf8_lossy(string(&name)));
-            Ok(V(name.map_or_else(QCString::null, |s| s.0)))
+            Ok(V(name.map_or_else(QcString::null, |s| s.0)))
         })
     })
     .register("precache_model2", |name: S| {
         with_vm_ctx(|ctx| {
             models::precache_model(ctx.world, ctx.root, &String::from_utf8_lossy(string(&name)));
-            Ok(V(name.map_or_else(QCString::null, |s| s.0)))
+            Ok(V(name.map_or_else(QcString::null, |s| s.0)))
         })
     })
     .register("traceline", |start: Vec3Arg, end: Vec3Arg, kind: f32, ignore: Ent| {

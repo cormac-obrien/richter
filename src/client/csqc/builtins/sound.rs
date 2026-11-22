@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 use bevy_mod_scripting::bindings::{InteropError, NamespaceBuilder, V};
-use bevy_mod_scripting_qcvm::{QCString, builtin_argc};
+use bevy_mod_scripting_qcvm::{QcString, builtin_argc};
 use bevy_seedling::prelude::AudioSample;
 
 use crate::{
@@ -83,10 +83,10 @@ fn mix(world: &mut World, message: MixerMessage) {
 
 fn precache(
     name: S,
-) -> impl FnOnce(&mut crate::common::qc::QcVmCtx<'_>) -> Result<V<QCString>, InteropError> {
+) -> impl FnOnce(&mut crate::common::qc::QcVmCtx<'_>) -> Result<V<QcString>, InteropError> {
     move |ctx| {
         sound_handle(ctx.world, ctx.root, &String::from_utf8_lossy(string(&name)));
-        Ok(V(name.map_or_else(QCString::null, |s| s.0)))
+        Ok(V(name.map_or_else(QcString::null, |s| s.0)))
     }
 }
 

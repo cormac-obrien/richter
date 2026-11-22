@@ -26,7 +26,7 @@ use bevy::prelude::*;
 use bevy_mod_scripting::bindings::{
     InteropError, NamespaceBuilder, ReflectBase, ScriptValue, ThreadWorldContainer, V,
 };
-use bevy_mod_scripting_qcvm::{QCEntity, QCField, QCString};
+use bevy_mod_scripting_qcvm::{QcEntity, QcField, QcString};
 
 use crate::common::script::ScriptFn;
 
@@ -59,8 +59,8 @@ pub fn ext_builtin_names() -> Vec<String> {
 }
 
 /// A string to return to QuakeC.
-pub fn qc_string(bytes: impl AsRef<[u8]>) -> V<QCString> {
-    V(QCString::from_bytes(bytes.as_ref()))
+pub fn qc_string(bytes: impl AsRef<[u8]>) -> V<QcString> {
+    V(QcString::from_bytes(bytes.as_ref()))
 }
 
 /// An untyped (`__variant`) argument, decoded.
@@ -68,10 +68,10 @@ pub fn qc_string(bytes: impl AsRef<[u8]>) -> V<QCString> {
 pub enum AnyArg {
     Void,
     Float(f32),
-    String(QCString),
+    String(QcString),
     Entity(Entity),
     Function(ScriptFn),
-    Field(QCField),
+    Field(QcField),
 }
 
 impl AnyArg {
@@ -83,7 +83,7 @@ impl AnyArg {
             ScriptValue::Float(f) => Self::Float(*f as f32),
             ScriptValue::Integer(i) => Self::Float(*i as f32),
             ScriptValue::Bool(b) => Self::Float(if *b { 1. } else { 0. }),
-            ScriptValue::String(s) => Self::String(QCString::from(&**s)),
+            ScriptValue::String(s) => Self::String(QcString::from(&**s)),
             ScriptValue::Function(f) => Self::Function(ScriptFn::new(f.clone())),
             ScriptValue::List(list) => match list.front() {
                 Some(first) => Self::decode(first)?,
@@ -91,17 +91,17 @@ impl AnyArg {
             },
             ScriptValue::Reference(r) => {
                 if let ReflectBase::Component(entity, _) = *r.base.base_id()
-                    && r.base.type_id() == std::any::TypeId::of::<QCEntity>()
+                    && r.base.type_id() == std::any::TypeId::of::<QcEntity>()
                 {
                     return Ok(Self::Entity(entity));
                 }
 
                 let guard = ThreadWorldContainer::try_get_context()?.world;
                 let type_id = r.base.type_id();
-                if type_id == std::any::TypeId::of::<QCString>() {
-                    Self::String(r.downcast::<QCString>(guard)?)
-                } else if type_id == std::any::TypeId::of::<QCField>() {
-                    Self::Field(r.downcast::<QCField>(guard)?)
+                if type_id == std::any::TypeId::of::<QcString>() {
+                    Self::String(r.downcast::<QcString>(guard)?)
+                } else if type_id == std::any::TypeId::of::<QcField>() {
+                    Self::Field(r.downcast::<QcField>(guard)?)
                 } else {
                     return Err(crate::common::qc::qc_error(format!(
                         "Unexpected argument {value:?}"

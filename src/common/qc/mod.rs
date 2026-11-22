@@ -2,16 +2,16 @@
 //! `csprogs.dat` (CSQC).
 //!
 //! Each VM is a `progs.dat` attached to its own worldspawn entity, configured with a
-//! [`QCVmConfig`] (its defs and builtin namespace) and a [`QcStorage`] (where its fields and
-//! globals live). Entities belong to a single VM through the [`QCOwnedBy`] relationship, and VMs
+//! [`QcVmConfig`] (its defs and builtin namespace) and a [`QcStorage`] (where its fields and
+//! globals live). Entities belong to a single VM through the [`QcOwnedBy`] relationship, and VMs
 //! can never access each other's entities, even when they run in the same world (as with a listen
 //! server).
 //!
 //! Builtins that both SSQC and CSQC have and that don't depend on which side they run on are
 //! registered in both VMs' namespaces by [`core_builtins::core_builtins`].
 //!
-//! [`QCVmConfig`]: bevy_mod_scripting_qcvm::QCVmConfig
-//! [`QCOwnedBy`]: bevy_mod_scripting_qcvm::QCOwnedBy
+//! [`QcVmConfig`]: bevy_mod_scripting_qcvm::QcVmConfig
+//! [`QcOwnedBy`]: bevy_mod_scripting_qcvm::QcOwnedBy
 
 pub mod core_builtins;
 pub mod ext;
@@ -26,7 +26,7 @@ use bevy::prelude::*;
 use bevy_mod_scripting::bindings::{
     AppScriptFunctionRegistry, InteropError, MagicFunctions, ReflectReference, ThreadWorldContainer,
 };
-use bevy_mod_scripting_qcvm::{QCField, QCString, qcvm::Type};
+use bevy_mod_scripting_qcvm::{QcField, QcString, qcvm::Type};
 
 use crate::common::script::{self, ScriptSchema};
 
@@ -64,8 +64,8 @@ impl Plugin for SeismonQcCorePlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(bevy_mod_scripting::core::BMSScriptingInfrastructurePlugin::default())
             .add_plugins(script::qc::scripting_plugin())
-            .register_type::<QCString>()
-            .register_type::<QCField>();
+            .register_type::<QcString>()
+            .register_type::<QcField>();
 
         let ids = QcComponentIds::new(app.world_mut());
         app.insert_resource(ids);

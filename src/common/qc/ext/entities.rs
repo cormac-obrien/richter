@@ -4,7 +4,7 @@
 use bevy::prelude::*;
 use bevy_mod_scripting::bindings::{InteropError, NamespaceBuilder, V};
 use bevy_mod_scripting_qcvm::{
-    QCField, QCString, builtin_argc,
+    QcField, QcString, builtin_argc,
     qcvm::{Type, VmScalarType},
 };
 
@@ -132,7 +132,7 @@ pub fn parse_value(
     Ok(Some(match kind {
         Type::Float => QcValue::Float(strings::atof(s)),
         Type::Vector => QcValue::Vector(strings::stov(s)),
-        Type::String => QcValue::String(QCString::from_bytes(s)),
+        Type::String => QcValue::String(QcString::from_bytes(s)),
         Type::Entity => {
             let edict = strings::atof(s).max(0.) as usize;
             match entity_for_edict(ctx, edict) {
@@ -332,7 +332,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
         with_vm_ctx(|ctx| {
             Ok(match field_def(ctx, index)? {
                 Some((name, ..)) => qc_string(name),
-                None => V(QCString::null()),
+                None => V(QcString::null()),
             })
         })
     })
@@ -340,7 +340,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
         with_vm_ctx(|ctx| Ok(field_def(ctx, index)?.map_or(0., |(_, _, kind)| field_type_number(kind))))
     })
     .register("entityfieldref", |index: f32| {
-        with_vm_ctx(|ctx| Ok(V(QCField(field_def(ctx, index)?.map_or(0, |(_, offset, _)| offset)))))
+        with_vm_ctx(|ctx| Ok(V(QcField(field_def(ctx, index)?.map_or(0, |(_, offset, _)| offset)))))
     })
     .register("findentityfield", |name: S| {
         with_vm_ctx(|ctx| {
@@ -357,15 +357,15 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
         with_vm_ctx(|ctx| {
             let entity = ref_entity(&e)?;
             let Some((name, _, kind)) = field_def(ctx, index)? else {
-                return Ok(V(QCString::null()));
+                return Ok(V(QcString::null()));
             };
             if ctx.storage.field_kind(ctx.world, &name).is_none() {
-                return Ok(V(QCString::null()));
+                return Ok(V(QcString::null()));
             }
             let value = ctx.get_field(entity, &name)?;
             // Like FTEQW, zero vectors are empty.
             if kind == Type::Vector && value == QcValue::Vector(Vec3::ZERO) {
-                return Ok(V(QCString::null()));
+                return Ok(V(QcString::null()));
             }
             Ok(qc_string(value_string(ctx, &value)?))
         })
