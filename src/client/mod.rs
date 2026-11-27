@@ -1,14 +1,12 @@
 pub mod commands;
 pub mod console;
 // TODO: Put this behind a feature flag
-pub mod csqc;
 mod cvars;
 pub mod demo;
 mod hud;
 pub mod input;
 mod interpolation;
 mod inventory;
-pub mod light;
 pub mod lightstyle;
 mod loading_screen;
 pub mod menu;
@@ -30,7 +28,6 @@ use self::{
 };
 
 use std::{
-    collections::VecDeque,
     iter,
     net::ToSocketAddrs,
     ops::Range,
@@ -232,7 +229,6 @@ where
             .init_state::<ClientGameState>()
             .init_state::<SignOn>()
             .init_resource::<Conchars>()
-            .init_resource::<InputHistory>()
             .init_resource::<MusicPlayer>()
             .init_resource::<DemoQueue>()
             .init_asset::<Demo>()
@@ -348,7 +344,6 @@ where
             .add_plugins(InventoryPlugin::default())
             .add_plugins(particles::ParticlesPlugin)
             .add_plugins(temp_entity::TempEntityPlugin)
-            .add_plugins(csqc::CsqcPlugin)
             .add_plugins(
                 TrenchBroomPlugins(Default::default())
                     .build()
@@ -623,42 +618,6 @@ pub struct InputFrame {
     pub buttons: u32,
     /// The impulse (`input_impulse`).
     pub impulse: u8,
-}
-
-/// The move commands that have been sent to the server, most recent last, for CSQC's
-/// `getinputstate`.
-#[derive(Resource, Debug, Default)]
-pub struct InputHistory {
-    frames: VecDeque<InputFrame>,
-    /// The sequence number of the last command (0 before any are sent).
-    last_sequence: u32,
-}
-
-impl InputHistory {
-    /// How many commands are kept.
-    pub const LEN: usize = 128;
-
-    /// Records a command that is being sent, returning its sequence number.
-    pub fn push(&mut self, mut frame: InputFrame) -> u32 {
-        self.last_sequence += 1;
-        frame.sequence = self.last_sequence;
-        if self.frames.len() == Self::LEN {
-            self.frames.pop_front();
-        }
-        self.frames.push_back(frame);
-        self.last_sequence
-    }
-
-    /// The sequence number of the last command sent.
-    pub fn last_sequence(&self) -> u32 {
-        self.last_sequence
-    }
-
-    /// The command with sequence number `sequence`, if it is still kept.
-    pub fn get(&self, sequence: u32) -> Option<&InputFrame> {
-        let first = self.frames.front()?.sequence;
-        self.frames.get(sequence.checked_sub(first)? as usize)
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -1019,12 +978,8 @@ mod systems {
         mut cursor_options: Single<&mut CursorOptions, (With<Window>, With<PrimaryWindow>)>,
         registry: Res<Registry>,
         focus: Res<State<InputFocus>>,
-        csqc_cursor: Option<Res<csqc::hooks::CsqcCursor>>,
-        csqc: Option<Res<csqc::Csqc>>,
     ) {
-        // CSQC can ask for the cursor to be free, e.g. for its own menus.
-        let csqc_cursor = csqc.is_some() && csqc_cursor.is_some_and(|cursor| cursor.enabled);
-        if *focus == InputFocus::Game && registry.is_pressed("mlook") && !csqc_cursor {
+        if *focus == InputFocus::Game && registry.is_pressed("mlook") {
             cursor_options.grab_mode = CursorGrabMode::Locked;
             cursor_options.visible = false;
         } else {
@@ -1041,8 +996,6 @@ mod systems {
         mut client_events: MessageWriter<ClientMessage>,
         mut impulses: MessageReader<Impulse>,
         intermission: Res<HudIntermission>,
-        mut history: ResMut<InputHistory>,
-        csqc_sensitivity: Option<Res<csqc::hooks::CsqcSensitivity>>,
     ) -> Result<(), ClientError> {
         fn handle_input(
             registry: &Registry,
@@ -1134,10 +1087,7 @@ mod systems {
 
         // TODO: Error handling
         let move_vars: MoveVars = registry.read_cvars().unwrap();
-        let mut mouse_vars: MouseVars = registry.read_cvars().unwrap();
-        if let Some(scale) = csqc_sensitivity {
-            mouse_vars.sensitivity *= scale.0;
-        }
+        let mouse_vars: MouseVars = registry.read_cvars().unwrap();
 
         let impulse = impulses.read().map(|i| i.0).reduce(|a, b| a | b);
 
@@ -1161,34 +1111,6 @@ mod systems {
         ) else {
             return Ok(());
         };
-
-        if let ClientCmd::Move {
-            delta_time,
-            angles,
-            fwd_move,
-            side_move,
-            up_move,
-            button_flags,
-            impulse,
-        } = &move_cmd
-        {
-            let buttons = [(ButtonFlags::ATTACK, 1), (ButtonFlags::JUMP, 2), (ButtonFlags::USE, 4)]
-                .into_iter()
-                .filter(|(flag, _)| button_flags.contains(*flag))
-                .fold(0, |bits, (_, bit)| bits | bit);
-            history.push(InputFrame {
-                sequence: 0,
-                timelength: delta_time.as_secs_f32(),
-                angles: Vec3::new(angles.pitch_deg, angles.yaw_deg, angles.roll_deg),
-                movevalues: Vec3::new(
-                    f32::from(*fwd_move),
-                    f32::from(*side_move),
-                    f32::from(*up_move),
-                ),
-                buttons,
-                impulse: *impulse,
-            });
-        }
 
         let mut msg = Vec::new();
         move_cmd.serialize(&mut msg)?;
@@ -1268,13 +1190,7 @@ mod systems {
         mut conn: ResMut<Connection>,
         bsp_assets: Res<Assets<Bsp>>,
         worldspawn: Query<&Worldspawn>,
-        csqc_load: Option<Res<csqc::CsqcLoad>>,
     ) {
-        // Keep showing the loading screen until CSQC has loaded (or failed to).
-        if csqc::csqc_loading(csqc_load.as_deref()) {
-            return;
-        }
-
         let Some(client_state) = &mut conn.client_state else {
             commands.set_state_if_different(ClientGameState::Disconnected);
             return;
@@ -1294,8 +1210,6 @@ mod systems {
     }
 
     pub fn disconnect(mut commands: Commands, conn: Res<Connection>) {
-        commands.queue(csqc::Shutdown);
-
         if let Some(state) = &conn.client_state
             && let Ok(mut worldspawn) = commands.get_entity(state.worldspawn)
         {
@@ -1477,14 +1391,8 @@ mod systems {
                             sound::MusicSource::TrackId(track as usize),
                         )));
                     }
-                    ServerCmd::CenterPrint { text } if ctx.csqc.is_some() => {
-                        ctx.commands.queue(csqc::hooks::CenterPrint(text));
-                    }
                     ServerCmd::CenterPrint { text } => {
                         ctx.console_output.set_center_print(text, &ctx.wall_time);
-                    }
-                    ServerCmd::Print { text } if ctx.csqc.is_some() => {
-                        ctx.commands.queue(csqc::hooks::Print(text));
                     }
                     ServerCmd::Print { text } => {
                         ctx.console_output.print_alert(text.raw, &ctx.wall_time)
@@ -1494,9 +1402,6 @@ mod systems {
                     ServerCmd::PlayerData(player_data) => {
                         ctx.commands
                             .run_system_cached_with(ClientState::update_player, player_data);
-                    }
-                    ServerCmd::Damage { armor, blood, source } if ctx.csqc.is_some() => {
-                        ctx.commands.queue(csqc::hooks::Damage { armor, blood, source });
                     }
                     ServerCmd::Damage { armor, blood, source } => {
                         ctx.commands

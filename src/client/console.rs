@@ -10,7 +10,7 @@ use bevy_mod_commands::{CommandOutput, CommandsSystems, OutputType, Registry, Un
 use seismon_utils::{QStr, QString};
 
 use crate::{
-    client::{Disconnect, NewConnection, csqc::hooks::CsqcCommands, input::InputFocus},
+    client::{Disconnect, NewConnection, input::InputFocus},
     common::{
         console::{
             ConsoleInput, ConsoleOutput, ConsoleText, SeismonConsoleCorePlugin, Timestamp,
@@ -286,21 +286,12 @@ mod systems {
     }
 
     pub fn send_unhandled_commands_to_server(
-        mut commands: Commands,
         mut unhandled: MessageReader<UnhandledCmd>,
         mut to_server: MessageWriter<ClientMessage>,
         mut console_out: ResMut<ConsoleOutput>,
         time: Res<Time<Real>>,
-        csqc_commands: Res<CsqcCommands>,
     ) {
         for UnhandledCmd(e) in unhandled.read() {
-            // Commands registered by CSQC go to CSQC, which sends them to the server if it
-            // doesn't handle them.
-            if csqc_commands.0.contains(e.0.name.as_ref()) {
-                commands.queue(crate::client::csqc::hooks::ConsoleCommand(e.to_string()));
-                continue;
-            }
-
             // TODO: Receive cmd output from server(?)
             console_out.println(format!("Sending \"{}\" to server...", e.0.name), &time);
 
