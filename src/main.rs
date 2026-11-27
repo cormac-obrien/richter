@@ -18,7 +18,9 @@ use bevy_mod_commands::{RegisterCmdExt as _, RunCmd};
 use bevy_mod_mdl::MdlPlugin;
 use bevy_mod_pakfile::PakfilePlugin;
 use bevy_mod_spr::SprPlugin;
-use bevy_seedling::spatial::SpatialListener3D;
+use bevy_seedling::{
+    context::AudioContextConfig, firewheel::FirewheelConfig, spatial::SpatialListener3D,
+};
 use clap::Parser;
 use seismon::{
     client::{
@@ -266,6 +268,11 @@ fn main() -> ExitCode {
         // TODO: Use `BEVY_ASSET_ROOT`
         .add_plugins(PakfilePlugin::from_paths(games))
         .add_plugins(default_plugins)
+        .insert_resource(AudioContextConfig(FirewheelConfig {
+            // Ensure the graph has an input
+            immediate_event_capacity: 1024,
+            ..Default::default()
+        }))
         // TODO: These shouldn't be here, we should have `SeismonCorePlugin`
         .add_plugins(MdlPlugin::default())
         .add_plugins(SprPlugin::default())

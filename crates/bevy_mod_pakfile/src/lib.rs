@@ -29,9 +29,18 @@ use tokio::sync::SetOnce;
 mod pak;
 
 enum PakSource {
-    Any(Box<dyn ErasedAssetReader>),
+    Any(Arc<dyn ErasedAssetReader>),
     #[cfg(not(target_arch = "wasm32"))]
     File(FileAssetReader),
+}
+
+impl Clone for PakSource {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Any(erased) => Self::Any(erased.clone()),
+            Self::File(file) => Self::File(FileAssetReader::new(file.root_path())),
+        }
+    }
 }
 
 impl PakSource {
@@ -122,8 +131,8 @@ impl From<PathBuf> for PakSource {
     }
 }
 
-impl From<Box<dyn ErasedAssetReader>> for PakSource {
-    fn from(value: Box<dyn ErasedAssetReader>) -> Self {
+impl From<Arc<dyn ErasedAssetReader>> for PakSource {
+    fn from(value: Arc<dyn ErasedAssetReader>) -> Self {
         Self::Any(value)
     }
 }
@@ -186,7 +195,9 @@ impl PakfilePlugin {
     where
         MkReader: Fn() -> Box<dyn ErasedAssetReader> + Send + Sync + 'static,
     {
-        self.sources.push(Arc::new(move || PakSource::from(make_reader())) as Arc<MakeSource>);
+        self.sources.push(Arc::new(move || {
+            PakSource::from(Arc::<dyn ErasedAssetReader>::from(make_reader()))
+        }) as Arc<MakeSource>);
 
         self
     }
@@ -267,10 +278,14 @@ impl PakCollection {
 
             pakfiles.sort_unstable_by(|a, b| a.name().cmp(b.name()));
 
-            let pakfiles = pakfiles
+            let mut pakfiles = pakfiles
                 .into_iter()
                 .map(|pakfile| Box::new(pakfile) as Box<dyn ErasedAssetReader>)
                 .collect::<Vec<_>>();
+
+            // Allow files directly in the root to override others.
+            // Pakfiles are checked in last->first order.
+            pakfiles.push(Box::new(self.dir_reader.clone()));
 
             let _ = self.readers.set(pakfiles.into_boxed_slice());
 
