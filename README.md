@@ -15,7 +15,13 @@ release.
 
 ### Installation
 
+Installing the binaries is recommended, since Bevy takes a bunch of time and disk space to compile. Requires
+[`cargo binstall`](https://github.com/cargo-bins/cargo-binstall).
+
 ```sh
+# Pre-built binaries
+cargo binstall --git https://github.com/eira-fransham/seismon seismon
+# Build from source
 cargo install --locked --git https://github.com/eira-fransham/seismon.git
 ```
 
