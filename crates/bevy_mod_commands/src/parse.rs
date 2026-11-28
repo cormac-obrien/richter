@@ -13,7 +13,7 @@ use nom::{
     sequence::{delimited, pair, preceded, terminated, tuple},
 };
 
-use crate::{CmdName, RunCmd, Trigger};
+use crate::{Cmd, CmdName, Trigger};
 
 fn string_contents(input: &str) -> nom::IResult<&str, &str> {
     take_while1(|c: char| !"\"".contains(c) && c.is_ascii() && !c.is_ascii_control())(input)
@@ -139,8 +139,8 @@ pub fn arg_list(input: &str) -> nom::IResult<&str, Vec<String>> {
 }
 
 /// Match a command name followed by its arguments, without anything that follows them.
-fn command_body(input: &str) -> nom::IResult<&str, RunCmd<'_>> {
-    tuple((command_name, arg_list)).map(|(cmd, rest)| RunCmd(cmd, rest.into())).parse(input)
+fn command_body(input: &str) -> nom::IResult<&str, Cmd<'_>> {
+    tuple((command_name, arg_list)).map(|(cmd, rest)| Cmd(cmd, rest.into())).parse(input)
 }
 
 /// Match a single command.
@@ -150,13 +150,13 @@ fn command_body(input: &str) -> nom::IResult<&str, RunCmd<'_>> {
 /// - Zero or more arguments, separated by non-newline whitespace characters
 /// - Optionally, a single command terminator (see `command_terminator`), or a line comment at the
 ///   end of the input
-pub fn command(input: &str) -> nom::IResult<&str, RunCmd<'_>> {
+pub fn command(input: &str) -> nom::IResult<&str, Cmd<'_>> {
     terminated(command_body, command_end)(input)
 }
 
 /// Match a sequence of commands, separated by semicolons or line endings, ignoring blank lines
 /// and line comments.
-pub fn commands(input: &str) -> nom::IResult<&str, Vec<RunCmd<'_>>> {
+pub fn commands(input: &str) -> nom::IResult<&str, Vec<Cmd<'_>>> {
     preceded(separators, many0(terminated(command, separators)))(input)
 }
 
@@ -215,7 +215,7 @@ mod test {
     #[test]
     fn test_command_basic() {
         let result = command("arg_0 arg_1;\n");
-        assert_eq!(result, Ok(("\n", RunCmd("arg_0".into(), vec!["arg_1".to_owned()].into()))));
+        assert_eq!(result, Ok(("\n", Cmd("arg_0".into(), vec!["arg_1".to_owned()].into()))));
     }
 
     #[test]
@@ -223,7 +223,7 @@ mod test {
         let result = command("bind \"space\" \"+jump\";\n");
         assert_eq!(
             result,
-            Ok(("\n", RunCmd("bind".into(), vec!["space".to_owned(), "+jump".to_owned()].into())))
+            Ok(("\n", Cmd("bind".into(), vec!["space".to_owned(), "+jump".to_owned()].into())))
         );
     }
 
@@ -232,20 +232,20 @@ mod test {
         let result = command("bind \"space\" \"+jump\" // bind space to jump\n\n");
         assert_eq!(
             result,
-            Ok(("\n", RunCmd("bind".into(), vec!["space".to_owned(), "+jump".to_owned()].into())))
+            Ok(("\n", Cmd("bind".into(), vec!["space".to_owned(), "+jump".to_owned()].into())))
         );
     }
 
     #[test]
     fn test_command_comment_at_eof() {
         let result = command("a // c");
-        assert_eq!(result, Ok(("", RunCmd("a".into(), vec![].into()))));
+        assert_eq!(result, Ok(("", Cmd("a".into(), vec![].into()))));
     }
 
     #[test]
     fn test_command_space_before_semicolon() {
         let result = command("a ;b");
-        assert_eq!(result, Ok(("b", RunCmd("a".into(), vec![].into()))));
+        assert_eq!(result, Ok(("b", Cmd("a".into(), vec![].into()))));
     }
 
     #[test]
@@ -253,7 +253,7 @@ mod test {
         let result = commands("a ; b // c");
         assert_eq!(
             result,
-            Ok(("", vec![RunCmd("a".into(), vec![].into()), RunCmd("b".into(), vec![].into())]))
+            Ok(("", vec![Cmd("a".into(), vec![].into()), Cmd("b".into(), vec![].into())]))
         );
     }
 
@@ -265,9 +265,9 @@ mod test {
             Ok((
                 "",
                 vec![
-                    RunCmd("a".into(), vec![].into()),
-                    RunCmd("b".into(), vec![].into()),
-                    RunCmd("c".into(), vec![].into()),
+                    Cmd("a".into(), vec![].into()),
+                    Cmd("b".into(), vec![].into()),
+                    Cmd("c".into(), vec![].into()),
                 ]
             ))
         );
@@ -282,11 +282,11 @@ mod test {
 
     #[test]
     fn test_run_cmd_parse_terminated() {
-        let expected = RunCmd("map".into(), vec!["start".to_owned()].into());
-        assert_eq!(RunCmd::parse("map start;"), Ok(expected.clone()));
-        assert_eq!(RunCmd::parse("map start // c"), Ok(expected.clone()));
-        assert_eq!(RunCmd::parse("map start\n"), Ok(expected));
-        assert!(RunCmd::parse("map start; next").is_err());
+        let expected = Cmd("map".into(), vec!["start".to_owned()].into());
+        assert_eq!(Cmd::parse("map start;"), Ok(expected.clone()));
+        assert_eq!(Cmd::parse("map start // c"), Ok(expected.clone()));
+        assert_eq!(Cmd::parse("map start\n"), Ok(expected));
+        assert!(Cmd::parse("map start; next").is_err());
     }
 
     #[test]
@@ -310,11 +310,11 @@ stuffcmds
 startdemos demo1 demo2 demo3
 ";
         let expected = vec![
-            RunCmd("exec".into(), vec!["default.cfg".to_owned()].into()),
-            RunCmd("exec".into(), vec!["config.cfg".to_owned()].into()),
-            RunCmd("exec".into(), vec!["autoexec.cfg".to_owned()].into()),
-            RunCmd("stuffcmds".into(), vec![].into()),
-            RunCmd(
+            Cmd("exec".into(), vec!["default.cfg".to_owned()].into()),
+            Cmd("exec".into(), vec!["config.cfg".to_owned()].into()),
+            Cmd("exec".into(), vec!["autoexec.cfg".to_owned()].into()),
+            Cmd("stuffcmds".into(), vec![].into()),
+            Cmd(
                 "startdemos".into(),
                 vec!["demo1".to_owned(), "demo2".to_owned(), "demo3".to_owned()].into(),
             ),

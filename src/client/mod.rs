@@ -49,7 +49,7 @@ use crate::{
     },
     common::{
         self, Template,
-        console::{ConsoleOutput, TextAsset, TextLoader},
+        console::{ConsoleOutput, StuffCmds, TextAsset, TextLoader, register_core_commands},
         net::{
             self, BlockingMode, ClientCmd, ClientMessage, EntityState, EntityUpdate, NetError,
             QSocket, ServerCmd, ServerMessage, SignOnStage,
@@ -72,7 +72,7 @@ use bevy::{
     window::PrimaryWindow,
 };
 use bevy_mod_billboard::plugin::BillboardPlugin;
-use bevy_mod_commands::{ConsoleError, RunCmd};
+use bevy_mod_commands::{Cmd, ConsoleError, PendingCommands, RunCmd};
 use bevy_trenchbroom::{TrenchBroomPlugins, config::WriteTrenchBroomConfigOnStartPlugin};
 use input::InputFocus;
 use menu::Menu;
@@ -91,13 +91,100 @@ const MAX_CONNECT_ATTEMPTS: usize = 3;
 const DEFAULT_SOUND_PACKET_VOLUME: u8 = 255;
 const DEFAULT_SOUND_PACKET_ATTENUATION: f32 = 1.0;
 
-#[derive(Default)]
 pub struct SeismonClientPlugin<
     F = Box<dyn Fn(MenuBuilder) -> anyhow::Result<Menu> + Send + Sync + 'static>,
 > {
     pub base_dir: Option<PathBuf>,
     pub game: Option<String>,
     pub main_menu: F,
+    /// Called with the client entity after the client's own commands are registered, to add
+    /// commands, cvars and queued commands of its own.
+    pub configure_client: Box<dyn Fn(&mut EntityWorldMut) + Send + Sync + 'static>,
+}
+
+/// The local client's state. Holds the client's [`Registry`](bevy_mod_commands::Registry) and
+/// the [`PendingCommands`] queue that its console, key bindings and menus run commands on.
+#[derive(Component, Debug, Default)]
+pub struct ClientRoot;
+
+/// A server that the client hosts, e.g. a listen server.
+///
+/// Whatever runs the server (e.g. [`SeismonListenServerPlugin`](crate::listen::SeismonListenServerPlugin))
+/// inserts this, passes on the [`ForwardToServer`]s sent to it, and keeps this up to date from
+/// the server's replies.
+#[derive(Component, Debug, Default)]
+pub struct LocalServer {
+    /// How many commands the client has sent to the server.
+    sent: u64,
+    /// How many of those the server has run.
+    handled: u64,
+    /// Whether the server is running or loading a level.
+    active: bool,
+    /// The server's commands, cvars and aliases.
+    commands: bevy::platform::collections::HashSet<String>,
+}
+
+impl LocalServer {
+    /// Whether the server is running or loading a level, as of the commands it has handled.
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// Whether the server has yet to run some of the commands that the client sent it.
+    pub fn is_busy(&self) -> bool {
+        self.handled < self.sent
+    }
+
+    pub fn has_command(&self, name: &str) -> bool {
+        self.commands.contains(name)
+    }
+
+    pub fn commands(&self) -> impl Iterator<Item = &str> + Clone {
+        self.commands.iter().map(String::as_str)
+    }
+
+    pub(crate) fn record_sent(&mut self) {
+        self.sent += 1;
+    }
+
+    pub fn set_active(&mut self, active: bool) {
+        self.active = active;
+    }
+
+    /// Records that the server has run `count` of the commands sent to it.
+    pub fn set_handled(&mut self, count: u64) {
+        self.handled = count;
+    }
+
+    pub fn set_commands(&mut self, commands: impl IntoIterator<Item = String>) {
+        self.commands = commands.into_iter().collect();
+    }
+}
+
+/// Runs commands on the local client's [`PendingCommands`].
+// TODO: Take the client from context once client state is per-entity.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct ClientCommands<'w, 's> {
+    client: Single<'w, 's, Entity, With<ClientRoot>>,
+    commands: Commands<'w, 's>,
+}
+
+impl ClientCommands<'_, '_> {
+    /// The client entity that these commands run on.
+    pub fn client(&self) -> Entity {
+        *self.client
+    }
+
+    pub fn write(&mut self, cmd: Cmd<'static>) {
+        let client = *self.client;
+        self.commands.trigger(RunCmd::new(client, cmd));
+    }
+
+    pub fn write_batch(&mut self, cmds: impl IntoIterator<Item = Cmd<'static>>) {
+        for cmd in cmds {
+            self.write(cmd);
+        }
+    }
 }
 
 fn build_default(builder: MenuBuilder) -> anyhow::Result<Menu> {
@@ -110,7 +197,12 @@ fn build_default(builder: MenuBuilder) -> anyhow::Result<Menu> {
 
 impl SeismonClientPlugin {
     pub fn new() -> Self {
-        Self { base_dir: None, game: None, main_menu: Box::new(build_default) }
+        Self {
+            base_dir: None,
+            game: None,
+            main_menu: Box::new(build_default),
+            configure_client: Box::new(|_| {}),
+        }
     }
 }
 
@@ -301,10 +393,12 @@ where
             )
             .add_systems(
                 Update,
-                systems::lock_cursor.run_if(
-                    state_changed::<InputFocus>
-                        .or_else(resource_changed::<bevy_mod_commands::Registry>),
-                ),
+                systems::lock_cursor.run_if(state_changed::<InputFocus>.or_else(
+                    |changed: Query<
+                        (),
+                        (With<ClientRoot>, Changed<bevy_mod_commands::Registry>),
+                    >| { !changed.is_empty() },
+                )),
             )
             .add_systems(PostUpdate, text::systems::update_atlas_text)
             .add_systems(
@@ -356,8 +450,17 @@ where
             app.add_plugins(ColorShiftPlugin::default());
         }
 
-        cvars::register_cvars(app);
-        commands::register_commands(app);
+        let mut client = app.world_mut().spawn((
+            ClientRoot,
+            PendingCommands::new(),
+            StuffCmds::default(),
+            Name::new("Client"),
+        ));
+        register_core_commands(&mut client);
+        cvars::register_cvars(&mut client);
+        commands::register_commands(&mut client);
+        input::commands::register_commands(&mut client);
+        (self.configure_client)(&mut client);
     }
 }
 
@@ -941,7 +1044,7 @@ mod systems {
         mut commands: Commands,
         stage: Res<State<SignOn>>,
         mut conn: ResMut<Connection>,
-        registry: Res<Registry>,
+        registry: Single<&Registry, With<ClientRoot>>,
     ) -> Result<(), ClientError> {
         // `SignOn` starts as `Not`, and this runs the first time a connection exists. We haven't
         // received a sign-on stage from the server yet, so there's nothing to do.
@@ -976,7 +1079,7 @@ mod systems {
 
     pub fn lock_cursor(
         mut cursor_options: Single<&mut CursorOptions, (With<Window>, With<PrimaryWindow>)>,
-        registry: Res<Registry>,
+        registry: Single<&Registry, With<ClientRoot>>,
         focus: Res<State<InputFocus>>,
     ) {
         if *focus == InputFocus::Game && registry.is_pressed("mlook") {
@@ -990,7 +1093,7 @@ mod systems {
 
     #[expect(clippy::too_many_arguments, reason = "Bevy system parameters")]
     pub fn send_input_to_server(
-        registry: ResMut<Registry>,
+        registry: Single<&Registry, With<ClientRoot>>,
         mut conn: ResMut<Connection>,
         frame_time: Res<Time<Virtual>>,
         mut client_events: MessageWriter<ClientMessage>,

@@ -26,8 +26,6 @@ impl Plugin for SeismonInputPlugin {
                 )
                     .run_if(systems::window_is_focused),
             );
-
-        commands::register_commands(app);
     }
 }
 
@@ -52,12 +50,13 @@ pub mod systems {
         window::PrimaryWindow,
     };
 
-    use bevy_mod_commands::{Registry, RunCmd};
+    use bevy_mod_commands::{Cmd, Registry};
 
     use bevy_seedling::prelude::AudioSample;
 
     use crate::{
         client::{
+            ClientCommands, ClientRoot, LocalServer,
             menu::{Item, Menu, render::MenuSounds},
             sound::MixerMessage,
         },
@@ -84,8 +83,8 @@ pub mod systems {
         }
     }
 
-    pub fn reset_mouse_delta(mut run_cmds: MessageWriter<RunCmd<'static>>) {
-        run_cmds.write(RunCmd("mousedelta".into(), Box::new(["#(0 0)".into()])));
+    pub fn reset_mouse_delta(mut run_cmds: ClientCommands) {
+        run_cmds.write(Cmd("mousedelta".into(), Box::new(["#(0 0)".into()])));
     }
 
     /// The commands to run for `binding` when its input changes to `state`: the commands
@@ -93,7 +92,7 @@ pub mod systems {
     fn binding_commands<'a>(
         binding: &'a Binding<'static>,
         state: ButtonState,
-    ) -> impl Iterator<Item = RunCmd<'static>> + 'a {
+    ) -> impl Iterator<Item = Cmd<'static>> + 'a {
         binding.commands.iter().filter_map(move |cmd| match (cmd.0.trigger, state) {
             (Some(Trigger::Positive) | None, ButtonState::Pressed) => Some(cmd.clone()),
             (Some(Trigger::Positive) | None, ButtonState::Released) => cmd.clone().invert(),
@@ -108,7 +107,7 @@ pub mod systems {
         reader: &mut InputMessageReader<MouseButtonInput>,
         mouse_button_events: &Messages<MouseButtonInput>,
         input: &GameInput,
-        run_cmds: &mut MessageWriter<RunCmd<'static>>,
+        run_cmds: &mut ClientCommands,
     ) {
         for button in reader.reader.read(mouse_button_events) {
             if let Ok(Some(binding @ Binding { valid: BindingValidState::Any, .. })) =
@@ -127,7 +126,7 @@ pub mod systems {
         mut mouse_button_reader: ResMut<InputMessageReader<MouseButtonInput>>,
         mouse_button_events: Res<Messages<MouseButtonInput>>,
         mut mouse_events: MessageReader<MouseMotion>,
-        mut run_cmds: MessageWriter<RunCmd<'static>>,
+        mut run_cmds: ClientCommands,
         input: Res<GameInput>,
     ) {
         for key in reader.reader.read(&keyboard_events) {
@@ -175,13 +174,15 @@ pub mod systems {
         button_state: Res<ButtonInput<KeyCode>>,
         mut mouse_button_reader: ResMut<InputMessageReader<MouseButtonInput>>,
         mouse_button_events: Res<Messages<MouseButtonInput>>,
-        mut run_cmds: MessageWriter<RunCmd<'static>>,
+        mut run_cmds: ClientCommands,
         input: Res<GameInput>,
         mut console_in: ResMut<ConsoleInput>,
         mut console_out: ResMut<ConsoleOutput>,
         wall_time: Res<Time<Real>>,
-        registry: Res<Registry>,
+        client: Single<(&Registry, Option<&LocalServer>), With<ClientRoot>>,
     ) {
+        let (registry, local_server) = *client;
+
         any_state_mouse_bindings(
             &mut mouse_button_reader,
             &mouse_button_events,
@@ -218,14 +219,15 @@ pub mod systems {
                     }
                 })
                 .flatten(),
-            registry.all_names(),
+            // TODO: Complete the commands of a remote server too.
+            registry.all_names().chain(local_server.into_iter().flat_map(LocalServer::commands)),
         ) {
             match exec {
                 Ok(cmd) => {
                     console_out.print(ConsoleInput::PROMPT, &wall_time);
                     console_out.println(&cmd, &wall_time);
 
-                    let cmd = RunCmd::parse(&cmd);
+                    let cmd = Cmd::parse(&cmd);
 
                     match cmd {
                         Ok(cmd) => {
@@ -252,10 +254,10 @@ pub mod systems {
         mut mouse_button_reader: ResMut<InputMessageReader<MouseButtonInput>>,
         mouse_button_events: Res<Messages<MouseButtonInput>>,
         mut commands: Commands,
-        mut run_cmds: MessageWriter<RunCmd<'static>>,
+        mut run_cmds: ClientCommands,
         mut menu: ResMut<Menu>,
         input: Res<GameInput>,
-        registry: Res<Registry>,
+        registry: Single<&Registry, With<ClientRoot>>,
         sounds: Res<MenuSounds>,
         mut mixer: MessageWriter<MixerMessage>,
     ) {
@@ -302,7 +304,7 @@ pub mod systems {
 
                 menu.sync_from(&registry).expect("TODO: Handle menu failures");
                 let func = menu.activate().expect("TODO: Handle menu failures");
-                func(commands.reborrow());
+                func(commands.reborrow(), run_cmds.client());
             } else if input == AnyInput::UPARROW {
                 play(&sounds.navigate);
                 menu.select_prev().expect("TODO: Handle menu failures");
@@ -320,7 +322,7 @@ pub mod systems {
                 } else {
                     menu.right().expect("TODO: Handle menu failures")
                 };
-                func(commands.reborrow());
+                func(commands.reborrow(), run_cmds.client());
             }
         }
     }

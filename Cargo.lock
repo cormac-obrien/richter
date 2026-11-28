@@ -1656,7 +1656,6 @@ dependencies = [
  "bevy_log",
  "clap",
  "hashbrown 0.15.5",
- "itertools 0.14.0",
  "nom 7.1.3",
  "serde",
  "serde-lexpr",
@@ -2483,7 +2482,6 @@ dependencies = [
 [[package]]
 name = "bevy_trenchbroom"
 version = "0.13.0-rc.1"
-source = "git+https://github.com/eira-fransham/bevy_trenchbroom.git?branch=each-model-separate-sub-asset-bevy-0.20#4c92500cff1f6cb34b0480e298dbc396e2d0994c"
 dependencies = [
  "anyhow",
  "atomicow",
@@ -2514,7 +2512,6 @@ dependencies = [
 [[package]]
 name = "bevy_trenchbroom_macros"
 version = "0.13.0-rc.1"
-source = "git+https://github.com/eira-fransham/bevy_trenchbroom.git?branch=each-model-separate-sub-asset-bevy-0.20#4c92500cff1f6cb34b0480e298dbc396e2d0994c"
 dependencies = [
  "deluxe",
  "heck 0.5.0",
@@ -7366,7 +7363,9 @@ dependencies = [
  "byteorder",
  "chrono",
  "clap",
+ "crossbeam-channel",
  "dashmap",
+ "event-listener",
  "futures",
  "futures-byteorder",
  "hashbrown 0.15.5",

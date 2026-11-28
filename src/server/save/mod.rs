@@ -40,7 +40,7 @@ use bevy::{
     tasks::{IoTaskPool, Task, futures::check_ready},
     world_serialization::{DynamicWorld, WorldFilter, serde::WorldDeserializer},
 };
-use bevy_mod_commands::{ExecResult, RegisterCmdExt, Registry};
+use bevy_mod_commands::{ExecResult, RegisterCmdExt, registry_entity};
 use bevy_mod_scripting_qcvm::{
     QcString, QcVmContext,
     qcvm::{self, Function, FunctionIndex, GlobalDef, VmScalarType, VmType},
@@ -55,13 +55,13 @@ use serde::{Deserialize, Serialize, de::DeserializeSeed as _};
 use snafu::Snafu;
 
 use crate::common::{
-    console::ConsoleOutput,
+    console::ConsolePrint,
     qc::ext::buffers::QcStringBuffers,
     script::{ScriptFn, ScriptSchema},
 };
 
 use super::{
-    Client, ClientSlotState, LevelState, NUM_SPAWN_PARAMS, Session, SessionPersistent,
+    Client, ClientSlotState, LevelState, NUM_SPAWN_PARAMS, Server, Session, SessionPersistent,
     commands::start_level,
     precache::Precache,
     qc::{
@@ -93,8 +93,11 @@ pub(super) fn build(app: &mut App) {
         .add_observer(load_on::<LoadWorld<SaveFilter>>)
         .add_observer(on_saved)
         .add_systems(Update, (finish_save_writes, advance_pending_load));
+}
 
-    app.command(cmd_save).command(cmd_load);
+/// Registers `save` and `load` on a server's registry.
+pub(super) fn register_commands(server: &mut EntityWorldMut) {
+    server.command(cmd_save).command(cmd_load);
 }
 
 /// A QuakeC string. Strings are bytes, but are stored as text when they're UTF-8 so that saves
@@ -263,8 +266,11 @@ struct SaveCmd {
     name: String,
 }
 
-fn cmd_save(In(SaveCmd { name }): In<SaveCmd>, world: &mut World) -> ExecResult {
-    match save(world, &name) {
+fn cmd_save(
+    In((caller, SaveCmd { name })): In<(Entity, SaveCmd)>,
+    world: &mut World,
+) -> ExecResult {
+    match save(world, caller, &name) {
         Ok(path) => format!("Saving game to {}...", path.display()).into(),
         Err(e) => e.to_string().into(),
     }
@@ -274,11 +280,11 @@ fn cmd_save(In(SaveCmd { name }): In<SaveCmd>, world: &mut World) -> ExecResult 
 #[derive(Resource)]
 struct Serialized(Result<String, ron::Error>);
 
-/// The saves that are being written.
+/// The saves that are being written, and the callers of the `save` commands that are writing them.
 #[derive(Resource, Default)]
-struct SaveWrites(Vec<Task<Result<PathBuf, SaveError>>>);
+struct SaveWrites(Vec<(Entity, Task<Result<PathBuf, SaveError>>)>);
 
-fn save(world: &mut World, name: &str) -> Result<PathBuf, SaveError> {
+fn save(world: &mut World, caller: Entity, name: &str) -> Result<PathBuf, SaveError> {
     let path = save_path(name)?;
 
     let result = snapshot(world).and_then(|()| {
@@ -321,7 +327,7 @@ fn save(world: &mut World, name: &str) -> Result<PathBuf, SaveError> {
             .map_err(|source| SaveError::Write { path: task_path.clone(), source })?;
         Ok(task_path)
     });
-    world.resource_mut::<SaveWrites>().0.push(task);
+    world.resource_mut::<SaveWrites>().0.push((caller, task));
 
     Ok(path)
 }
@@ -332,12 +338,8 @@ fn on_saved(saved: On<Saved>, registry: Res<AppTypeRegistry>, mut commands: Comm
 }
 
 /// Reports the saves that have finished writing.
-fn finish_save_writes(
-    mut writes: ResMut<SaveWrites>,
-    mut output: Option<ResMut<ConsoleOutput>>,
-    time: Res<Time<Real>>,
-) {
-    writes.0.retain_mut(|task| {
+fn finish_save_writes(mut writes: ResMut<SaveWrites>, mut prints: MessageWriter<ConsolePrint>) {
+    writes.0.retain_mut(|(caller, task)| {
         let Some(result) = check_ready(task) else {
             return true;
         };
@@ -352,9 +354,7 @@ fn finish_save_writes(
                 e.to_string()
             }
         };
-        if let Some(output) = output.as_mut() {
-            output.println(message, &time);
-        }
+        prints.write(ConsolePrint::line(*caller, message));
 
         false
     });
@@ -404,7 +404,7 @@ fn snapshot(world: &mut World) -> Result<(), SaveError> {
         return NotRunningSnafu.fail();
     }
 
-    let registry = world.resource::<Registry>();
+    let registry = super::server_registry(world, session.server());
     let coop = registry.read_cvar::<f32>("coop").unwrap_or_default();
     let deathmatch = registry.read_cvar::<f32>("deathmatch").unwrap_or_default();
     let skill = registry.read_cvar::<f32>("skill").unwrap_or(1.);
@@ -415,7 +415,9 @@ fn snapshot(world: &mut World) -> Result<(), SaveError> {
         return MultiplayerSnafu.fail();
     }
 
-    let Some(client) = session.client(0) else {
+    let Some(client) =
+        session.persist.client_slots.get(0).and_then(|client| world.get::<Client>(client))
+    else {
         return NotRunningSnafu.fail();
     };
     let Some(player) = client.entity() else {
@@ -596,9 +598,23 @@ struct LoadCmd {
 
 /// A save that is being loaded, before its level starts loading.
 #[derive(Resource)]
-struct PendingLoad(Handle<SaveGame>);
+struct PendingLoad {
+    save: Handle<SaveGame>,
+    /// The server to load the save on.
+    server: Entity,
+    /// The caller of the `load` command, which is told if loading fails.
+    caller: Entity,
+}
 
-fn cmd_load(In(LoadCmd { name }): In<LoadCmd>, world: &mut World) -> ExecResult {
+fn cmd_load(
+    In((caller, LoadCmd { name })): In<(Entity, LoadCmd)>,
+    world: &mut World,
+) -> ExecResult {
+    let Some(server) = registry_entity(world, caller).filter(|&e| world.get::<Server>(e).is_some())
+    else {
+        return "`load` must be run on a server".into();
+    };
+
     let path = match save_path(&name) {
         Ok(path) => path,
         Err(e) => return e.to_string().into(),
@@ -610,14 +626,15 @@ fn cmd_load(In(LoadCmd { name }): In<LoadCmd>, world: &mut World) -> ExecResult 
     if asset_server.is_loaded(&handle) {
         asset_server.reload(path.clone());
     }
-    world.insert_resource(PendingLoad(handle));
+    world.insert_resource(PendingLoad { save: handle, server, caller });
 
     format!("Loading game from {}...", path.display()).into()
 }
 
 /// Starts loading the level of the pending save once the save has loaded.
 fn advance_pending_load(world: &mut World) {
-    let Some(id) = world.get_resource::<PendingLoad>().map(|PendingLoad(handle)| handle.id())
+    let Some((id, server, caller)) =
+        world.get_resource::<PendingLoad>().map(|load| (load.save.id(), load.server, load.caller))
     else {
         return;
     };
@@ -627,10 +644,7 @@ fn advance_pending_load(world: &mut World) {
     {
         let message = format!("Failed to load game: {e}");
         error!("{message}");
-        let time = *world.resource::<Time<Real>>();
-        if let Some(mut output) = world.get_resource_mut::<ConsoleOutput>() {
-            output.println(message, &time);
-        }
+        world.write_message(ConsolePrint::line(caller, message));
         world.remove_resource::<PendingLoad>();
         return;
     }
@@ -642,22 +656,25 @@ fn advance_pending_load(world: &mut World) {
 
     let SavedLevel { map_path, client, serverflags, skill, .. } = save.level.clone();
 
-    if let Err(e) = world.resource_mut::<Registry>().set_cvar("skill", skill.to_string()) {
+    if let Err(e) = super::server_registry_mut(world, server).set_cvar("skill", skill.to_string()) {
         warn!("Failed to restore skill: {e}");
     }
 
+    // A loaded game is a fresh session.
+    super::end_session(world);
+
     let mut persist = SessionPersistent::new(super::MAX_CLIENTS);
     persist.serverflags = serverflags;
-    if let Some(slot) = persist.client_slots.occupy(0) {
-        *slot = Client {
-            name: QString::from(client.name.as_bytes().to_vec()),
-            color: client.color,
-            state: ClientSlotState::Connecting,
-            spawn_params: client.spawn_params,
-        };
+    if let Some(slot) = persist.client_slots.occupy(world, server, 0)
+        && let Some(mut slot) = world.get_mut::<Client>(slot)
+    {
+        slot.name = QString::from(client.name.as_bytes().to_vec());
+        slot.color = client.color;
+        slot.state = ClientSlotState::Connecting;
+        slot.spawn_params = client.spawn_params;
     }
 
-    start_level(world, map_path, Some(persist));
+    start_level(world, server, map_path, Some(persist));
     world.resource_mut::<super::PendingLevel>().restore = Some(save);
 }
 

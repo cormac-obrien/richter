@@ -7,9 +7,10 @@
 //! Commands are implemented using systems taking a [`clap::Parser`] type as input. See
 //! [`RegisterCmdExt`] for more information about registering commands.
 //!
-//! Add [`CommandsPlugin`] to your app to get started.
+//! Add [`CommandsPlugin`] to your app to get started. Registries are components: spawn an entity,
+//! register commands on it with [`RegisterCmdExt`], give it (or a child of it) [`PendingCommands`]
+//! and trigger [`RunCmd`] on that entity to run commands.
 
-mod builtins;
 mod cmd;
 mod cvar;
 mod error;
@@ -25,12 +26,13 @@ pub use clap;
 pub use serde_lexpr;
 
 pub use self::{
-    cmd::{CName, CmdName, RunCmd, Trigger, UnhandledCmd},
+    cmd::{CName, Cmd, CmdName, RunCmd, Trigger, UnhandledCmd},
     cvar::Cvar,
     error::ConsoleError,
     exec::{
-        CmdExt, CommandIncomplete, CommandOutput, ErasedBuiltinSystemReturn, ExecResult,
-        FromWithWorld, IntoWithWorld, OutputType, PendingCommands, ResetCvar, SetCvar,
+        CmdExt, CmdRegistry, CommandIncomplete, CommandOutput, ErasedBuiltinSystemReturn,
+        ExecResult, FromWithWorld, IntoWithWorld, OutputType, PendingCommands, SetCvar,
+        registry_entity,
     },
     register::RegisterCmdExt,
     registry::{AliasInfo, CmdKind, CommandImpl, Registry},
@@ -43,7 +45,10 @@ pub use self::{
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CommandsSystems;
 
-/// Adds [`Registry`], [`PendingCommands`] and the [`RunCmd`] message.
+/// Adds the systems that execute [`PendingCommands`] and run cvar change handlers.
+///
+/// This doesn't create any [`Registry`]: registries are components, see [`RegisterCmdExt`].
+#[derive(Default)]
 pub struct CommandsPlugin {
     /// If true, registers the [`CommandOutput`] message and sends command output using
     /// it. Otherwise, command output is logged using `info!`/`warn!`.
@@ -55,16 +60,6 @@ pub struct CommandsPlugin {
     ///
     /// Defaults to false.
     pub capture_unhandled: bool,
-    /// If true, registers `help`, `reset` and `resetall` commands.
-    ///
-    /// Defaults to true.
-    pub register_builtins: bool,
-}
-
-impl Default for CommandsPlugin {
-    fn default() -> Self {
-        Self { capture_out: false, capture_unhandled: false, register_builtins: true }
-    }
 }
 
 impl CommandsPlugin {
@@ -75,15 +70,11 @@ impl CommandsPlugin {
 
 impl Plugin for CommandsPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Registry>()
-            .init_resource::<PendingCommands>()
-            .add_message::<RunCmd<'static>>()
-            .add_systems(
-                // TODO: Should this be configurable?
-                PostUpdate,
-                ((exec::populate_pending, exec::execute_console).chain(), exec::update_cvars)
-                    .in_set(CommandsSystems),
-            );
+        app.add_systems(
+            // TODO: Should this be configurable?
+            PostUpdate,
+            (exec::execute_console, exec::update_cvars).chain().in_set(CommandsSystems),
+        );
 
         if self.capture_out {
             app.add_message::<CommandOutput>();
@@ -92,16 +83,20 @@ impl Plugin for CommandsPlugin {
         if self.capture_unhandled {
             app.add_message::<UnhandledCmd>();
         }
-
-        if self.register_builtins {
-            builtins::register(app);
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use bevy_ecs::message::Messages;
+    use bevy_ecs::{
+        entity::Entity,
+        hierarchy::ChildOf,
+        message::Messages,
+        resource::Resource,
+        system::{In, ResMut},
+    };
+    use clap::Parser;
+    use serde_lexpr::Value;
 
     use super::*;
 
@@ -111,91 +106,247 @@ mod tests {
         app
     }
 
-    fn run(app: &mut App, cmd: &str) {
-        let cmds = RunCmd::parse_many(cmd)
-            .unwrap()
-            .into_iter()
-            .map(RunCmd::into_owned)
-            .collect::<Vec<_>>();
-        app.world_mut().resource_mut::<Messages<RunCmd<'static>>>().write_batch(cmds);
+    fn run(app: &mut App, caller: Entity, cmd: &str) {
+        for cmd in RunCmd::parse_many(caller, cmd).unwrap() {
+            app.world_mut().trigger(cmd);
+        }
         app.update();
     }
 
-    fn outputs(app: &mut App) -> Vec<String> {
+    fn outputs(app: &mut App) -> Vec<(Entity, String)> {
         app.world_mut()
             .resource_mut::<Messages<CommandOutput>>()
             .drain()
-            .map(|o| o.output.to_string())
+            .map(|o| (o.caller, o.output.to_string()))
             .collect()
     }
+
+    fn registry(app: &App, entity: Entity) -> &Registry {
+        app.world().get::<Registry>(entity).unwrap()
+    }
+
+    #[derive(Parser)]
+    #[command(name = "who")]
+    struct Who;
+
+    #[derive(Resource, Default)]
+    struct Seen(Vec<(Entity, Value)>);
 
     #[test]
     fn output_is_routed_to_message() {
         let mut app = app();
         app.add_message::<CommandOutput>();
-        app.cvar("sensitivity", "3", "Mouse sensitivity");
+        let console = app
+            .world_mut()
+            .spawn(PendingCommands::new())
+            .cvar("sensitivity", "3", "Mouse sensitivity")
+            .id();
 
-        run(&mut app, "sensitivity");
-        assert_eq!(outputs(&mut app), ["\"sensitivity\" is \"3\""]);
+        run(&mut app, console, "sensitivity");
+        assert_eq!(outputs(&mut app), [(console, "\"sensitivity\" is \"3\"".to_owned())]);
+    }
 
-        run(&mut app, "help sensitivity");
-        assert_eq!(outputs(&mut app), ["sensitivity: Mouse sensitivity\n"]);
+    #[derive(Resource, Default)]
+    struct Order(Vec<String>);
+
+    #[derive(Parser)]
+    #[command(name = "mark")]
+    struct Mark;
+
+    #[test]
+    fn on_unhandled_runs_in_order_instead_of_message() {
+        let mut app = app();
+        app.add_message::<CommandOutput>().add_message::<UnhandledCmd>().init_resource::<Order>();
+        let console = app
+            .world_mut()
+            .spawn(PendingCommands::new())
+            .command(|In((_, Mark)): In<(Entity, Mark)>, mut order: ResMut<Order>| {
+                order.0.push("mark".into());
+            })
+            .on_unhandled(
+                |In((caller, cmd)): In<(Entity, Cmd<'static>)>, mut order: ResMut<Order>| {
+                    order.0.push(format!("{caller}: {cmd}"));
+                    ExecResult::from("passed on")
+                },
+            )
+            .id();
+
+        run(&mut app, console, "first 1; mark; second");
+        assert_eq!(
+            app.world().resource::<Order>().0,
+            [format!("{console}: first \"1\""), "mark".into(), format!("{console}: second")]
+        );
+        assert_eq!(
+            outputs(&mut app),
+            [(console, "passed on".to_owned()), (console, "passed on".to_owned())]
+        );
+        assert!(app.world().resource::<Messages<UnhandledCmd>>().is_empty());
     }
 
     #[test]
     fn unknown_command_without_unhandled_message() {
         let mut app = app();
         app.add_message::<CommandOutput>();
+        let console = app.world_mut().spawn((Registry::default(), PendingCommands::new())).id();
 
-        run(&mut app, "some_unknown_cmd 1");
-        assert_eq!(outputs(&mut app), ["Unrecognized command \"some_unknown_cmd\""]);
+        run(&mut app, console, "some_unknown_cmd 1");
+        assert_eq!(
+            outputs(&mut app),
+            [(console, "Unrecognized command \"some_unknown_cmd\"".to_owned())]
+        );
     }
 
     #[test]
     fn unknown_command_with_unhandled_message() {
         let mut app = app();
         app.add_message::<CommandOutput>().add_message::<UnhandledCmd>();
+        let console = app.world_mut().spawn((Registry::default(), PendingCommands::new())).id();
 
-        run(&mut app, "some_unknown_cmd 1");
+        run(&mut app, console, "some_unknown_cmd 1");
         assert!(outputs(&mut app).is_empty());
 
         let unhandled =
             app.world_mut().resource_mut::<Messages<UnhandledCmd>>().drain().collect::<Vec<_>>();
         assert_eq!(
             unhandled,
-            [UnhandledCmd(RunCmd("some_unknown_cmd".into(), ["1".to_owned()].into()))]
+            [UnhandledCmd {
+                caller: console,
+                cmd: Cmd("some_unknown_cmd".into(), ["1".to_owned()].into())
+            }]
         );
     }
 
     #[test]
     fn set_and_reset_cvars() {
         let mut app = app();
-        app.cvar("a", "1", "").cvar("b", "2", "");
+        let console = app
+            .world_mut()
+            .spawn(PendingCommands::new())
+            .cvar("a", "1", "")
+            .cvar("b", "2", "")
+            .id();
 
-        run(&mut app, "a 10");
-        run(&mut app, "b 20");
-        let registry = app.world().resource::<Registry>();
-        assert_eq!(registry.read_cvar::<i32>("a").unwrap(), 10);
-        assert_eq!(registry.read_cvar::<i32>("b").unwrap(), 20);
+        run(&mut app, console, "a 10");
+        run(&mut app, console, "b 20");
+        assert_eq!(registry(&app, console).read_cvar::<i32>("a").unwrap(), 10);
+        assert_eq!(registry(&app, console).read_cvar::<i32>("b").unwrap(), 20);
 
-        run(&mut app, "reset a");
-        let registry = app.world().resource::<Registry>();
-        assert_eq!(registry.read_cvar::<i32>("a").unwrap(), 1);
-        assert_eq!(registry.read_cvar::<i32>("b").unwrap(), 20);
+        let mut reg = app.world_mut().get_mut::<Registry>(console).unwrap();
+        reg.reset_cvar("a").unwrap();
+        assert_eq!(reg.read_cvar::<i32>("a").unwrap(), 1);
+        assert_eq!(reg.read_cvar::<i32>("b").unwrap(), 20);
 
-        run(&mut app, "resetall");
-        assert_eq!(app.world().resource::<Registry>().read_cvar::<i32>("b").unwrap(), 2);
+        reg.reset_all();
+        assert_eq!(reg.read_cvar::<i32>("b").unwrap(), 2);
     }
 
     #[test]
     fn actions() {
         let mut app = app();
-        app.action("forward");
+        let console = app.world_mut().spawn(PendingCommands::new()).action("forward").id();
 
-        assert!(!app.world().resource::<Registry>().is_pressed("forward"));
-        run(&mut app, "+forward");
-        assert!(app.world().resource::<Registry>().is_pressed("forward"));
-        run(&mut app, "-forward");
-        assert!(!app.world().resource::<Registry>().is_pressed("forward"));
+        assert!(!registry(&app, console).is_pressed("forward"));
+        run(&mut app, console, "+forward");
+        assert!(registry(&app, console).is_pressed("forward"));
+        run(&mut app, console, "-forward");
+        assert!(!registry(&app, console).is_pressed("forward"));
+    }
+
+    #[test]
+    fn registries_are_independent() {
+        let mut app = app();
+        app.add_message::<CommandOutput>().add_message::<UnhandledCmd>();
+        let a = app.world_mut().spawn(PendingCommands::new()).cvar("x", "1", "").id();
+        let b = app
+            .world_mut()
+            .spawn(PendingCommands::new())
+            .cvar("x", "1", "")
+            .cvar("y", "1", "")
+            .id();
+
+        run(&mut app, a, "x 5");
+        assert_eq!(registry(&app, a).read_cvar::<i32>("x").unwrap(), 5);
+        assert_eq!(registry(&app, b).read_cvar::<i32>("x").unwrap(), 1);
+
+        run(&mut app, a, "y 5");
+        let unhandled =
+            app.world_mut().resource_mut::<Messages<UnhandledCmd>>().drain().collect::<Vec<_>>();
+        assert_eq!(unhandled.len(), 1);
+        assert_eq!(unhandled[0].caller, a);
+        assert_eq!(registry(&app, b).read_cvar::<i32>("y").unwrap(), 1);
+    }
+
+    #[test]
+    fn child_queue_uses_parent_registry_and_reports_caller() {
+        let mut app = app();
+        app.add_message::<CommandOutput>();
+        let parent = app
+            .world_mut()
+            .spawn(PendingCommands::new())
+            .command(|In((caller, Who)): In<(Entity, Who)>| -> ExecResult {
+                format!("{caller}").into()
+            })
+            .id();
+        let child = app.world_mut().spawn((PendingCommands::new(), ChildOf(parent))).id();
+
+        run(&mut app, child, "who");
+        assert_eq!(outputs(&mut app), [(child, format!("{child}"))]);
+
+        run(&mut app, parent, "who");
+        assert_eq!(outputs(&mut app), [(parent, format!("{parent}"))]);
+    }
+
+    #[test]
+    fn run_cmd_only_queues_on_target() {
+        let mut app = app();
+        let a = app.world_mut().spawn(PendingCommands::new()).cvar("x", "1", "").id();
+        let b = app.world_mut().spawn((PendingCommands::new(), ChildOf(a))).id();
+
+        app.world_mut().trigger(RunCmd::new(b, "x 2".parse::<Cmd>().unwrap()));
+        assert!(app.world().get::<PendingCommands>(a).unwrap().is_empty());
+        assert!(!app.world().get::<PendingCommands>(b).unwrap().is_empty());
+    }
+
+    #[test]
+    fn removing_queue_stops_queueing() {
+        let mut app = app();
+        let a = app.world_mut().spawn(PendingCommands::new()).cvar("x", "1", "").id();
+        app.world_mut().entity_mut(a).remove::<PendingCommands>();
+        app.world_mut().flush();
+        app.world_mut().trigger(RunCmd::new(a, "x 2".parse::<Cmd>().unwrap()));
+
+        // Re-adding the queue attaches exactly one observer again.
+        app.world_mut().entity_mut(a).insert(PendingCommands::new());
+        app.world_mut().flush();
+        app.world_mut().trigger(RunCmd::new(a, "x 3".parse::<Cmd>().unwrap()));
+
+        let mut pending = app.world_mut().get_mut::<PendingCommands>(a).unwrap();
+        assert_eq!(pending.pop_front(), Some("x 3".parse::<Cmd>().unwrap()));
+        assert_eq!(pending.pop_front(), None);
+    }
+
+    #[test]
+    fn on_set_receives_registry_entity() {
+        let mut app = app();
+        app.init_resource::<Seen>();
+        let registry = app
+            .world_mut()
+            .spawn_empty()
+            .cvar_on_set(
+                "x",
+                "1",
+                |In(seen): In<(Entity, Value)>, mut out: ResMut<Seen>| out.0.push(seen),
+                "",
+            )
+            .id();
+        let caller = app.world_mut().spawn((PendingCommands::new(), ChildOf(registry))).id();
+        // The handler runs once for the default value.
+        app.update();
+        app.world_mut().resource_mut::<Seen>().0.clear();
+
+        run(&mut app, caller, "x 2");
+        // Cvar changes are applied after the console runs.
+        app.update();
+        assert_eq!(app.world().resource::<Seen>().0, [(registry, Value::from(2))]);
     }
 }

@@ -143,7 +143,9 @@ bevy-inspector-egui = { version = "0.38", optional = true }
 bitvec = "1.0"
 bumpalo = "3.4"
 bytemuck = "1.14"
+crossbeam-channel = "0.5"
 dashmap = "6.2"
+event-listener = "5.4"
 hi_sparse_bitset = { version = "0.10", features = ["simd"] }
 image = "0.25"
 imstr = "0.2"
@@ -163,8 +165,11 @@ wgpu = { version = "30.0", features = ["spirv", "vulkan-portability"] }
 tracing = { version = "^0.1", optional = true }
 
 [dependencies.bevy_trenchbroom]
-git = "https://github.com/eira-fransham/bevy_trenchbroom.git"
-branch = "each-model-separate-sub-asset-bevy-0.20"
+# TODO: Temporary, for `Bsp::data` being an `Arc` (`shared-bsp-arc` branch). Switch back to the
+#       git dependency once that's pushed.
+path = "../bevy_trenchbroom-shared-bsp"
+# git = "https://github.com/eira-fransham/bevy_trenchbroom.git"
+# branch = "each-model-separate-sub-asset-bevy-0.20"
 default-features = false
 features = ["client", "bsp"]
 

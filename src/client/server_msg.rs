@@ -5,6 +5,7 @@ use bevy::ecs::{entity_disabling::Disabled, system::SystemParam};
 use seismon_utils::QString;
 
 use crate::client::{
+    ClientRoot,
     hud::MakeHud,
     particles::ParticleEvent,
     state::{PrecacheModel, PrecacheModelState},
@@ -27,6 +28,9 @@ pub struct ServerMsgCtx<'w, 's> {
     pub level_stats: ResMut<'w, LevelStats>,
     pub intermission: ResMut<'w, HudIntermission>,
     pub temp_entity_assets: Option<Res<'w, TempEntityAssets>>,
+    /// The client that this connection belongs to.
+    // TODO: Get this from the connection once `Connection` is on the client entity.
+    pub client: Single<'w, 's, Entity, With<ClientRoot>>,
 }
 
 impl ServerMsgCtx<'_, '_> {
@@ -310,9 +314,9 @@ impl ServerMsgCtx<'_, '_> {
     }
 
     pub fn stuff_text(&mut self, text: QString) {
-        match text.to_str().parse::<RunCmd<'static>>() {
+        match text.to_str().parse::<Cmd<'static>>() {
             Ok(parsed) => {
-                self.commands.write_message(parsed);
+                self.commands.trigger(RunCmd::new(*self.client, parsed));
             }
             Err(err) => self.console_output.println(format!("{err}"), &self.wall_time),
         }

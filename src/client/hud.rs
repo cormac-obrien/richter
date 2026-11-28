@@ -25,7 +25,7 @@ use bevy::{
         resource::Resource,
         schedule::IntoScheduleConfigs as _,
         spawn::SpawnRelated as _,
-        system::{Command, Commands, Query, Res},
+        system::{Command, Commands, Query, Res, Single},
         world::{FromWorld, World},
     },
     image::Image,
@@ -43,7 +43,7 @@ use serde::Deserialize;
 
 use crate::{
     client::{
-        IntermissionKind,
+        ClientRoot, IntermissionKind,
         inventory::{
             ActiveWeaponFor, Ammo, Armor, CurrentAmmo, FaceAnim, Health, InventoryItem, Item,
             Sigil, Weapon,
@@ -1013,7 +1013,7 @@ mod systems {
     #[expect(clippy::too_many_arguments)]
     pub fn update_layout(
         hud_owners: Query<(&HasHud, &Health)>,
-        registry: Res<Registry>,
+        registry: Single<&Registry, With<ClientRoot>>,
         intermission: Res<HudIntermission>,
         gfx: Res<HudGfx>,
         status_bars: Query<&HudContainers<HudStatusBar>>,

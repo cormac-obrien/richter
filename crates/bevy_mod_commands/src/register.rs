@@ -1,25 +1,35 @@
 use beef::Cow;
-use bevy_app::{App, SubApp};
 use bevy_ecs::{
+    entity::Entity,
     system::{In, IntoSystem},
-    world::World,
+    world::{EntityWorldMut, World},
 };
 use clap::{FromArgMatches, Parser};
 use serde_lexpr::Value;
 
 use crate::{
-    CName, CmdKind, CommandImpl, Cvar, ErasedBuiltinSystemReturn, IntoWithWorld, Registry, Trigger,
+    CName, Cmd, CmdKind, CommandImpl, Cvar, ErasedBuiltinSystemReturn, ExecResult, IntoWithWorld,
+    Registry, Trigger,
 };
 
-/// Extension trait for registering commands, actions, aliases and cvars.
+/// Extension trait for registering commands, actions, aliases and cvars on an entity's
+/// [`Registry`], inserting the registry if the entity doesn't have one yet.
 ///
-/// Requires [`CommandsPlugin`](crate::CommandsPlugin) to have been added first, since it
-/// initializes the [`Registry`] resource.
+/// ```ignore
+/// world
+///     .spawn(PendingCommands::new())
+///     .command(|In((caller, MyCmd { .. })): In<(Entity, MyCmd)>| { /* ... */ })
+///     .cvar("sensitivity", "3", "Mouse sensitivity");
+/// ```
+///
+/// Command systems take `In<(Entity, Args)>`, where the entity is the caller: the entity whose
+/// [`PendingCommands`](crate::PendingCommands) queued the command. Cvar change handlers take
+/// `In<(Entity, Value)>`, where the entity is the one holding the registry.
 pub trait RegisterCmdExt {
     fn command<A, O, S, M>(&mut self, run: S) -> &mut Self
     where
         A: Parser + 'static,
-        S: IntoSystem<In<A>, O, M> + 'static,
+        S: IntoSystem<In<(Entity, A)>, O, M> + 'static,
         O: IntoWithWorld<ErasedBuiltinSystemReturn> + 'static;
 
     fn action<N>(&mut self, name: N) -> &mut Self
@@ -28,7 +38,7 @@ pub trait RegisterCmdExt {
 
     fn cvar_on_set<N, I, S, C, M>(&mut self, name: N, value: C, on_set: S, usage: I) -> &mut Self
     where
-        S: IntoSystem<In<Value>, (), M> + 'static,
+        S: IntoSystem<In<(Entity, Value)>, (), M> + 'static,
         N: Into<CName>,
         C: Into<Cvar>,
         I: Into<CName>;
@@ -43,131 +53,40 @@ pub trait RegisterCmdExt {
         N: Into<CName>,
         C: Into<Cvar>,
         I: Into<CName>;
-}
 
-impl RegisterCmdExt for App {
-    fn command<A, O, S, M>(&mut self, run: S) -> &mut Self
+    /// Runs `run` for commands that the registry doesn't know, instead of writing an
+    /// [`UnhandledCmd`](crate::UnhandledCmd). It runs in order with the caller's other commands,
+    /// so e.g. a command that it passes on elsewhere is passed on before the next one runs.
+    fn on_unhandled<S, M>(&mut self, run: S) -> &mut Self
     where
-        A: Parser + 'static,
-        S: IntoSystem<In<A>, O, M> + 'static,
-        O: IntoWithWorld<ErasedBuiltinSystemReturn> + 'static,
-    {
-        self.world_mut().command::<A, O, S, M>(run);
-
-        self
-    }
-
-    fn action<N>(&mut self, name: N) -> &mut Self
-    where
-        N: Into<CName>,
-    {
-        self.world_mut().action(name);
-        self
-    }
-
-    fn alias<S, C>(&mut self, name: S, command: C) -> &mut Self
-    where
-        S: Into<CName>,
-        C: Into<CName>,
-    {
-        self.world_mut().alias(name, command);
-        self
-    }
-
-    fn cvar_on_set<N, I, S, C, M>(&mut self, name: N, value: C, on_set: S, usage: I) -> &mut Self
-    where
-        S: IntoSystem<In<Value>, (), M> + 'static,
-        N: Into<CName>,
-        C: Into<Cvar>,
-        I: Into<CName>,
-    {
-        self.world_mut().cvar_on_set(name, value, on_set, usage);
-
-        self
-    }
-
-    fn cvar<N, I, C>(&mut self, name: N, value: C, usage: I) -> &mut Self
-    where
-        N: Into<CName>,
-        C: Into<Cvar>,
-        I: Into<CName>,
-    {
-        self.world_mut().cvar(name, value, usage);
-
-        self
-    }
-}
-
-impl RegisterCmdExt for SubApp {
-    fn command<A, O, S, M>(&mut self, run: S) -> &mut Self
-    where
-        A: Parser + 'static,
-        S: IntoSystem<In<A>, O, M> + 'static,
-        O: IntoWithWorld<ErasedBuiltinSystemReturn> + 'static,
-    {
-        self.world_mut().command::<A, O, S, M>(run);
-
-        self
-    }
-
-    fn action<N>(&mut self, name: N) -> &mut Self
-    where
-        N: Into<CName>,
-    {
-        self.world_mut().action(name);
-        self
-    }
-
-    fn alias<S, C>(&mut self, name: S, command: C) -> &mut Self
-    where
-        S: Into<CName>,
-        C: Into<CName>,
-    {
-        self.world_mut().alias(name, command);
-        self
-    }
-
-    fn cvar_on_set<N, I, S, C, M>(&mut self, name: N, value: C, on_set: S, usage: I) -> &mut Self
-    where
-        S: IntoSystem<In<Value>, (), M> + 'static,
-        N: Into<CName>,
-        C: Into<Cvar>,
-        I: Into<CName>,
-    {
-        self.world_mut().cvar_on_set(name, value, on_set, usage);
-
-        self
-    }
-
-    fn cvar<N, I, C>(&mut self, name: N, value: C, usage: I) -> &mut Self
-    where
-        N: Into<CName>,
-        C: Into<Cvar>,
-        I: Into<CName>,
-    {
-        self.world_mut().cvar(name, value, usage);
-
-        self
-    }
+        S: IntoSystem<In<(Entity, Cmd<'static>)>, ExecResult, M> + 'static;
 }
 
 fn parse_args<A>(
     mut command: clap::Command,
-) -> impl FnMut(In<Box<[String]>>) -> Result<A, clap::Error>
+) -> impl FnMut(In<(Entity, Box<[String]>)>) -> (Entity, Result<A, clap::Error>)
 where
     A: FromArgMatches,
 {
-    move |In(args)| {
+    move |In((caller, args))| {
         let matches = command.try_get_matches_from_mut(args.iter());
-        matches.and_then(|mut m| A::from_arg_matches_mut(&mut m))
+        (caller, matches.and_then(|mut m| A::from_arg_matches_mut(&mut m)))
     }
 }
 
-impl RegisterCmdExt for World {
+fn registry_mut<'a>(entity: &'a mut EntityWorldMut<'_>) -> bevy_ecs::world::Mut<'a, Registry> {
+    if !entity.contains::<Registry>() {
+        entity.insert(Registry::default());
+    }
+
+    entity.get_mut::<Registry>().expect("Inserted above")
+}
+
+impl RegisterCmdExt for EntityWorldMut<'_> {
     fn command<A, O, S, M>(&mut self, run: S) -> &mut Self
     where
         A: Parser + 'static,
-        S: IntoSystem<In<A>, O, M> + 'static,
+        S: IntoSystem<In<(Entity, A)>, O, M> + 'static,
         O: IntoWithWorld<ErasedBuiltinSystemReturn> + 'static,
     {
         let mut command = A::command().no_binary_name(true);
@@ -175,30 +94,32 @@ impl RegisterCmdExt for World {
         let usage = command.render_usage();
         let short_about = command.render_help();
         let about = command.render_long_help();
-        let run_sys = self.register_system(run);
-        let sys = self.register_system(parse_args::<A>(command).pipe(
-            move |In(res): In<Result<A, clap::Error>>,
-                  world: &mut World|
-                  -> ErasedBuiltinSystemReturn {
-                match res {
-                    Ok(val) => {
-                        let out_raw = world
-                            .run_system_with(run_sys, val)
-                            .expect("Tried to run unregistered command");
+        let sys = self.world_scope(|world| {
+            let run_sys = world.register_system(run);
+            world.register_system(parse_args::<A>(command).pipe(
+                move |In((caller, res)): In<(Entity, Result<A, clap::Error>)>,
+                      world: &mut World|
+                      -> ErasedBuiltinSystemReturn {
+                    match res {
+                        Ok(val) => {
+                            let out_raw = world
+                                .run_system_with(run_sys, (caller, val))
+                                .expect("Tried to run unregistered command");
 
-                        out_raw.into_with_world(world)
-                    }
-                    Err(clap_err) => match clap_err.kind() {
-                        clap::error::ErrorKind::DisplayHelp
-                        | clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
-                            format!("{short_about}").into()
+                            out_raw.into_with_world(world)
                         }
-                        other => format!("{other}\n{usage}").into(),
-                    },
-                }
-            },
-        ));
-        self.resource_mut::<Registry>().command(command_name, sys, format!("{about}"));
+                        Err(clap_err) => match clap_err.kind() {
+                            clap::error::ErrorKind::DisplayHelp
+                            | clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
+                                format!("{short_about}").into()
+                            }
+                            other => format!("{other}\n{usage}").into(),
+                        },
+                    }
+                },
+            ))
+        });
+        registry_mut(self).command(command_name, sys, format!("{about}"));
 
         self
     }
@@ -207,7 +128,7 @@ impl RegisterCmdExt for World {
     where
         N: Into<CName>,
     {
-        self.resource_mut::<Registry>().insert(
+        registry_mut(self).insert(
             name,
             CommandImpl {
                 kind: CmdKind::Action { system: None, state: Trigger::Negative },
@@ -223,7 +144,7 @@ impl RegisterCmdExt for World {
         S: Into<CName>,
         C: Into<CName>,
     {
-        self.resource_mut::<Registry>().alias(name, command);
+        registry_mut(self).alias(name, command);
 
         self
     }
@@ -234,20 +155,30 @@ impl RegisterCmdExt for World {
         C: Into<Cvar>,
         I: Into<CName>,
     {
-        self.resource_mut::<Registry>().cvar(name, value, None, usage);
+        registry_mut(self).cvar(name, value, None, usage);
 
         self
     }
 
     fn cvar_on_set<N, I, S, C, M>(&mut self, name: N, value: C, on_set: S, usage: I) -> &mut Self
     where
-        S: IntoSystem<In<Value>, (), M> + 'static,
+        S: IntoSystem<In<(Entity, Value)>, (), M> + 'static,
         N: Into<CName>,
         C: Into<Cvar>,
         I: Into<CName>,
     {
-        let sys = self.register_system(on_set);
-        self.resource_mut::<Registry>().cvar(name, value, Some(sys), usage);
+        let sys = self.world_scope(|world| world.register_system(on_set));
+        registry_mut(self).cvar(name, value, Some(sys), usage);
+
+        self
+    }
+
+    fn on_unhandled<S, M>(&mut self, run: S) -> &mut Self
+    where
+        S: IntoSystem<In<(Entity, Cmd<'static>)>, ExecResult, M> + 'static,
+    {
+        let sys = self.world_scope(|world| world.register_system(run));
+        registry_mut(self).on_unhandled = Some(sys);
 
         self
     }

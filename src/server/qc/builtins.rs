@@ -255,7 +255,8 @@ pub fn register(world: &mut World) {
             let mut text = b"changelevel ".to_vec();
             text.extend_from_slice(string(&level));
             text.push(b'\n');
-            local_cmd(ctx.world, &text);
+            let server = ctx.server();
+            local_cmd(ctx.world, server, &text);
             Ok(())
         })
     })

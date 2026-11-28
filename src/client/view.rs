@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use crate::{
     client::{
-        Connection, hud::HudIntermission, inventory::FaceAnim, state::ViewModel,
+        ClientRoot, Connection, hud::HudIntermission, inventory::FaceAnim, state::ViewModel,
         systems::frame::ViewEntities,
     },
     common::net::DEFAULT_VIEWHEIGHT,
@@ -70,7 +70,7 @@ pub fn handle_damage(
     In((armor, blood, source)): In<(u8, u8, Vec3)>,
     mut commands: Commands,
     conn: Res<Connection>,
-    registry: Res<Registry>,
+    registry: Single<&Registry, With<ClientRoot>>,
     time: Res<Time<Virtual>>,
     mut views: Query<(&Transform, &mut ViewEffects)>,
 ) {
@@ -137,7 +137,7 @@ pub fn kick_factor(dmg_time: f32, kick_time: f32) -> f32 {
 #[expect(clippy::type_complexity)]
 pub fn apply_view_effects(
     time: Res<Time<Virtual>>,
-    registry: Res<Registry>,
+    registry: Single<&Registry, With<ClientRoot>>,
     intermission: Res<HudIntermission>,
     mut views: Query<(&Transform, &mut ViewEffects, &ViewEntities)>,
     mut cameras: Query<

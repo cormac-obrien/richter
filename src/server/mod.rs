@@ -1,7 +1,10 @@
 mod ai;
+pub mod app;
+pub mod clock;
 mod commands;
 mod cvars;
 pub mod error;
+mod host;
 pub mod math;
 #[doc(hidden)]
 pub mod parity;
@@ -13,15 +16,20 @@ pub mod save;
 mod spawn;
 pub mod world;
 
+pub use self::host::HostRequest;
+
 use std::time::Duration;
 
-use bevy_mod_commands::{Registry, RunCmd};
+use bevy_mod_commands::{
+    Cmd, CmdName, CommandOutput, CommandsSystems, OutputType, PendingCommands, Registry, RunCmd,
+    UnhandledCmd, registry_entity,
+};
 use bevy_mod_scripting::asset::ScriptAsset;
 use bevy_mod_scripting_qcvm::{QcOwnedBy, QcString};
 
 use crate::{
     common::{
-        console::SeismonConsoleCorePlugin,
+        console::{ConsolePrint, SeismonConsoleCorePlugin, register_core_commands},
         net::{ClientCmd, ClientMessage, EntityState, ServerCmd, ServerMessage},
         script::ScriptFn,
     },
@@ -50,6 +58,8 @@ use anyhow::bail;
 use arrayvec::ArrayVec;
 use bevy::prelude::*;
 use bevy_trenchbroom::bsp::Bsp;
+
+use crate::common::shared_asset::{Shared, SharedAssetPlugin};
 use hashbrown::HashMap;
 use seismon_utils::{QAngles, QString, duration_to_f32};
 use serde::Deserialize;
@@ -90,9 +100,9 @@ impl TryFrom<usize> for MsgDest {
     }
 }
 
-/// Tick rate for the server.
-///
-/// > TODO: Make this a cvar
+/// The default tick length for the server, in seconds. The actual tick length is
+/// [`clock::ServerClock::tick`], set by `sys_tickrate`.
+#[cfg(test)]
 const TICK_RATE: f32 = 0.05;
 
 /// The number of client slots.
@@ -103,52 +113,115 @@ const MAX_CLIENTS: usize = 8;
 #[derive(Default, Copy, Clone)]
 pub struct SeismonServerPlugin;
 
-/// Notify the local client that the server has initiated a level load.
-#[derive(Message, Debug, Clone, Copy)]
-pub struct LocalLevelStarted;
+/// Marks a server entity, which holds the server's [`Registry`] and its local console's
+/// [`PendingCommands`]. The server's worldspawn and its clients are children of it.
+///
+/// Spawn one with [`spawn_server`].
+#[derive(Component, Debug, Default)]
+pub struct Server;
+
+/// Notifications from a server to whoever is hosting it (e.g. the local client of a listen server).
+#[derive(Message, Debug, Clone)]
+pub enum ServerEvent {
+    /// The server has started loading a level.
+    LevelStarted { server: Entity },
+    /// The server failed to load or start a level.
+    LevelFailed { server: Entity },
+    /// Output for the server's local console, e.g. from QuakeC `print` or from commands run by the
+    /// host.
+    ConsoleOutput { server: Entity, text: QString, ty: OutputType },
+    /// Whether the server is running or loading a level. Sent when it changes, and once when the
+    /// server starts.
+    Status { server: Entity, active: bool },
+    /// The server has run all of the [`HostRequest::RunCmd`]s that `host` has sent, of which there
+    /// were `count`.
+    ///
+    /// `host` is whatever the host passed in its requests, and only means something to the host.
+    Handled { server: Entity, host: Entity, count: u64 },
+    /// The names of the server's commands, cvars and aliases, in reply to
+    /// [`HostRequest::ListCommands`].
+    CommandList { server: Entity, names: Vec<String> },
+}
+
+/// Spawns a server entity, with the server's commands and cvars registered on its [`Registry`].
+///
+/// The caller owns the returned entity: there is no global "current server".
+pub fn spawn_server(world: &mut World) -> EntityWorldMut<'_> {
+    let mut server = world.spawn((Server, PendingCommands::new(), Name::new("Server")));
+    register_core_commands(&mut server);
+    commands::register_commands(&mut server);
+    cvars::register_cvars(&mut server);
+    save::register_commands(&mut server);
+    server
+}
 
 impl Plugin for SeismonServerPlugin {
     fn build(&self, app: &mut App) {
-        // The console is shared with the client if both are running in the same app.
+        // The command machinery is shared with the client if both are running in the same app.
+        // The registries are not: each lives on its owner's entity.
         if !app.is_plugin_added::<SeismonConsoleCorePlugin>() {
             app.add_plugins(SeismonConsoleCorePlugin::new());
         }
 
-        assert!(
-            app.world().contains_resource::<Assets<Bsp>>(),
-            // TODO: We can probably just re-register the asset or even simply re-add
-            // `TrenchBroomPlugins`.
-            "`TrenchBroomPlugins` should be added before `SeismonServerPlugin`",
-        );
+        // The server loads maps as `Shared<Bsp>`, so that a client in another world doesn't have
+        // to load them again. If nothing has set that up (e.g. a sub-app builder with its own
+        // `AssetServer`), this world owns its maps.
+        if !app.world().contains_resource::<Assets<Shared<Bsp>>>() {
+            assert!(
+                app.world().contains_resource::<Assets<Bsp>>(),
+                "`TrenchBroomPlugins` should be added before `SeismonServerPlugin`, or \
+                 `Shared<Bsp>` loading set up with `add_shared_loader`",
+            );
+            app.add_plugins(SharedAssetPlugin::<Bsp>::default());
+        }
 
         qc::build(app);
 
-        app.add_systems(FixedPreUpdate, systems::recv_client_messages)
+        clock::build(app);
+
+        app.init_resource::<ClientMessageQueue>()
+            .add_systems(First, systems::queue_client_messages)
+            .add_systems(clock::ServerPreTick, systems::recv_client_messages)
             .add_systems(
                 Update,
                 systems::advance_pending_level.run_if(resource_exists::<PendingLevel>),
             )
             .add_systems(
-                FixedUpdate,
+                clock::ServerTick,
                 (systems::server_spawn, systems::server_update)
                     .chain()
                     .run_if(resource_exists::<Session>),
             )
+            .add_systems(PostUpdate, systems::server_talkback.after(CommandsSystems))
             .add_message::<ClientMessage>()
             .add_message::<ServerMessage>()
-            .add_message::<LocalLevelStarted>()
-            .insert_resource(Time::<Fixed>::from_seconds(TICK_RATE as _));
+            .add_message::<ServerEvent>();
 
-        commands::register_commands(app);
-        cvars::register_cvars(app);
+        host::build(app);
         save::build(app);
+    }
+}
+
+/// [`ClientMessage`]s received since the last tick, as `(client_id, packet)`.
+#[derive(Resource, Default)]
+pub struct ClientMessageQueue(Vec<(usize, std::sync::Arc<[u8]>)>);
+
+impl ClientMessageQueue {
+    pub fn clear(&mut self) {
+        self.0.clear();
     }
 }
 
 const NUM_SPAWN_PARAMS: usize = 16;
 
-#[derive(Debug)]
+/// A client connected to a server, in a [`ClientSlots`] slot.
+///
+/// This lives on its own entity, which is a child of the [`Server`] entity and has its own
+/// [`PendingCommands`], so that commands sent by the client are run with the client as their
+/// caller. It persists across level changes, unlike the player entity it controls.
+#[derive(Component, Debug)]
 pub struct Client {
+    slot: usize,
     name: QString,
     // TODO: Implement `color`.
     color: u8,
@@ -156,9 +229,10 @@ pub struct Client {
     spawn_params: [f32; NUM_SPAWN_PARAMS],
 }
 
-impl Default for Client {
-    fn default() -> Self {
+impl Client {
+    fn new(slot: usize) -> Self {
         Self {
+            slot,
             name: "player".into(),
             color: 0,
             state: ClientSlotState::Connecting,
@@ -168,6 +242,12 @@ impl Default for Client {
 }
 
 impl Client {
+    /// The slot this client occupies.
+    pub fn slot(&self) -> usize {
+        self.slot
+    }
+
+    /// The player entity controlled by this client, if it is active.
     pub fn entity(&self) -> Option<Entity> {
         match &self.state {
             ClientSlotState::Active(active) => Some(active.entity),
@@ -216,10 +296,10 @@ pub struct MoveCmd {
     pub up: f32,
 }
 
-/// A fixed-size pool of client connections.
+/// A fixed-size pool of client connections. Each occupied slot is an entity with a [`Client`].
 pub struct ClientSlots {
     /// Occupied slots are `Some`.
-    slots: Vec<Option<Client>>,
+    slots: Vec<Option<Entity>>,
 }
 
 impl ClientSlots {
@@ -231,44 +311,14 @@ impl ClientSlots {
         ClientSlots { slots }
     }
 
-    pub fn connected_clients(&self) -> impl Iterator<Item = usize> + '_ {
-        self.slots.iter().enumerate().filter(|(_, v)| v.is_some()).map(|(i, _)| i)
+    /// The occupied slots, and the entity of the client in each.
+    pub fn connected_clients(&self) -> impl Iterator<Item = (usize, Entity)> + '_ {
+        self.slots.iter().enumerate().filter_map(|(i, v)| Some((i, (*v)?)))
     }
 
-    pub fn active_clients(&self) -> impl Iterator<Item = (usize, &ClientActive)> + '_ {
-        self.connected_clients().filter_map(|i| {
-            if let Some(ClientSlotState::Active(active)) = self.get(i).map(|c| &c.state) {
-                Some((i, active))
-            } else {
-                None
-            }
-        })
-    }
-
-    pub fn active_clients_mut(&mut self) -> impl Iterator<Item = (usize, &mut ClientActive)> + '_ {
-        self.slots.iter_mut().enumerate().filter_map(|(i, client)| {
-            if let Some(ClientSlotState::Active(active)) = client.as_mut().map(|c| &mut c.state) {
-                Some((i, active))
-            } else {
-                None
-            }
-        })
-    }
-
-    /// Returns a reference to the client in a slot.
-    ///
-    /// If the slot is unoccupied, or if `id` is greater than `self.limit()`,
-    /// returns `None`.
-    pub fn get(&self, id: usize) -> Option<&Client> {
-        self.slots.get(id)?.as_ref()
-    }
-
-    /// Returns a reference to the client in a slot.
-    ///
-    /// If the slot is unoccupied, or if `id` is greater than `self.limit()`,
-    /// returns `None`.
-    pub fn get_mut(&mut self, id: usize) -> Option<&mut Client> {
-        self.slots.get_mut(id)?.as_mut()
+    /// The entity of the client in a slot, or `None` if the slot is unoccupied or out of range.
+    pub fn get(&self, slot: usize) -> Option<Entity> {
+        *self.slots.get(slot)?
     }
 
     /// Returns the maximum number of simultaneous clients.
@@ -276,18 +326,33 @@ impl ClientSlots {
         self.slots.len()
     }
 
-    /// Finds an available connection slot for a new client, and returns the slot.
-    pub fn find_available(&mut self) -> Option<usize> {
-        let slot = self.slots.iter().position(Option::is_none)?;
-        self.slots[slot] = Some(Client::default());
-        Some(slot)
+    /// Spawns a new client entity in `slot`, as a child of `server`, returning it. Returns `None`
+    /// if `slot` is out of range. Any client already in the slot is despawned.
+    pub fn occupy(&mut self, world: &mut World, server: Entity, slot: usize) -> Option<Entity> {
+        let entry = self.slots.get_mut(slot)?;
+        if let Some(old) = entry.take() {
+            world.despawn(old);
+        }
+
+        let client = world
+            .spawn((
+                Client::new(slot),
+                PendingCommands::new(),
+                ChildOf(server),
+                Name::new(format!("Client {slot}")),
+            ))
+            .id();
+        *entry = Some(client);
+        Some(client)
     }
 
-    /// Occupies `slot` with a new client, returning it. Returns `None` if `slot` is out of range.
-    pub fn occupy(&mut self, slot: usize) -> Option<&mut Client> {
-        let entry = self.slots.get_mut(slot)?;
-        *entry = Some(Client::default());
-        entry.as_mut()
+    /// Despawns every client.
+    pub fn despawn_all(&mut self, world: &mut World) {
+        for client in self.slots.iter_mut().filter_map(Option::take) {
+            if let Ok(entity) = world.get_entity_mut(client) {
+                entity.despawn();
+            }
+        }
     }
 }
 
@@ -303,14 +368,6 @@ pub struct SessionPersistent {
 impl SessionPersistent {
     pub fn new(max_clients: usize) -> SessionPersistent {
         SessionPersistent { client_slots: ClientSlots::new(max_clients), serverflags: 0. }
-    }
-
-    pub fn client(&self, slot: usize) -> Option<&Client> {
-        self.client_slots.get(slot)
-    }
-
-    pub fn client_mut(&mut self, slot: usize) -> Option<&mut Client> {
-        self.client_slots.get_mut(slot)
     }
 }
 
@@ -331,9 +388,11 @@ pub enum SessionState {
 /// See `systems::advance_pending_level`.
 #[derive(Resource)]
 pub struct PendingLevel {
+    /// The [`Server`] entity loading this level.
+    server: Entity,
     /// The path of the map, e.g. `maps/e1m1.bsp`.
     map_name: String,
-    bsp: Handle<Bsp>,
+    bsp: Handle<Shared<Bsp>>,
     progs: Handle<ScriptAsset>,
     /// The worldspawn entity, once the VM has been attached to it.
     worldspawn: Option<Entity>,
@@ -347,6 +406,8 @@ pub struct PendingLevel {
 /// A server instance.
 #[derive(Resource)]
 pub struct Session {
+    /// The [`Server`] entity running this session.
+    server: Entity,
     persist: SessionPersistent,
     state: SessionState,
     /// Whether the level was restored from a save, and the client hasn't signed on yet. The
@@ -360,21 +421,44 @@ impl Session {
         self.persist.client_slots.limit()
     }
 
-    pub fn client(&self, slot: usize) -> Option<&Client> {
-        self.persist.client(slot)
-    }
-
-    pub fn client_mut(&mut self, slot: usize) -> Option<&mut Client> {
-        self.persist.client_mut(slot)
+    /// The [`Server`] entity running this session.
+    pub fn server(&self) -> Entity {
+        self.server
     }
 
     pub fn loading(&self) -> bool {
         matches!(&self.state, SessionState::Loading)
     }
+}
 
-    /// The entities of the active clients, in slot order.
-    pub fn active_client_entities(&self) -> Vec<Entity> {
-        self.persist.client_slots.active_clients().map(|(_, client)| client.entity).collect()
+/// The slots, client entities and [`ClientActive`] state of the active clients of the current
+/// session, in slot order.
+fn active_clients(world: &World) -> impl Iterator<Item = (usize, Entity, &ClientActive)> + '_ {
+    world.get_resource::<Session>().into_iter().flat_map(move |session| {
+        session.persist.client_slots.connected_clients().filter_map(move |(slot, client)| {
+            match &world.get::<Client>(client)?.state {
+                ClientSlotState::Active(active) => Some((slot, client, active)),
+                ClientSlotState::Connecting => None,
+            }
+        })
+    })
+}
+
+/// The player entities of the active clients, in slot order.
+fn active_client_entities(world: &World) -> Vec<Entity> {
+    active_clients(world).map(|(_, _, active)| active.entity).collect()
+}
+
+/// Ends the current session (if any), despawning its clients. Levels that are still loading are
+/// cancelled too.
+pub fn end_session(world: &mut World) {
+    if let Some(mut session) = world.remove_resource::<Session>() {
+        session.persist.client_slots.despawn_all(world);
+    }
+    if let Some(mut pending) = world.remove_resource::<PendingLevel>()
+        && let Some(persist) = &mut pending.persist
+    {
+        persist.client_slots.despawn_all(world);
     }
 }
 
@@ -753,8 +837,33 @@ impl<'w> ServerCtx<'w> {
         self.world.resource_mut::<LevelState>()
     }
 
+    /// The [`Server`] entity running the current level: the parent of its worldspawn.
+    pub fn server(&self) -> Entity {
+        self.world
+            .get::<ChildOf>(self.worldspawn())
+            .expect("Worldspawn should be a child of its server")
+            .parent()
+    }
+
+    /// The registry of the server running the current level.
     pub fn registry(&self) -> &Registry {
-        self.world.resource::<Registry>()
+        server_registry(self.world, self.server())
+    }
+
+    /// The entity of the client in `slot`, if the slot is occupied.
+    pub fn client_entity(&self, slot: usize) -> Option<Entity> {
+        self.world.get_resource::<Session>()?.persist.client_slots.get(slot)
+    }
+
+    /// The client in `slot`, if the slot is occupied.
+    pub fn client(&self, slot: usize) -> Option<&Client> {
+        self.world.get::<Client>(self.client_entity(slot)?)
+    }
+
+    /// The client in `slot`, if the slot is occupied.
+    pub fn client_mut(&mut self, slot: usize) -> Option<Mut<'_, Client>> {
+        let entity = self.client_entity(slot)?;
+        self.world.get_mut::<Client>(entity)
     }
 
     pub fn rng(&mut self) -> Mut<'_, ServerRng> {
@@ -797,7 +906,7 @@ impl<'w> ServerCtx<'w> {
         let slots = &self.world.get_resource::<Session>()?.persist.client_slots;
         slots
             .connected_clients()
-            .filter_map(|slot| slots.get(slot))
+            .filter_map(|(_, client)| self.world.get::<Client>(client))
             .find(|client| client.entity() == Some(entity))
             .map(|client| client.spawn_params)
     }
@@ -1003,11 +1112,15 @@ impl ServerCtx<'_> {
         // A client that is already in its slot is reconnecting after a level change, and keeps
         // the spawn parms saved by `SetChangeParms`. Only run that function again on fresh
         // connections.
-        if self.session_mut().persist.client(slot).is_some() {
+        if self.client(slot).is_some() {
             return Ok(());
         }
 
-        if self.session_mut().persist.client_slots.occupy(slot).is_none() {
+        let server = self.world.resource::<Session>().server;
+        let occupied = self.world.resource_scope(|world, mut session: Mut<Session>| {
+            session.persist.client_slots.occupy(world, server, slot)
+        });
+        if occupied.is_none() {
             bail!("No such client slot {slot}");
         }
 
@@ -1015,7 +1128,7 @@ impl ServerCtx<'_> {
         self.call(set_new_parms)?;
 
         let parms = self.globals().parms();
-        if let Some(client) = self.session_mut().persist.client_slots.get_mut(slot) {
+        if let Some(mut client) = self.client_mut(slot) {
             client.spawn_params = parms;
         }
 
@@ -1031,13 +1144,8 @@ impl ServerCtx<'_> {
         self.session_mut().persist.serverflags = serverflags;
 
         // Collect these first, so that no borrow of `Session` is held while QuakeC runs.
-        let clients = self
-            .world
-            .resource::<Session>()
-            .persist
-            .client_slots
-            .active_clients()
-            .map(|(slot, active)| (slot, active.entity))
+        let clients = active_clients(self.world)
+            .map(|(slot, _, active)| (slot, active.entity))
             .collect::<Vec<_>>();
 
         let worldspawn = self.worldspawn();
@@ -1051,7 +1159,7 @@ impl ServerCtx<'_> {
             self.call(set_change_parms)?;
 
             let parms = self.globals().parms();
-            if let Some(client) = self.session_mut().persist.client_mut(slot) {
+            if let Some(mut client) = self.client_mut(slot) {
                 client.spawn_params = parms;
             }
         }
@@ -1060,14 +1168,14 @@ impl ServerCtx<'_> {
     }
 
     pub fn clientcmd_name(&mut self, slot: usize, name: QString) -> anyhow::Result<()> {
-        if self.session_mut().persist.client_mut(slot).is_none() {
+        if self.client(slot).is_none() {
             bail!("No such client {}", slot);
         }
 
         ServerCmd::UpdateName { player_id: slot as _, new_name: name.clone() }
             .serialize(&mut self.level_mut().broadcast)?;
 
-        if let Some(client) = self.session_mut().persist.client_mut(slot) {
+        if let Some(mut client) = self.client_mut(slot) {
             client.name = name;
         }
 
@@ -1076,7 +1184,7 @@ impl ServerCtx<'_> {
 
     // TODO: Spawn parameters
     pub fn clientcmd_spawn(&mut self, slot: usize) -> anyhow::Result<()> {
-        if self.world.resource::<Session>().client(slot).is_none() {
+        if self.client(slot).is_none() {
             bail!("No such client {}", slot);
         }
 
@@ -1105,8 +1213,7 @@ impl ServerCtx<'_> {
         };
 
         let spawn_params = {
-            let mut session = self.session_mut();
-            let Some(client) = session.persist.client_mut(slot) else {
+            let Some(mut client) = self.client_mut(slot) else {
                 bail!("No such client {}", slot);
             };
 
@@ -1200,9 +1307,7 @@ impl ServerCtx<'_> {
 
                 self.clientcmd_begin(client_id)?;
 
-                let Some(client_ent) =
-                    self.world.resource::<Session>().client(client_id).and_then(|c| c.entity())
-                else {
+                let Some(client_ent) = self.client(client_id).and_then(|c| c.entity()) else {
                     bail!("client {client_id} has no entity after `begin`");
                 };
 
@@ -1219,12 +1324,7 @@ impl ServerCtx<'_> {
                     .serialize(out_packet)?;
                 ServerCmd::SignOnStage { stage: SignOnStage::Done }.serialize(out_packet)?;
             }
-            _ => {
-                // Don't forward to the console: the console and the server are shared in a
-                // listen server, so commands that the console doesn't handle would be sent
-                // straight back here.
-                warn!("Unhandled client command: {name}");
-            }
+            _ => unreachable!("Only sign-on commands are handled here, see `is_sign_on_cmd`"),
         }
 
         Ok(())
@@ -1253,10 +1353,10 @@ impl ServerCtx<'_> {
         };
 
         let entity = {
-            let mut session = self.session_mut();
-            let Some(Client { state: ClientSlotState::Active(active), .. }) =
-                session.persist.client_mut(client_id)
-            else {
+            let Some(mut client) = self.client_mut(client_id) else {
+                return Ok(());
+            };
+            let ClientSlotState::Active(active) = &mut client.state else {
                 return Ok(());
             };
 
@@ -1278,11 +1378,31 @@ impl ServerCtx<'_> {
     }
 }
 
+/// The registry used by `server`.
+///
+/// Panics if `server` has no registry, which can only happen if it wasn't spawned with
+/// [`spawn_server`].
+fn server_registry(world: &World, server: Entity) -> &Registry {
+    registry_entity(world, server)
+        .and_then(|registry| world.get::<Registry>(registry))
+        .expect("Server entity should have a registry")
+}
+
+fn server_registry_mut(world: &mut World, server: Entity) -> Mut<'_, Registry> {
+    let registry = registry_entity(world, server).expect("Server entity should have a registry");
+    world.get_mut::<Registry>(registry).expect("Checked above")
+}
+
+/// Whether `name` is one of the commands clients send while signing on. These are handled by
+/// [`ServerCtx::handle_string_cmd`] rather than the server's registry.
+fn is_sign_on_cmd(name: &str) -> bool {
+    matches!(name, "prespawn" | "name" | "color" | "spawn" | "begin")
+}
+
 pub mod systems {
     use std::sync::Arc;
 
-    use bevy::{asset::LoadState, ecs::message::MessageCursor};
-    use bevy_mod_commands::CmdName;
+    use bevy::asset::LoadState;
     use bevy_mod_scripting_qcvm::{QcEntity, QcWorldspawn};
 
     use crate::{
@@ -1301,53 +1421,61 @@ pub mod systems {
 
     use super::*;
 
-    pub fn recv_client_messages(
-        world: &mut World,
-        mut cursor: Local<MessageCursor<ClientMessage>>,
+    /// Collects [`ClientMessage`]s every update, for [`recv_client_messages`] to handle on the
+    /// next tick. Messages only last a couple of updates, and there may be several updates
+    /// between ticks.
+    pub fn queue_client_messages(
+        mut messages: MessageReader<ClientMessage>,
+        mut queue: ResMut<ClientMessageQueue>,
     ) {
-        let messages = cursor
-            .read(world.resource::<Messages<ClientMessage>>())
-            .map(|msg| (msg.client_id, msg.packet.clone()))
-            .collect::<Vec<_>>();
+        queue.0.extend(messages.read().map(|msg| (msg.client_id, msg.packet.clone())));
+    }
+
+    pub fn recv_client_messages(world: &mut World) {
+        let messages = std::mem::take(&mut world.resource_mut::<ClientMessageQueue>().0);
 
         let mut out_packet = Vec::new();
         for (client_id, packet) in messages {
             let mut packet = &packet[..];
             loop {
-                // TODO: Should this be handled by the registry too?
                 match ClientCmd::deserialize(&mut packet) {
                     Ok(Some(cmd)) => match cmd {
                         ClientCmd::StringCmd { cmd } => {
-                            let Ok(cmds) = RunCmd::parse_many(&cmd) else {
+                            let Ok(cmds) = Cmd::parse_many(&cmd) else {
                                 continue;
                             };
-                            for RunCmd(CmdName { name, trigger }, args) in cmds {
-                                if trigger.is_some() {
-                                    error!(
-                                        "TODO: Action in `ClientCmd` - currently we only handle network-related cmds"
-                                    );
-                                    continue;
-                                }
+                            for cmd in cmds {
+                                let cmd = cmd.into_owned();
+                                let Cmd(CmdName { name, trigger }, args) = &cmd;
 
                                 if !world.contains_resource::<Session>() {
-                                    if !matches!(
-                                        &*name,
-                                        "prespawn" | "name" | "color" | "spawn" | "begin"
-                                    ) {
+                                    if !is_sign_on_cmd(name) {
                                         warn!("Unhandled client command: {name}");
                                     }
                                     continue;
                                 }
 
-                                // Client input must never crash the server: log and carry on.
-                                if let Err(e) = ServerCtx::new(world).handle_string_cmd(
-                                    client_id,
-                                    &name,
-                                    &args,
-                                    &mut out_packet,
-                                ) {
-                                    warn!("client {client_id}: `{name}` failed: {e:#}");
+                                if trigger.is_none() && is_sign_on_cmd(name) {
+                                    // Client input must never crash the server: log and carry on.
+                                    if let Err(e) = ServerCtx::new(world).handle_string_cmd(
+                                        client_id,
+                                        name,
+                                        args,
+                                        &mut out_packet,
+                                    ) {
+                                        warn!("client {client_id}: `{name}` failed: {e:#}");
+                                    }
+                                    continue;
                                 }
+
+                                // Everything else runs on the server's registry, with the client
+                                // as the caller so that the output goes back to it.
+                                let Some(client) = ServerCtx::new(world).client_entity(client_id)
+                                else {
+                                    warn!("client {client_id}: `{name}` sent before signing on");
+                                    continue;
+                                };
+                                world.trigger(RunCmd::new(client, cmd));
                             }
                         }
                         cmd @ ClientCmd::Move { .. } => {
@@ -1379,11 +1507,51 @@ pub mod systems {
         }
     }
 
+    /// Sends the output of commands to whoever ran them: a client that sent the command gets it as
+    /// a `print`, like `SV_ClientPrintf`, and the server's own console output goes to its host.
+    pub fn server_talkback(
+        mut outputs: MessageReader<CommandOutput>,
+        mut prints: MessageReader<ConsolePrint>,
+        mut unhandled: MessageReader<UnhandledCmd>,
+        clients: Query<&Client>,
+        servers: Query<(), With<Server>>,
+        mut server_messages: MessageWriter<ServerMessage>,
+        mut server_events: MessageWriter<ServerEvent>,
+    ) {
+        let outputs = outputs
+            .read()
+            .map(|out| {
+                let mut text = QString::from(out.output.as_bytes().to_vec());
+                text.push_bytes(b"\n");
+                (out.caller, text, out.output_ty)
+            })
+            .chain(prints.read().map(|print| (print.console, print.text.clone(), print.ty)))
+            .chain(unhandled.read().map(|UnhandledCmd { caller, cmd }| {
+                let text = format!("Unknown command \"{}\"\n", cmd.0);
+                (*caller, QString::from(text), OutputType::Console)
+            }));
+
+        for (caller, text, ty) in outputs {
+            if let Ok(client) = clients.get(caller) {
+                let mut packet = Vec::new();
+                if let Err(e) = (ServerCmd::Print { text }).serialize(&mut packet) {
+                    warn!("Failed to send command output to client {}: {e}", client.slot);
+                    continue;
+                }
+                server_messages
+                    .write(ServerMessage { client_id: client.slot, packet: packet.into() });
+            } else if servers.contains(caller) {
+                server_events.write(ServerEvent::ConsoleOutput { server: caller, text, ty });
+            }
+        }
+    }
+
     pub fn advance_pending_level(world: &mut World) {
         if let Err(e) = try_advance_pending_level(world) {
             error!("Failed loading level: {e:#}");
-            world.remove_resource::<PendingLevel>();
-            world.write_message(RunCmd::from("startdemos"));
+            let server = world.resource::<PendingLevel>().server;
+            end_session(world);
+            world.write_message(ServerEvent::LevelFailed { server });
         }
     }
 
@@ -1421,7 +1589,7 @@ pub mod systems {
             }
         }
 
-        if !world.resource::<Assets<Bsp>>().contains(&pending.bsp)
+        if !world.resource::<Assets<Shared<Bsp>>>().contains(&pending.bsp)
             || !world.resource::<Assets<ScriptAsset>>().contains(&pending.progs)
         {
             return Ok(());
@@ -1436,11 +1604,12 @@ pub mod systems {
             None => {
                 despawn_level(world);
 
+                let server = world.resource::<PendingLevel>().server;
                 let worldspawn = script::qc::spawn_vm(
                     world,
                     progs,
                     qc::vm_config(),
-                    (qc::server_storage(), Name::new("Server worldspawn")),
+                    (qc::server_storage(), Name::new("Server worldspawn"), ChildOf(server)),
                 );
                 assert_ne!(worldspawn.to_bits(), 0);
                 world.resource_mut::<PendingLevel>().worldspawn = Some(worldspawn);
@@ -1454,7 +1623,7 @@ pub mod systems {
         };
 
         let mut pending = world.remove_resource::<PendingLevel>().expect("Checked above");
-        let bsp = world.resource::<Assets<Bsp>>().get(&pending.bsp).expect("Checked above");
+        let bsp = world.resource::<Assets<Shared<Bsp>>>().get(&pending.bsp).expect("Checked above");
 
         let models = BrushModel::from_bsp_data(&bsp.data)?
             .into_iter()
@@ -1463,7 +1632,8 @@ pub mod systems {
             .collect::<Vec<_>>();
         let entmap = String::from_utf8_lossy(&bsp.data.entities).into_owned();
 
-        let seed = world.resource::<Registry>().read_cvar::<u64>("sv_seed").unwrap_or_default();
+        let server = pending.server;
+        let seed = server_registry(world, server).read_cvar::<u64>("sv_seed").unwrap_or_default();
 
         world.insert_resource(ServerRng::new(seed));
         world.insert_resource(EdictTable::new(worldspawn, MAX_CLIENTS));
@@ -1471,11 +1641,10 @@ pub mod systems {
             .entity_mut(worldspawn)
             .insert((qc_entity_bundle(worldspawn, 0), QcGlobals::new(worldspawn)));
 
-        let mut persist =
-            pending.persist.take().unwrap_or_else(|| SessionPersistent::new(MAX_CLIENTS));
+        let persist = pending.persist.take().unwrap_or_else(|| SessionPersistent::new(MAX_CLIENTS));
         // Carried-over clients have to sign on again: their entities belonged to the old level.
-        for slot in persist.client_slots.connected_clients().collect::<Vec<_>>() {
-            if let Some(client) = persist.client_mut(slot) {
+        for (_, client) in persist.client_slots.connected_clients().collect::<Vec<_>>() {
+            if let Some(mut client) = world.get_mut::<Client>(client) {
                 client.state = ClientSlotState::Connecting;
             }
         }
@@ -1493,7 +1662,7 @@ pub mod systems {
         });
         {
             // Quake sets either `coop` or `deathmatch`, not both.
-            let registry = world.resource::<Registry>();
+            let registry = server_registry(world, server);
             let coop = registry.read_cvar::<f32>("coop").unwrap_or_default();
             let deathmatch = if coop != 0. {
                 0.
@@ -1505,8 +1674,9 @@ pub mod systems {
                 .map(|stem| stem.to_string_lossy().into_owned())
                 .unwrap_or_default();
 
+            let frametime = duration_to_f32(world.resource::<clock::ServerClock>().tick());
             let mut globals = world.get_mut::<QcGlobals>(worldspawn).expect("Inserted above");
-            globals.frametime = TICK_RATE;
+            globals.frametime = frametime;
             globals.serverflags = persist.serverflags;
             globals.mapname = QcString::from(mapname.as_str());
             globals.coop = coop;
@@ -1539,7 +1709,7 @@ pub mod systems {
             }
         };
 
-        world.insert_resource(Session { persist, state: SessionState::Loading, restored });
+        world.insert_resource(Session { server, persist, state: SessionState::Loading, restored });
 
         Ok(())
     }
@@ -1547,8 +1717,9 @@ pub mod systems {
     pub fn server_spawn(world: &mut World) {
         if let Err(e) = try_server_spawn(world) {
             error!("Failed spawning server: {}", Report::from_error(e));
-            world.remove_resource::<Session>();
-            world.write_message(RunCmd::from("startdemos"));
+            let server = world.resource::<Session>().server;
+            end_session(world);
+            world.write_message(ServerEvent::LevelFailed { server });
         }
     }
 
@@ -1557,13 +1728,13 @@ pub mod systems {
             return Ok(());
         }
 
-        let delta = world.resource::<Time<Fixed>>().delta();
+        let delta = world.resource::<clock::ServerClock>().tick();
 
         // In `sv_init.c` there is a comment saying to run physics twice before starting the server
         // properly to "allow everything to settle". Restored levels have settled already.
         let settle_frames = if world.resource::<Session>().restored { 0 } else { 2 };
         for _ in 0..settle_frames {
-            let clients = world.resource::<Session>().active_client_entities();
+            let clients = active_client_entities(world);
             for (ent, err) in ServerCtx::new(world).physics(&clients, delta)? {
                 error!("Failed running frame for {ent}: {}", Report::from_error(err));
             }
@@ -1571,7 +1742,7 @@ pub mod systems {
 
         world.resource_mut::<Session>().state = SessionState::Active;
 
-        let coop = world.resource::<Registry>().read_cvar::<f32>("coop").unwrap_or_default();
+        let coop = ServerCtx::new(world).registry().read_cvar::<f32>("coop").unwrap_or_default();
         let game_type = if coop != 0. { GameType::CoOp } else { GameType::Deathmatch };
 
         // Set the message sent to the client from QuakeC
@@ -1616,8 +1787,8 @@ pub mod systems {
         {
             let session = world.resource::<Session>();
             if session.loading()
-                || world.resource::<Registry>().read_cvar::<u8>("sv_paused").unwrap() != 0
-                || session.persist.client_slots.active_clients().count() == 0
+                || server_registry(world, session.server).read_cvar::<u8>("sv_paused").unwrap() != 0
+                || active_clients(world).next().is_none()
             {
                 return;
             }
@@ -1627,8 +1798,8 @@ pub mod systems {
 
         let send_diff = match world.resource::<Session>().state {
             SessionState::Active => {
-                let clients = world.resource::<Session>().active_client_entities();
-                let delta = world.resource::<Time<Fixed>>().delta();
+                let clients = active_client_entities(world);
+                let delta = world.resource::<clock::ServerClock>().tick();
                 match ServerCtx::new(world).physics(&clients, delta) {
                     Ok(map) => {
                         for (ent, err) in map {
@@ -1652,35 +1823,32 @@ pub mod systems {
 
         // Slots which were freed or reused since the last update need a fresh baseline.
         let recycled = world.resource_mut::<EdictTable>().take_recycled().collect::<Vec<_>>();
-        {
-            let mut session = world.resource_mut::<Session>();
-            for edict in recycled {
-                for (_, client) in session.persist.client_slots.active_clients_mut() {
-                    client.sent_baseline.remove(edict as usize);
+        // TODO: Stop hardcoding `8` for max players
+        let clients = active_clients(world)
+            .map(|(slot, client, _)| (slot, client))
+            .collect::<ArrayVec<_, 8>>();
+
+        for &(_, client) in &clients {
+            if let Some(mut client) = world.get_mut::<Client>(client)
+                && let ClientSlotState::Active(active) = &mut client.state
+            {
+                for &edict in &recycled {
+                    active.sent_baseline.remove(edict as usize);
                 }
             }
         }
 
-        // TODO: Stop hardcoding `8` for max players
-        let client_ids = world
-            .resource::<Session>()
-            .persist
-            .client_slots
-            .active_clients()
-            .map(|(id, _)| id)
-            .collect::<ArrayVec<_, 8>>();
-
-        for client_id in client_ids {
+        for (client_id, client) in clients {
             let mut packet = Vec::new();
 
             let (client_entity, mut sent_baseline) = {
-                let mut session = world.resource_mut::<Session>();
-                let Some(Client { state: ClientSlotState::Active(client), .. }) =
-                    session.persist.client_mut(client_id)
-                else {
+                let Some(mut client) = world.get_mut::<Client>(client) else {
                     continue;
                 };
-                (client.entity, std::mem::take(&mut client.sent_baseline))
+                let ClientSlotState::Active(active) = &mut client.state else {
+                    continue;
+                };
+                (active.entity, std::mem::take(&mut active.sent_baseline))
             };
 
             let mut ctx = ServerCtx::new(world);
@@ -1752,10 +1920,10 @@ pub mod systems {
             // broadcasted events related to those entities
             packet.extend_from_slice(&ctx.level().broadcast);
 
-            if let Some(Client { state: ClientSlotState::Active(client), .. }) =
-                world.resource_mut::<Session>().persist.client_mut(client_id)
+            if let Some(mut client) = world.get_mut::<Client>(client)
+                && let ClientSlotState::Active(active) = &mut client.state
             {
-                client.sent_baseline = sent_baseline;
+                active.sent_baseline = sent_baseline;
             }
 
             world.write_message(ServerMessage { client_id, packet: packet.into() });

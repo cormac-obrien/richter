@@ -33,7 +33,7 @@ use bevy_seedling::prelude::AudioSample;
 use seismon_utils::{QStr, QString, write_if_neq};
 
 use crate::client::{
-    Connection,
+    ClientRoot, Connection,
     input::InputFocus,
     menu::{Item, Menu, MenuBodyView},
     sound::MixerMessage,
@@ -485,7 +485,7 @@ mod systems {
     /// elsewhere (e.g. the console or "Reset to defaults") are reflected.
     pub fn update_menu_values(
         menu: Res<Menu>,
-        registry: Res<Registry>,
+        registry: Single<&Registry, With<ClientRoot>>,
         time: Res<Time<Real>>,
         mut values: Query<(&MenuItemValue, &mut AtlasText, &mut Node), Without<MenuSliderKnob>>,
         mut knobs: Query<(&MenuSliderKnob, &mut Node), Without<MenuItemValue>>,

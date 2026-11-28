@@ -2,7 +2,7 @@ use std::{fmt, io, marker::PhantomData, mem, time::Duration};
 
 use bevy::{asset::AssetLoader, prelude::*};
 use bevy_mod_commands::{
-    CommandsPlugin, OutputType, PendingCommands, RegisterCmdExt as _, RunCmd, clap::Parser,
+    Cmd, CommandsPlugin, OutputType, PendingCommands, RegisterCmdExt as _, clap::Parser,
 };
 use lined::{
     DefaultWordDivider, Editor, EditorContext, Emacs, Key, KeyBindings, KeyMap as _, Prompt, Tty,
@@ -10,8 +10,11 @@ use lined::{
 };
 use seismon_utils::QString;
 
-/// Adds [`CommandsPlugin`] (if it hasn't been added already) plus the Seismon-specific
-/// `stuffcmds` command.
+/// Adds [`CommandsPlugin`] (if it hasn't been added already), configured to capture command output
+/// and unhandled commands.
+///
+/// This only installs the machinery for running commands: registries are components on the
+/// entities that own them (e.g. the client and the server), see [`register_core_commands`].
 #[derive(Default)]
 pub struct SeismonConsoleCorePlugin;
 
@@ -22,31 +25,63 @@ impl SeismonConsoleCorePlugin {
 }
 
 /// Commands passed on the command line, to be run by `stuffcmds`.
-#[derive(Resource, Default)]
-pub struct StuffCmds(pub Vec<RunCmd<'static>>);
+///
+/// This lives on the same entity as the [`PendingCommands`] that `stuffcmds` queues them on.
+#[derive(Component, Default)]
+pub struct StuffCmds(pub Vec<Cmd<'static>>);
+
+/// Raw text printed to the console of `console`, e.g. by QuakeC's `print`.
+///
+/// Unlike [`CommandOutput`](bevy_mod_commands::CommandOutput), this isn't necessarily a whole
+/// line: it is printed exactly as given.
+#[derive(Message, Debug, Clone)]
+pub struct ConsolePrint {
+    /// The entity whose console this is printed to (e.g. a client or a server).
+    pub console: Entity,
+    pub text: QString,
+    pub ty: OutputType,
+}
+
+impl ConsolePrint {
+    pub fn new(console: Entity, text: impl Into<QString>) -> Self {
+        Self { console, text: text.into(), ty: OutputType::Console }
+    }
+
+    /// Like [`ConsolePrint::new`], with a newline appended.
+    pub fn line(console: Entity, text: impl AsRef<[u8]>) -> Self {
+        let mut text = text.as_ref().to_vec();
+        text.push(b'\n');
+        Self::new(console, text)
+    }
+}
 
 impl Plugin for SeismonConsoleCorePlugin {
     fn build(&self, app: &mut App) {
-        #[derive(Parser)]
-        #[command(name = "stuffcmds", about = "Run the commands from the CLI input arguments")]
-        struct StuffCmdsArgs;
+        if !app.is_plugin_added::<CommandsPlugin>() {
+            app.add_plugins(CommandsPlugin { capture_out: true, capture_unhandled: true });
+        }
 
-        app.add_plugins(CommandsPlugin {
-            capture_out: true,
-            capture_unhandled: true,
-            register_builtins: true,
-        });
-
-        app.init_resource::<StuffCmds>().command(
-            |In(StuffCmdsArgs),
-             mut stuffcmds: ResMut<StuffCmds>,
-             mut pending_commands: ResMut<PendingCommands>| {
-                for cmd in stuffcmds.0.drain(..).rev() {
-                    pending_commands.0.push_front(cmd);
-                }
-            },
-        );
+        app.add_message::<ConsolePrint>();
     }
+}
+
+/// Registers the commands that every Seismon console has, e.g. `stuffcmds`.
+pub fn register_core_commands(registry: &mut EntityWorldMut) {
+    #[derive(Parser)]
+    #[command(name = "stuffcmds", about = "Run the commands from the CLI input arguments")]
+    struct StuffCmdsArgs;
+
+    registry.command(
+        |In((caller, StuffCmdsArgs)): In<(Entity, StuffCmdsArgs)>,
+         mut queues: Query<(&mut StuffCmds, &mut PendingCommands)>| {
+            let Ok((mut stuffcmds, mut pending_commands)) = queues.get_mut(caller) else {
+                return;
+            };
+            for cmd in stuffcmds.0.drain(..).rev() {
+                pending_commands.push_front(cmd);
+            }
+        },
+    );
 }
 
 #[derive(Asset, Reflect)]
@@ -88,7 +123,7 @@ pub struct ConsoleInputContext {
     pub input_buf: String,
     pub history: lined::History,
     pub key_bindings: KeyBindings,
-    pub commands: Vec<RunCmd<'static>>,
+    pub commands: Vec<Cmd<'static>>,
     pub terminal: ConsoleInputTerminal,
     pub cmd_buf: String,
 }
