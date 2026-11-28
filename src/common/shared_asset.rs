@@ -58,8 +58,11 @@ impl<A: SharedAsset> Deref for Shared<A> {
 /// A failure loading the source asset, as recorded by the owning world.
 type SourceError = Arc<str>;
 
+#[expect(type_alias_bounds, reason = "We need the bound to access `A::ServerAsset`")]
+type CacheMap<A: SharedAsset> = HashMap<AssetId<A>, Result<A::ServerAsset, SourceError>>;
+
 struct CacheInner<A: SharedAsset> {
-    entries: RwLock<HashMap<AssetId<A>, Result<A::ServerAsset, SourceError>>>,
+    entries: RwLock<CacheMap<A>>,
     /// Notified whenever an entry is published.
     published: Event,
 }

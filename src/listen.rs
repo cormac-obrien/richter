@@ -21,7 +21,7 @@ use crate::{
     },
     server::{
         HostRequest, SeismonServerPlugin, ServerEvent,
-        app::{build_server_app, insert_server_app, spawn_server_thread},
+        app::{build_server_app, spawn_server_thread},
         spawn_server,
     },
 };
@@ -39,12 +39,6 @@ pub enum ListenServerMode {
     /// In the client's world.
     #[default]
     SameWorld,
-    /// In a world of its own, as a sub-app that is updated after each of the client's updates.
-    SubApp {
-        /// Registers the server's asset sources (e.g. with `PakfilePlugin`). These should be the
-        /// same as the client's.
-        asset_sources: Arc<dyn Fn(&mut App) + Send + Sync>,
-    },
     /// In a world of its own, on a thread of its own, so that it ticks independently of the
     /// client's frames.
     Thread {
@@ -58,6 +52,7 @@ pub enum ListenServerMode {
 struct HostOf(Entity);
 
 /// Attaches every client to the listen server.
+#[expect(clippy::type_complexity, reason = "Factoring out `impl Trait` bounds is too messy")]
 fn attach_clients(
     server: Entity,
 ) -> impl FnMut(Commands, Query<Entity, (With<ClientRoot>, Without<HostOf>)>, MessageWriter<HostRequest>)
@@ -178,10 +173,6 @@ impl Plugin for SeismonListenServerPlugin {
                     clear_stale_messages.after(CommandsSystems).before(handle_server_events),
                 );
                 spawn_server(app.world_mut()).id()
-            }
-            ListenServerMode::SubApp { asset_sources } => {
-                let server_app = build_server_app(app, |server| asset_sources(server));
-                insert_server_app(app, server_app)
             }
             ListenServerMode::Thread { asset_sources } => {
                 let server_app = build_server_app(app, |server| asset_sources(server));

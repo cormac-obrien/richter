@@ -46,9 +46,9 @@ struct Opt {
     #[arg(long)]
     headless: Option<f32>,
 
-    /// Where to run the listen server.
+    /// How to run the listen server.
     #[arg(long, value_enum, default_value_t)]
-    listen_server: ListenServerKind,
+    listen_server_mode: ListenServerKind,
 
     commands: Vec<String>,
 }
@@ -56,17 +56,15 @@ struct Opt {
 #[derive(clap::ValueEnum, Debug, Clone, Copy)]
 enum ListenServerKind {
     /// In the client's world.
-    SameWorld,
-    /// In a world of its own, updated after the client each frame.
-    SubApp,
+    SingleThreaded,
     /// In a world of its own, on a thread of its own.
-    Thread,
+    MultiThreaded,
 }
 
 impl Default for ListenServerKind {
     fn default() -> Self {
         // There are no threads on the web.
-        if cfg!(target_family = "wasm") { Self::SameWorld } else { Self::Thread }
+        if cfg!(target_family = "wasm") { Self::SingleThreaded } else { Self::MultiThreaded }
     }
 }
 
@@ -334,18 +332,15 @@ fn main() -> ExitCode {
     let games = games.collect::<Vec<_>>();
 
     let listen_server = SeismonListenServerPlugin {
-        mode: match opt.listen_server {
-            ListenServerKind::SameWorld => ListenServerMode::SameWorld,
-            kind @ (ListenServerKind::SubApp | ListenServerKind::Thread) => {
+        mode: match opt.listen_server_mode {
+            ListenServerKind::SingleThreaded => ListenServerMode::SameWorld,
+            ListenServerKind::MultiThreaded => {
                 let games = games.clone();
                 let asset_sources: Arc<dyn Fn(&mut App) + Send + Sync> =
                     Arc::new(move |server: &mut App| {
                         server.add_plugins(PakfilePlugin::from_paths(games.iter().cloned()));
                     });
-                match kind {
-                    ListenServerKind::SubApp => ListenServerMode::SubApp { asset_sources },
-                    _ => ListenServerMode::Thread { asset_sources },
-                }
+                ListenServerMode::Thread { asset_sources }
             }
         },
     };

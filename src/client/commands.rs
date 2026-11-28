@@ -205,7 +205,7 @@ pub fn register_commands(client: &mut EntityWorldMut) {
     }
 
     #[expect(
-        clippy::boxed_local,
+        clippy::box_collection,
         reason = "`CommandIncomplete` passes its context as a `Box<T>`, so the `Vec` must be boxed"
     )]
     fn start_demos(

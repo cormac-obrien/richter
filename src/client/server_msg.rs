@@ -333,6 +333,7 @@ impl ServerMsgCtx<'_, '_> {
             }
         }
 
+        self.conn.prev_msg_time = last_msg_time;
         self.conn.last_msg_time = Duration::from_secs_f32(time);
     }
 

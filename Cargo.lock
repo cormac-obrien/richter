@@ -2482,6 +2482,7 @@ dependencies = [
 [[package]]
 name = "bevy_trenchbroom"
 version = "0.13.0-rc.1"
+source = "git+https://github.com/eira-fransham/bevy_trenchbroom.git?branch=each-model-separate-sub-asset-bevy-0.20#85e6056790276f5d2f2a26ee450881ecaa8ad99f"
 dependencies = [
  "anyhow",
  "atomicow",
@@ -2512,6 +2513,7 @@ dependencies = [
 [[package]]
 name = "bevy_trenchbroom_macros"
 version = "0.13.0-rc.1"
+source = "git+https://github.com/eira-fransham/bevy_trenchbroom.git?branch=each-model-separate-sub-asset-bevy-0.20#85e6056790276f5d2f2a26ee450881ecaa8ad99f"
 dependencies = [
  "deluxe",
  "heck 0.5.0",

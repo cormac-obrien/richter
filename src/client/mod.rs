@@ -195,6 +195,12 @@ fn build_default(builder: MenuBuilder) -> anyhow::Result<Menu> {
     }))
 }
 
+impl Default for SeismonClientPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SeismonClientPlugin {
     pub fn new() -> Self {
         Self {
@@ -363,16 +369,20 @@ where
             .add_systems(
                 Update,
                 (
-                    systems::frame::parse_server_message
-                        .pipe(systems::frame::execute_server_msg)
-                        .pipe(systems::frame::advance_frame)
-                        .pipe(systems::frame::end_frame)
-                        .pipe(|In(res), mut commands: Commands| {
-                            if let Err(e) = res {
-                                error!("Error handling frame: {e}");
-                                commands.write_message(Disconnect);
-                            }
-                        }),
+                    (
+                        systems::frame::parse_server_message
+                            .pipe(systems::frame::execute_server_msg)
+                            .pipe(systems::frame::advance_frame)
+                            .pipe(systems::frame::end_frame)
+                            .pipe(|In(res), mut commands: Commands| {
+                                if let Err(e) = res {
+                                    error!("Error handling frame: {e}");
+                                    commands.write_message(Disconnect);
+                                }
+                            }),
+                        systems::follow_server_time,
+                    )
+                        .chain(),
                     systems::send_input_to_server.pipe(|In(res)| {
                         if let Err(e) = res {
                             error!("Error handling input: {e}");
@@ -591,6 +601,9 @@ enum ConnectionTarget {
         /// The socket used to communicate with the server.
         reader: MessageCursor<ServerMessage>,
 
+        /// Messages from the server that haven't been parsed yet.
+        pending: Vec<u8>,
+
         /// The client's packet composition buffer.
         compose: Vec<u8>,
 
@@ -659,23 +672,10 @@ impl Default for ServerUpdate<Cow<'_, [u8]>> {
 type RecvResult<'a> = Result<Result<ServerUpdate<Cow<'a, [u8]>>, ConnectionStatus>, ClientError>;
 
 impl ConnectionTarget {
-    fn recv<'a>(
-        &mut self,
-        assets: &AssetServer,
-        demos: &'a Assets<Demo>,
-        events: &Messages<ServerMessage>,
-    ) -> RecvResult<'a> {
+    fn recv<'a>(&mut self, assets: &AssetServer, demos: &'a Assets<Demo>) -> RecvResult<'a> {
         match self {
-            Self::Server { reader, .. } => {
-                let mut out = Vec::new();
-                for ServerMessage { client_id, packet } in reader.read(events) {
-                    // TODO: Actually use correct client id
-                    if *client_id == 0 {
-                        out.extend(packet.iter().copied());
-                    }
-                }
-
-                Ok(Ok(ServerUpdate { message: out.into(), ..default() }))
+            Self::Server { pending, .. } => {
+                Ok(Ok(ServerUpdate { message: std::mem::take(pending).into(), ..default() }))
             }
             Self::Demo(demo_srv) => {
                 match assets.load_state(demo_srv.demo()) {
@@ -736,6 +736,9 @@ pub struct ClientVars<'a> {
 pub struct Connection {
     client_state: Option<ClientState>,
     target: ConnectionTarget,
+    /// The server time of the message before the last, like Quake's `cl.mtime[1]`.
+    prev_msg_time: Duration,
+    /// The server time of the last message, like Quake's `cl.mtime[0]`.
     last_msg_time: Duration,
     connected: bool,
 }
@@ -764,16 +767,19 @@ impl From<&NewConnection> for Connection {
             NewConnection::Server(_, connection_state) => Connection {
                 target: ConnectionTarget::Server {
                     reader: default(),
+                    pending: default(),
                     compose: default(),
                     stage: *connection_state,
                 },
                 client_state: default(),
+                prev_msg_time: Duration::ZERO,
                 last_msg_time: Duration::ZERO,
                 connected: false,
             },
             NewConnection::Demo(demo) => Connection {
                 target: ConnectionTarget::Demo(demo.clone().into()),
                 client_state: default(),
+                prev_msg_time: Duration::ZERO,
                 last_msg_time: Duration::ZERO,
                 connected: false,
             },
@@ -1040,6 +1046,45 @@ mod systems {
         *visibility.get_mut(state.worldspawn).unwrap() = Visibility::Visible;
     }
 
+    /// The longest that the client interpolates between two messages from a server, like Quake's
+    /// `CL_LerpPoint`.
+    const MAX_LERP: Duration = Duration::from_millis(100);
+
+    /// Keeps the client's time between the last two messages from a server, so that entities are
+    /// interpolated between them, like Quake's `CL_LerpPoint`. The server keeps its own time, so
+    /// the client follows it rather than waiting for it, as it does for a demo.
+    ///
+    /// Time can't go backwards, so if the client gets ahead of the last message, its time stops
+    /// until the next one arrives. Interpolation shows the last message's state meanwhile, as
+    /// Quake's does when it clamps its time.
+    pub fn follow_server_time(
+        mut time: ResMut<Time<Virtual>>,
+        conn: Res<Connection>,
+        state: Res<State<ClientGameState>>,
+    ) {
+        let following = matches!(conn.target, ConnectionTarget::Server { .. })
+            && *state.get() == ClientGameState::InGame;
+        if !following {
+            // Undo any stop, so that e.g. loading the next level or playing a demo isn't stuck.
+            if time.relative_speed() == 0. {
+                time.set_relative_speed(1.);
+            }
+            return;
+        }
+
+        if time.is_paused() {
+            return;
+        }
+
+        let last = conn.last_msg_time;
+        let prev = conn.prev_msg_time.max(last.saturating_sub(MAX_LERP));
+        if time.elapsed() < prev {
+            time.advance_to(prev);
+        }
+        let speed = if time.elapsed() < last { 1. } else { 0. };
+        time.set_relative_speed(speed);
+    }
+
     pub fn handle_signon(
         mut commands: Commands,
         stage: Res<State<SignOn>>,
@@ -1091,7 +1136,6 @@ mod systems {
         }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "Bevy system parameters")]
     pub fn send_input_to_server(
         registry: Single<&Registry, With<ClientRoot>>,
         mut conn: ResMut<Connection>,
@@ -1312,7 +1356,14 @@ mod systems {
         }
     }
 
-    pub fn disconnect(mut commands: Commands, conn: Res<Connection>) {
+    pub fn disconnect(
+        mut commands: Commands,
+        conn: Res<Connection>,
+        mut time: ResMut<Time<Virtual>>,
+    ) {
+        // `follow_server_time` may have stopped the clock, and won't run again to restart it.
+        time.set_relative_speed(1.);
+
         if let Some(state) = &conn.client_state
             && let Ok(mut worldspawn) = commands.get_entity(state.worldspawn)
         {
@@ -1379,13 +1430,28 @@ mod systems {
             demos: Res<Assets<Demo>>,
             state: Res<State<ClientGameState>>,
         ) -> Result<ConnectionStatus, ClientError> {
-            // Fast-forward until we get to the point where we're actually in-game
-            if *state.get() == ClientGameState::InGame && time.elapsed() < conn.last_msg_time {
+            // Collect the server's messages every frame, even while fast-forwarding, because they
+            // only live for a short while.
+            if let ConnectionTarget::Server { reader, pending, .. } = &mut conn.target {
+                for ServerMessage { client_id, packet } in reader.read(&server_events) {
+                    // TODO: Actually use correct client id
+                    if *client_id == 0 {
+                        pending.extend_from_slice(packet);
+                    }
+                }
+            }
+
+            // Wait until the demo catches up with the last message. A server's messages are read as
+            // they arrive instead, and the client's time follows them (see `follow_server_time`).
+            if matches!(conn.target, ConnectionTarget::Demo(_))
+                && *state.get() == ClientGameState::InGame
+                && time.elapsed() < conn.last_msg_time
+            {
                 return Ok(ConnectionStatus::Maintain);
             }
 
             // TODO: Shuld "wait for demo load" logic be in its own system?
-            let server_update = match conn.target.recv(&asset_server, &demos, &server_events)? {
+            let server_update = match conn.target.recv(&asset_server, &demos)? {
                 Ok(update) => update,
                 Err(status) => return Ok(status),
             };

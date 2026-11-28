@@ -62,6 +62,7 @@ pub trait RegisterCmdExt {
         S: IntoSystem<In<(Entity, Cmd<'static>)>, ExecResult, M> + 'static;
 }
 
+#[expect(clippy::type_complexity, reason = "Factoring out `impl Trait` is too messy")]
 fn parse_args<A>(
     mut command: clap::Command,
 ) -> impl FnMut(In<(Entity, Box<[String]>)>) -> (Entity, Result<A, clap::Error>)

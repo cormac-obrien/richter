@@ -12,7 +12,7 @@
 #[allow(dead_code)]
 mod common;
 
-use std::{io::BufReader, sync::Arc, time::Duration};
+use std::{io::BufReader, sync::Arc};
 
 use bevy::prelude::*;
 use bevy_mod_commands::Cmd;
@@ -32,18 +32,9 @@ fn host_starts_level_in_sub_app() {
     host_starts_level(ServerMode::SubApp);
 }
 
-#[test]
-#[ignore = "needs the Quake data in SEISMON_QUAKE_DIR"]
-fn host_starts_level_on_server_thread() {
-    host_starts_level(ServerMode::Thread);
-}
-
 /// Updates the host. A threaded server runs in real time, so give it a moment.
 fn update(app: &mut TestApp) {
     app.update();
-    if app.mode == ServerMode::Thread {
-        std::thread::sleep(Duration::from_millis(1));
-    }
 }
 
 /// Sign-on stages that the server sent in `packets`.

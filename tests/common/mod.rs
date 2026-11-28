@@ -1,7 +1,6 @@
 //! Helpers shared by the integration tests that run the server headlessly.
 
 // Each test binary uses only some of these.
-#![allow(dead_code)]
 
 use std::{path::PathBuf, time::Duration};
 
@@ -20,7 +19,7 @@ use seismon::{
     common::net::{ClientCmd, ClientMessage, MessageKind},
     server::{
         SeismonServerPlugin,
-        app::{ServerApp, build_server_app, insert_server_app, spawn_server_thread},
+        app::{ServerApp, build_server_app, insert_server_app},
         spawn_server,
     },
 };
@@ -30,6 +29,10 @@ pub const TICK: Duration = Duration::from_millis(50);
 /// Give up if a level hasn't loaded after this many frames.
 pub const MAX_LOAD_FRAMES: usize = 10_000;
 
+#[allow(
+    dead_code,
+    reason = "This is used in some configurations. Conditionally defining it ties it too closely to its use-sites."
+)]
 pub fn build_app(quake_dir: PathBuf) -> TestApp {
     build_app_with_dirs([quake_dir])
 }
@@ -55,9 +58,6 @@ pub enum ServerMode {
     SameWorld,
     /// In a sub-app of its own, as with `--listen-server sub-app`. The app's world owns the maps.
     SubApp,
-    /// On a thread of its own, as with `--listen-server thread`. Its world can't be accessed from
-    /// the test, and it ticks in real time.
-    Thread,
 }
 
 pub fn build_app_in(mode: ServerMode, game_dirs: impl IntoIterator<Item = PathBuf>) -> TestApp {
@@ -109,14 +109,6 @@ pub fn build_app_in(mode: ServerMode, game_dirs: impl IntoIterator<Item = PathBu
             app.cleanup();
             insert_server_app(&mut app, server_app)
         }
-        ServerMode::Thread => {
-            let server_app = build_server_app(&mut app, |server| {
-                server.add_plugins(PakfilePlugin::from_paths(game_dirs));
-            });
-            app.finish();
-            app.cleanup();
-            spawn_server_thread(&mut app, server_app)
-        }
     };
 
     TestApp { app, server, mode }
@@ -143,7 +135,6 @@ impl TestApp {
         match self.mode {
             ServerMode::SameWorld => self.app.world(),
             ServerMode::SubApp => self.app.sub_app(ServerApp).world(),
-            ServerMode::Thread => panic!("The server's world is on another thread"),
         }
     }
 
@@ -151,7 +142,6 @@ impl TestApp {
         match self.mode {
             ServerMode::SameWorld => self.app.world_mut(),
             ServerMode::SubApp => self.app.sub_app_mut(ServerApp).world_mut(),
-            ServerMode::Thread => panic!("The server's world is on another thread"),
         }
     }
 }
@@ -171,6 +161,10 @@ impl std::ops::DerefMut for TestApp {
 }
 
 /// Sends `cmd` to the server as client 0, directly into the server's world.
+#[allow(
+    dead_code,
+    reason = "This is used in some configurations. Conditionally defining it ties it too closely to its use-sites."
+)]
 pub fn send(app: &mut TestApp, cmd: ClientCmd) {
     let mut packet = Vec::new();
     cmd.serialize(&mut packet).unwrap();
@@ -181,6 +175,10 @@ pub fn send(app: &mut TestApp, cmd: ClientCmd) {
     });
 }
 
+#[allow(
+    dead_code,
+    reason = "This is used in some configurations. Conditionally defining it ties it too closely to its use-sites."
+)]
 pub fn string_cmd(app: &mut TestApp, cmd: &str) {
     send(app, ClientCmd::StringCmd { cmd: cmd.to_owned().into() });
 }

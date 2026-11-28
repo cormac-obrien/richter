@@ -11,7 +11,6 @@
 //! ```
 
 // Not every helper is used here.
-#[allow(dead_code)]
 mod common;
 
 use std::io::BufReader;
