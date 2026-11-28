@@ -7,6 +7,17 @@ authors = [
 ]
 edition = "2024"
 resolver = "2"
+license.workspace = true
+repository.workspace = true
+
+# Release archives are produced by `.github/workflows/release.yml`; the names must match.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-v{ version }-{ target }{ archive-suffix }"
+bin-dir = "{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
 
 [workspace]
 members = [
