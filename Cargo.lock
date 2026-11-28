@@ -5510,6 +5510,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "moonshine-save"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "705cd86a8373da286ad82b80cded6ff8457148e01c4230c29b09f7b98a0eb6e0"
+dependencies = [
+ "bevy_app",
+ "bevy_asset",
+ "bevy_ecs",
+ "bevy_log",
+ "bevy_platform",
+ "bevy_reflect",
+ "bevy_world_serialization",
+ "moonshine-util",
+ "ron",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "moonshine-util"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b0dafd6cddb08e8f4c4f111dfe04018432c4626ff6a835cdd81668d8e82c0fec"
+dependencies = [
+ "bevy_app",
+ "bevy_ecs",
+ "bevy_log",
+ "bevy_platform",
+ "bevy_reflect",
+ "disqualified",
+]
+
+[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7344,6 +7377,7 @@ dependencies = [
  "itertools 0.14.0",
  "lined",
  "md4",
+ "moonshine-save",
  "nom 7.1.3",
  "num",
  "num-derive",
@@ -7353,6 +7387,7 @@ dependencies = [
  "qbsp",
  "qcvm-defs-quake1",
  "rand 0.9.5",
+ "ron",
  "seismon-net",
  "seismon-utils",
  "serde",

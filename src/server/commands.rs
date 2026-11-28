@@ -97,7 +97,7 @@ fn map_path(mut map_name: PathBuf) -> String {
 /// Closes the current session and starts loading the level at `map_path` (e.g. `maps/e1m1.bsp`).
 ///
 /// `persist` is the state to carry over from the previous level, or `None` for a fresh session.
-fn start_level(world: &mut World, map_path: String, persist: Option<SessionPersistent>) {
+pub(super) fn start_level(world: &mut World, map_path: String, persist: Option<SessionPersistent>) {
     // Immediately close the session for the previous level, to prevent clients from
     // receiving messages while the level load is in progress.
     world.remove_resource::<Session>();
@@ -110,6 +110,7 @@ fn start_level(world: &mut World, map_path: String, persist: Option<SessionPersi
         map_name: map_path,
         worldspawn: None,
         persist,
+        restore: None,
     };
     world.insert_resource(pending);
 

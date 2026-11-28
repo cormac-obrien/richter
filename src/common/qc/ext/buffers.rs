@@ -6,6 +6,7 @@
 use bevy::prelude::*;
 use bevy_mod_scripting::bindings::{NamespaceBuilder, V};
 use bevy_mod_scripting_qcvm::QcString;
+use serde::{Deserialize, Serialize};
 
 use super::qc_string;
 use crate::common::qc::{QcVmCtx, stub::S, stub::string, with_vm_ctx};
@@ -17,7 +18,7 @@ const HANDLE_BASE: f32 = 1.;
 const MAX_STRINGS: usize = 1024 * 1024;
 
 /// A string buffer: strings by index, some of which may be unset.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct StringBuffer {
     pub strings: Vec<Option<Vec<u8>>>,
 }
@@ -73,7 +74,7 @@ impl StringBuffer {
 }
 
 /// The string buffers of a VM, on its worldspawn.
-#[derive(Component, Debug, Default)]
+#[derive(Component, Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct QcStringBuffers {
     buffers: Vec<Option<StringBuffer>>,
 }

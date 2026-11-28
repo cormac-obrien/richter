@@ -17,7 +17,8 @@ use bevy_asset::{
     AssetApp,
     io::{
         AssetReader, AssetReaderError, AssetSourceBuilder, AssetSourceId, ErasedAssetReader,
-        PathStream, Reader, file::FileAssetReader,
+        ErasedAssetWriter, PathStream, Reader,
+        file::{FileAssetReader, FileAssetWriter},
     },
 };
 use bevy_log as log;
@@ -156,9 +157,15 @@ type MakeSource = dyn Fn() -> PakSource + Send + Sync + 'static;
 /// app.add_plugins(PakfilePlugin::from_paths([id1_path.display()]))
 ///     .add_plugins(DefaultPlugins);
 /// ```
+///
+/// If the uppermost source in the stack (the last one pushed) was added with
+/// [`PakfilePlugin::push_path`], the asset source also gets an
+/// [`AssetWriter`](bevy_asset::io::AssetWriter) that writes into that directory. Written files are
+/// visible to subsequent reads, since loose files in a directory take precedence over its paks.
 pub struct PakfilePlugin {
     sources: Vec<Arc<MakeSource>>,
     source_id: AssetSourceId<'static>,
+    writer_root: Option<PathBuf>,
 }
 
 impl Default for PakfilePlugin {
@@ -182,6 +189,7 @@ impl PakfilePlugin {
     pub fn push_path<P: Into<PathBuf>>(&mut self, path: P) -> &mut Self {
         let path = path.into();
 
+        self.writer_root = Some(path.clone());
         self.sources.push(Arc::new(move || PakSource::from(path.clone())) as Arc<MakeSource>);
 
         self
@@ -195,6 +203,8 @@ impl PakfilePlugin {
     where
         MkReader: Fn() -> Box<dyn ErasedAssetReader> + Send + Sync + 'static,
     {
+        // Arbitrary readers can't be written to, so the stack is no longer writable.
+        self.writer_root = None;
         self.sources.push(Arc::new(move || {
             PakSource::from(Arc::<dyn ErasedAssetReader>::from(make_reader()))
         }) as Arc<MakeSource>);
@@ -209,14 +219,14 @@ impl PakfilePlugin {
         I: IntoIterator,
         I::Item: Into<PathBuf>,
     {
-        Self {
-            sources: paths
-                .into_iter()
-                .map(Into::into)
-                .map(|path| Arc::new(move || PakSource::from(path.clone())) as Arc<MakeSource>)
-                .collect(),
-            source_id: AssetSourceId::Default,
+        let mut this =
+            Self { sources: Vec::new(), source_id: AssetSourceId::Default, writer_root: None };
+
+        for path in paths {
+            this.push_path(path);
         }
+
+        this
     }
 
     /// Set the source ID that assets in the underlying pakfiles will be accessed using. By default,
@@ -417,20 +427,26 @@ impl AssetReader for PakCollection {
 impl Plugin for PakfilePlugin {
     fn build(&self, app: &mut bevy_app::App) {
         let sources = self.sources.clone();
-        app.register_asset_source(
-            AssetSourceId::Default,
-            AssetSourceBuilder::new(move || {
-                let asset_readers = sources
-                    .iter()
-                    .map(|reader| {
-                        Box::new(PakCollection { readers: SetOnce::new(), dir_reader: reader() })
-                            as Box<dyn ErasedAssetReader + 'static>
-                    })
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice();
+        let mut builder = AssetSourceBuilder::new(move || {
+            let asset_readers = sources
+                .iter()
+                .map(|reader| {
+                    Box::new(PakCollection { readers: SetOnce::new(), dir_reader: reader() })
+                        as Box<dyn ErasedAssetReader + 'static>
+                })
+                .collect::<Vec<_>>()
+                .into_boxed_slice();
 
-                Box::new(VfsCollection { inner: asset_readers })
-            }),
-        );
+            Box::new(VfsCollection { inner: asset_readers })
+        });
+
+        if let Some(root) = self.writer_root.clone() {
+            builder = builder.with_writer(move |create_root| {
+                Some(Box::new(FileAssetWriter::new(&root, create_root))
+                    as Box<dyn ErasedAssetWriter>)
+            });
+        }
+
+        app.register_asset_source(self.source_id.clone(), builder);
     }
 }

@@ -9,6 +9,7 @@ mod physics;
 pub mod precache;
 pub mod qc;
 mod rng;
+pub mod save;
 mod spawn;
 pub mod world;
 
@@ -94,6 +95,11 @@ impl TryFrom<usize> for MsgDest {
 /// > TODO: Make this a cvar
 const TICK_RATE: f32 = 0.05;
 
+/// The number of client slots.
+///
+/// > TODO: Make this a cvar
+const MAX_CLIENTS: usize = 8;
+
 #[derive(Default, Copy, Clone)]
 pub struct SeismonServerPlugin;
 
@@ -135,6 +141,7 @@ impl Plugin for SeismonServerPlugin {
 
         commands::register_commands(app);
         cvars::register_cvars(app);
+        save::build(app);
     }
 }
 
@@ -144,7 +151,6 @@ const NUM_SPAWN_PARAMS: usize = 16;
 pub struct Client {
     name: QString,
     // TODO: Implement `color`.
-    #[expect(dead_code)]
     color: u8,
     state: ClientSlotState,
     spawn_params: [f32; NUM_SPAWN_PARAMS],
@@ -334,6 +340,8 @@ pub struct PendingLevel {
     /// The state carried over from the previous level (for `changelevel` and `restart`), or `None`
     /// to start a fresh session (for `map`).
     persist: Option<SessionPersistent>,
+    /// The save to restore instead of spawning the map's entities (for `load`).
+    restore: Option<save::SaveGame>,
 }
 
 /// A server instance.
@@ -341,6 +349,9 @@ pub struct PendingLevel {
 pub struct Session {
     persist: SessionPersistent,
     state: SessionState,
+    /// Whether the level was restored from a save, and the client hasn't signed on yet. The
+    /// client's entity is already in the save, so it isn't spawned again.
+    restored: bool,
 }
 
 impl Session {
@@ -1075,7 +1086,23 @@ impl ServerCtx<'_> {
     }
 
     pub fn clientcmd_begin(&mut self, slot: usize) -> anyhow::Result<()> {
-        let client_entity = self.alloc_uninitialized_reserved()?;
+        // Like `Host_Spawn_f` for loaded games: the client's entity is fully set up already, so
+        // `ClientConnect` and `PutClientInServer` aren't run.
+        let restored = std::mem::take(&mut self.session_mut().restored);
+        let restored_entity =
+            if restored {
+                let edict = u16::try_from(slot + 1)?;
+                Some(self.edicts().get(edict).ok_or_else(|| {
+                    anyhow::format_err!("The save has no entity for client {slot}")
+                })?)
+            } else {
+                None
+            };
+
+        let client_entity = match restored_entity {
+            Some(entity) => entity,
+            None => self.alloc_uninitialized_reserved()?,
+        };
 
         let spawn_params = {
             let mut session = self.session_mut();
@@ -1093,6 +1120,10 @@ impl ServerCtx<'_> {
 
             client.spawn_params
         };
+
+        if restored_entity.is_some() {
+            return Ok(());
+        }
 
         let worldspawn = self.worldspawn();
         let time = duration_to_f32(self.time());
@@ -1423,9 +1454,6 @@ pub mod systems {
             .collect::<Vec<_>>();
         let entmap = String::from_utf8_lossy(&bsp.data.entities).into_owned();
 
-        // TODO: Make `max_clients` a cvar
-        const MAX_CLIENTS: usize = 8;
-
         let seed = world.resource::<Registry>().read_cvar::<u64>("sv_seed").unwrap_or_default();
 
         world.insert_resource(ServerRng::new(seed));
@@ -1491,9 +1519,18 @@ pub mod systems {
             phys.movetype = MoveKind::Push as u32 as f32;
         }
 
-        ServerCtx::new(world).spawn_map_entities(&entmap)?;
+        let restored = match pending.restore.take() {
+            Some(save) => {
+                save::restore(world, save)?;
+                true
+            }
+            None => {
+                ServerCtx::new(world).spawn_map_entities(&entmap)?;
+                false
+            }
+        };
 
-        world.insert_resource(Session { persist, state: SessionState::Loading });
+        world.insert_resource(Session { persist, state: SessionState::Loading, restored });
 
         Ok(())
     }
@@ -1514,8 +1551,9 @@ pub mod systems {
         let delta = world.resource::<Time<Fixed>>().delta();
 
         // In `sv_init.c` there is a comment saying to run physics twice before starting the server
-        // properly to "allow everything to settle".
-        for _ in 0..2 {
+        // properly to "allow everything to settle". Restored levels have settled already.
+        let settle_frames = if world.resource::<Session>().restored { 0 } else { 2 };
+        for _ in 0..settle_frames {
             let clients = world.resource::<Session>().active_client_entities();
             for (ent, err) in ServerCtx::new(world).physics(&clients, delta)? {
                 error!("Failed running frame for {ent}: {}", Report::from_error(err));

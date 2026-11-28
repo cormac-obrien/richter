@@ -52,6 +52,26 @@ pub fn call_named(world: &mut World, name: &str) -> Result<bool, ServerError> {
     Ok(script::call_named(world, root, name, [])?.is_some())
 }
 
+/// The level's QuakeC VM, as loaded by `bevy_mod_scripting`.
+///
+/// Only code that needs the VM's own state (e.g. the globals that the `progs.dat` defines for
+/// itself) should use this: everything else should go through the language-agnostic APIs in
+/// [`crate::common::script`].
+pub fn level_vm(world: &World, tables: &QcTables) -> Option<bevy_mod_scripting_qcvm::QcVmContext> {
+    use bevy_mod_scripting::{
+        core::script::{ScriptComponent, ScriptContexts},
+        script::ScriptAttachment,
+    };
+
+    let root = tables.worldspawn;
+    let progs = world.get::<ScriptComponent>(root)?.first()?.clone();
+    let attachment = ScriptAttachment::EntityScript(root, progs);
+    let contexts = world.get_resource::<ScriptContexts<QcScriptingPlugin>>()?.read();
+    let context = contexts.get_context(&attachment)?;
+    let vm = context.as_loaded()?.lock().clone();
+    Some(vm)
+}
+
 /// The configuration of the server's VM, for the worldspawn that `progs.dat` is attached to.
 pub fn vm_config() -> QcVmConfig {
     QcVmConfig::new::<SsqcBuiltins>(&Quake1).with_options(VmOptions {

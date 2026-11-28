@@ -23,9 +23,15 @@ pub const TICK: Duration = Duration::from_millis(50);
 pub const MAX_LOAD_FRAMES: usize = 10_000;
 
 pub fn build_app(quake_dir: PathBuf) -> App {
+    build_app_with_dirs([quake_dir])
+}
+
+/// Builds the app with a stack of game directories, the last of which is checked first (and is
+/// written to, e.g. by `save`).
+pub fn build_app_with_dirs(game_dirs: impl IntoIterator<Item = PathBuf>) -> App {
     let mut app = App::new();
 
-    app.add_plugins(PakfilePlugin::from_paths([quake_dir])).add_plugins(MinimalPlugins);
+    app.add_plugins(PakfilePlugin::from_paths(game_dirs)).add_plugins(MinimalPlugins);
 
     if std::env::var("SEISMON_TEST_LOG").is_ok_and(|log_enabled| !log_enabled.is_empty()) {
         app.add_plugins(LogPlugin {
