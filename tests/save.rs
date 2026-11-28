@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use bevy::prelude::*;
 use bevy_mod_commands::RunCmd;
 use seismon::{
-    common::net::{ButtonFlags, ClientCmd, ServerMessage},
+    common::net::{ButtonFlags, ClientCmd, ServerCmd, ServerMessage},
     server::parity,
 };
 use seismon_utils::QAngles;
@@ -117,7 +117,8 @@ fn save_and_load_restores_the_level() {
         app.update();
     }
 
-    walk(&mut app, 60, 0.);
+    // Face away from the spawn direction, so the restored view direction can be checked.
+    walk(&mut app, 60, 135.);
 
     // Pause, so that the snapshot is of exactly the saved state.
     run_cmd(&mut app, "sv_paused 1");
@@ -136,6 +137,7 @@ fn save_and_load_restores_the_level() {
         app.update();
     }
     let saved = snapshot(&app);
+    let saved_angles = parity::edict_angles(app.world(), 1);
     let size = std::fs::metadata(&save_path).unwrap().len();
     assert!(size < 512 * 1024, "The save is unexpectedly large ({size} bytes)");
 
@@ -148,11 +150,36 @@ fn save_and_load_restores_the_level() {
     run_cmd(&mut app, "sv_paused 1");
     run_cmd(&mut app, "load test");
     wait_for_level(&mut app, "The save");
+    let mut cursor = app.world().resource::<Messages<ServerMessage>>().get_cursor();
     for cmd in ["prespawn", "spawn", "begin"] {
         string_cmd(&mut app, cmd);
         app.update();
     }
     let loaded = snapshot(&app);
+
+    // The client resets its view angles for each level, so the server has to tell it where the
+    // saved player was looking.
+    let set_angles = cursor
+        .read(app.world().resource::<Messages<ServerMessage>>())
+        .flat_map(|msg| {
+            let mut packet = &msg.packet[..];
+            std::iter::from_fn(move || ServerCmd::deserialize(&mut packet).ok().flatten())
+                .collect::<Vec<_>>()
+        })
+        .filter_map(|cmd| match cmd {
+            ServerCmd::SetAngle { angles } => Some(angles),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let saved_angles = saved_angles.expect("The player should exist");
+    let [angles] = set_angles[..] else {
+        panic!("Expected one `SetAngle` on sign-on, got {set_angles:?}");
+    };
+    assert_eq!(
+        (angles.pitch_deg, angles.yaw_deg, angles.roll_deg),
+        (saved_angles.x, saved_angles.y, 0.),
+        "The client should look where the saved player was looking"
+    );
 
     if let Some((line, diff)) = first_difference(&saved, &loaded) {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/save");

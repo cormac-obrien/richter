@@ -51,7 +51,7 @@ use arrayvec::ArrayVec;
 use bevy::prelude::*;
 use bevy_trenchbroom::bsp::Bsp;
 use hashbrown::HashMap;
-use seismon_utils::{QString, duration_to_f32};
+use seismon_utils::{QAngles, QString, duration_to_f32};
 use serde::Deserialize;
 use snafu::{Backtrace, Report};
 
@@ -1206,6 +1206,15 @@ impl ServerCtx<'_> {
                     bail!("client {client_id} has no entity after `begin`");
                 };
 
+                // Like `Host_Spawn_f`, always tell the client where to look: it resets its view
+                // angles for each level, and loaded games don't run `PutClientInServer` (which
+                // sets `fixangle`). Roll is never sent, as a save can catch the player mid-roll
+                // and nothing would correct it.
+                let angles = self.phys(client_ent)?.angles;
+                ServerCmd::SetAngle {
+                    angles: QAngles { pitch_deg: angles.x, yaw_deg: angles.y, roll_deg: 0. },
+                }
+                .serialize(out_packet)?;
                 ServerCmd::SetView { ent_id: self.edict(client_ent)? as _ }
                     .serialize(out_packet)?;
                 ServerCmd::SignOnStage { stage: SignOnStage::Done }.serialize(out_packet)?;

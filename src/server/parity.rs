@@ -146,6 +146,12 @@ pub fn edict_origin(world: &mut World, edict: u16) -> Result<Vec3, ServerError> 
     Ok(ServerCtx::new(world).phys(entity)?.origin)
 }
 
+/// The angles of edict `edict`, if it exists.
+pub fn edict_angles(world: &World, edict: u16) -> Option<Vec3> {
+    let entity = world.get_resource::<EdictTable>()?.get(edict)?;
+    Some(world.get::<super::qc::fields::EntPhysics>(entity)?.angles)
+}
+
 /// Whether edict `edict` is inside a solid, i.e. can't move (`SV_TestEntityPosition`).
 pub fn edict_is_stuck(world: &mut World, edict: u16) -> Result<bool, ServerError> {
     let entity = edict_entity(world, edict)?;
