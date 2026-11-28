@@ -80,6 +80,7 @@ See [issues](https://github.com/eira-fransham/seismon/issues) for a reasonably-u
     - [x] Carryover between levels
   - [ ] FitzQuake extended protocol support (`sv_protocol 666`)
 - Server
+  - [x] Saving and loading
   - [x] Initialisation routines
   - [x] All opcodes implemented
   - [x] All builtins implemented
@@ -90,6 +91,7 @@ See [issues](https://github.com/eira-fransham/seismon/issues) for a reasonably-u
   - [ ] External clients
   - [ ] Extended QuakeC builtins, supporting mods built for engines like FTEQW, QSS, DarkPlaces etc
 - Rendering
+  - [ ] [Overlay textures](https://github.com/eira-fransham/seismon/issues/59)
   - [x] Deferred dynamic lighting
   - [x] Particle effects
   - [x] Pipelined rendering
