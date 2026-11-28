@@ -3,8 +3,9 @@ pub mod render;
 
 use anyhow::bail;
 use bevy::ecs::{
+    entity::Entity,
     resource::Resource,
-    system::{Commands, IntoSystem},
+    system::{Commands, In, IntoSystem},
     world::World,
 };
 
@@ -71,7 +72,8 @@ pub struct Menu {
 }
 
 /// A deferred effect of a menu input (e.g. setting a cvar or running an action).
-pub type MenuAction<'a> = Box<dyn FnOnce(Commands) + 'a>;
+/// An effect of interacting with a menu item. Takes the client that the menu belongs to.
+pub type MenuAction<'a> = Box<dyn FnOnce(Commands, Entity) + 'a>;
 
 impl Menu {
     /// Returns a reference to the active submenu of this menu and its parent.
@@ -174,25 +176,25 @@ impl Menu {
         let m = self.active_submenu_mut()?;
 
         let MenuState::Active { index } = m.state else {
-            return Ok(Box::new(|_| {}));
+            return Ok(Box::new(|_, _| {}));
         };
 
         if let Item::Submenu(submenu) = &mut m.items[index].item {
             m.state = MenuState::InSubMenu { index };
             submenu.state = MenuState::Active { index: 0 };
 
-            return Ok(Box::new(|_| {}));
+            return Ok(Box::new(|_, _| {}));
         }
 
         match &mut m.items[index].item {
             Item::Action(action) => {
                 let action = *action;
-                Ok(Box::new(move |mut c: Commands| c.run_system(action)))
+                Ok(Box::new(move |mut c: Commands, client| c.run_system_with(action, client)))
             }
             Item::Toggle(toggle) => Ok(Box::new(toggle.toggle())),
             Item::Enum(e) => Ok(Box::new(e.select_next())),
             Item::Slider(slider) => Ok(Box::new(slider.increase())),
-            Item::Submenu(_) | Item::TextField(_) => Ok(Box::new(|_| {})),
+            Item::Submenu(_) | Item::TextField(_) => Ok(Box::new(|_, _| {})),
         }
     }
 
@@ -200,7 +202,7 @@ impl Menu {
         let m = self.active_submenu_mut()?;
 
         let MenuState::Active { index } = m.state else {
-            return Ok(Box::new(|_| {}));
+            return Ok(Box::new(|_, _| {}));
         };
 
         Ok(match &mut m.items[index].item {
@@ -208,10 +210,10 @@ impl Menu {
             Item::Slider(slider) => Box::new(slider.decrease()),
             Item::TextField(text) => {
                 text.cursor_left();
-                Box::new(|_| {})
+                Box::new(|_, _| {})
             }
             Item::Toggle(toggle) => Box::new(toggle.set_false()),
-            Item::Submenu(_) | Item::Action(_) => Box::new(|_| {}),
+            Item::Submenu(_) | Item::Action(_) => Box::new(|_, _| {}),
         })
     }
 
@@ -219,7 +221,7 @@ impl Menu {
         let m = self.active_submenu_mut()?;
 
         let MenuState::Active { index } = m.state else {
-            return Ok(Box::new(|_| {}));
+            return Ok(Box::new(|_, _| {}));
         };
 
         Ok(match &mut m.items[index].item {
@@ -227,10 +229,10 @@ impl Menu {
             Item::Slider(slider) => Box::new(slider.increase()),
             Item::TextField(text) => {
                 text.cursor_right();
-                Box::new(|_| {})
+                Box::new(|_, _| {})
             }
             Item::Toggle(toggle) => Box::new(toggle.set_true()),
-            Item::Submenu(_) | Item::Action(_) => Box::new(|_| {}),
+            Item::Submenu(_) | Item::Action(_) => Box::new(|_, _| {}),
         })
     }
 
@@ -364,7 +366,7 @@ impl<'a> MenuBuilder<'a> {
     pub fn add_action<N, S, M>(mut self, name: N, action: S) -> Self
     where
         N: Into<CName>,
-        S: IntoSystem<(), (), M> + 'static,
+        S: IntoSystem<In<Entity>, (), M> + 'static,
     {
         let action_id = self.world.register_system(action);
         self.items.push(NamedMenuItem::new(name, Item::Action(action_id)));

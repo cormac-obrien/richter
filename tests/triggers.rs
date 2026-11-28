@@ -12,23 +12,22 @@
 mod common;
 
 use bevy::prelude::*;
-use bevy_mod_commands::RunCmd;
-use common::{MAX_LOAD_FRAMES, build_app, quake_dir, string_cmd};
+use common::{MAX_LOAD_FRAMES, TestApp, build_app, quake_dir, string_cmd};
 use seismon::{common::net::ServerMessage, server::parity};
 
 /// The player's edict.
 const PLAYER: u16 = 1;
 
 /// Runs `map start` and signs on a client, returning the app and a cursor past the sign-on data.
-fn start() -> App {
+fn start() -> TestApp {
     let mut app = build_app(quake_dir());
-    app.world_mut().write_message(RunCmd::parse("map start").unwrap().into_owned());
+    app.run_cmd("map start");
 
-    let mut cursor = app.world().resource::<Messages<ServerMessage>>().get_cursor();
+    let mut cursor = app.server_world().resource::<Messages<ServerMessage>>().get_cursor();
     for frame in 0.. {
         assert!(frame < MAX_LOAD_FRAMES, "start didn't load");
         app.update();
-        let messages = app.world().resource::<Messages<ServerMessage>>();
+        let messages = app.server_world().resource::<Messages<ServerMessage>>();
         if cursor.read(messages).next().is_some() {
             break;
         }
@@ -38,32 +37,32 @@ fn start() -> App {
         string_cmd(&mut app, cmd);
         app.update();
     }
-    assert_eq!(parity::map_path(app.world()), Some("maps/start.bsp"));
+    assert_eq!(parity::map_path(app.server_world()), Some("maps/start.bsp"));
 
     app
 }
 
 /// Moves the player to the centre of brush model `model`, and returns the bytes sent to the
 /// client over the next few ticks.
-fn walk_into(app: &mut App, model: &str) -> Vec<u8> {
-    let (min, max) = parity::model_bounds(app.world(), model)
+fn walk_into(app: &mut TestApp, model: &str) -> Vec<u8> {
+    let (min, max) = parity::model_bounds(app.server_world(), model)
         .unwrap_or_else(|| panic!("start has no model {model}"));
     let centre = (min + max) / 2.;
 
-    let mut cursor = app.world().resource::<Messages<ServerMessage>>().get_cursor();
-    parity::move_edict(app.world_mut(), PLAYER, centre).unwrap();
+    let mut cursor = app.server_world().resource::<Messages<ServerMessage>>().get_cursor();
+    parity::move_edict(app.server_world_mut(), PLAYER, centre).unwrap();
 
     let mut sent = Vec::new();
     for _ in 0..5 {
         app.update();
-        let messages = app.world().resource::<Messages<ServerMessage>>();
+        let messages = app.server_world().resource::<Messages<ServerMessage>>();
         sent.extend(cursor.read(messages).flat_map(|msg| msg.packet.to_vec()));
     }
     sent
 }
 
-fn changing_to(app: &App) -> Option<&str> {
-    parity::pending_map_path(app.world()).or(parity::map_path(app.world()))
+fn changing_to(app: &TestApp) -> Option<&str> {
+    parity::pending_map_path(app.server_world()).or(parity::map_path(app.server_world()))
 }
 
 /// The "Walk into the Slipgate" message trigger, which straddles the root split of the area tree.

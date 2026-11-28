@@ -2,7 +2,6 @@
 //! `pr_edict.c`.
 
 use bevy::prelude::*;
-use bevy_mod_commands::Registry;
 use bevy_mod_scripting_qcvm::{QcString, qcvm::Type};
 use snafu::Report;
 
@@ -60,7 +59,8 @@ impl ServerCtx<'_> {
         // QuakeC expects `cvar("skill")` to be rounded and clamped, so we write it back here.
         // Since there are only 4 options for `skill` we could skip allocating a string here,
         // but it happens rarely enough that it doesn't matter.
-        self.world.resource_mut::<Registry>().set_cvar("skill", skill.to_string())?;
+        let server = self.server();
+        super::server_registry_mut(self.world, server).set_cvar("skill", skill.to_string())?;
         // Already zeroed when `coop` is set.
         let deathmatch = self.globals().deathmatch != 0.;
 

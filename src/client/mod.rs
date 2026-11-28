@@ -49,7 +49,7 @@ use crate::{
     },
     common::{
         self, Template,
-        console::{ConsoleOutput, TextAsset, TextLoader},
+        console::{ConsoleOutput, StuffCmds, TextAsset, TextLoader, register_core_commands},
         net::{
             self, BlockingMode, ClientCmd, ClientMessage, EntityState, EntityUpdate, NetError,
             QSocket, ServerCmd, ServerMessage, SignOnStage,
@@ -72,7 +72,7 @@ use bevy::{
     window::PrimaryWindow,
 };
 use bevy_mod_billboard::plugin::BillboardPlugin;
-use bevy_mod_commands::{ConsoleError, RunCmd};
+use bevy_mod_commands::{Cmd, ConsoleError, PendingCommands, RunCmd};
 use bevy_trenchbroom::{TrenchBroomPlugins, config::WriteTrenchBroomConfigOnStartPlugin};
 use input::InputFocus;
 use menu::Menu;
@@ -91,13 +91,100 @@ const MAX_CONNECT_ATTEMPTS: usize = 3;
 const DEFAULT_SOUND_PACKET_VOLUME: u8 = 255;
 const DEFAULT_SOUND_PACKET_ATTENUATION: f32 = 1.0;
 
-#[derive(Default)]
 pub struct SeismonClientPlugin<
     F = Box<dyn Fn(MenuBuilder) -> anyhow::Result<Menu> + Send + Sync + 'static>,
 > {
     pub base_dir: Option<PathBuf>,
     pub game: Option<String>,
     pub main_menu: F,
+    /// Called with the client entity after the client's own commands are registered, to add
+    /// commands, cvars and queued commands of its own.
+    pub configure_client: Box<dyn Fn(&mut EntityWorldMut) + Send + Sync + 'static>,
+}
+
+/// The local client's state. Holds the client's [`Registry`](bevy_mod_commands::Registry) and
+/// the [`PendingCommands`] queue that its console, key bindings and menus run commands on.
+#[derive(Component, Debug, Default)]
+pub struct ClientRoot;
+
+/// A server that the client hosts, e.g. a listen server.
+///
+/// Whatever runs the server (e.g. [`SeismonListenServerPlugin`](crate::listen::SeismonListenServerPlugin))
+/// inserts this, passes on the [`ForwardToServer`]s sent to it, and keeps this up to date from
+/// the server's replies.
+#[derive(Component, Debug, Default)]
+pub struct LocalServer {
+    /// How many commands the client has sent to the server.
+    sent: u64,
+    /// How many of those the server has run.
+    handled: u64,
+    /// Whether the server is running or loading a level.
+    active: bool,
+    /// The server's commands, cvars and aliases.
+    commands: bevy::platform::collections::HashSet<String>,
+}
+
+impl LocalServer {
+    /// Whether the server is running or loading a level, as of the commands it has handled.
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// Whether the server has yet to run some of the commands that the client sent it.
+    pub fn is_busy(&self) -> bool {
+        self.handled < self.sent
+    }
+
+    pub fn has_command(&self, name: &str) -> bool {
+        self.commands.contains(name)
+    }
+
+    pub fn commands(&self) -> impl Iterator<Item = &str> + Clone {
+        self.commands.iter().map(String::as_str)
+    }
+
+    pub(crate) fn record_sent(&mut self) {
+        self.sent += 1;
+    }
+
+    pub fn set_active(&mut self, active: bool) {
+        self.active = active;
+    }
+
+    /// Records that the server has run `count` of the commands sent to it.
+    pub fn set_handled(&mut self, count: u64) {
+        self.handled = count;
+    }
+
+    pub fn set_commands(&mut self, commands: impl IntoIterator<Item = String>) {
+        self.commands = commands.into_iter().collect();
+    }
+}
+
+/// Runs commands on the local client's [`PendingCommands`].
+// TODO: Take the client from context once client state is per-entity.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct ClientCommands<'w, 's> {
+    client: Single<'w, 's, Entity, With<ClientRoot>>,
+    commands: Commands<'w, 's>,
+}
+
+impl ClientCommands<'_, '_> {
+    /// The client entity that these commands run on.
+    pub fn client(&self) -> Entity {
+        *self.client
+    }
+
+    pub fn write(&mut self, cmd: Cmd<'static>) {
+        let client = *self.client;
+        self.commands.trigger(RunCmd::new(client, cmd));
+    }
+
+    pub fn write_batch(&mut self, cmds: impl IntoIterator<Item = Cmd<'static>>) {
+        for cmd in cmds {
+            self.write(cmd);
+        }
+    }
 }
 
 fn build_default(builder: MenuBuilder) -> anyhow::Result<Menu> {
@@ -108,9 +195,20 @@ fn build_default(builder: MenuBuilder) -> anyhow::Result<Menu> {
     }))
 }
 
+impl Default for SeismonClientPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SeismonClientPlugin {
     pub fn new() -> Self {
-        Self { base_dir: None, game: None, main_menu: Box::new(build_default) }
+        Self {
+            base_dir: None,
+            game: None,
+            main_menu: Box::new(build_default),
+            configure_client: Box::new(|_| {}),
+        }
     }
 }
 
@@ -271,16 +369,20 @@ where
             .add_systems(
                 Update,
                 (
-                    systems::frame::parse_server_message
-                        .pipe(systems::frame::execute_server_msg)
-                        .pipe(systems::frame::advance_frame)
-                        .pipe(systems::frame::end_frame)
-                        .pipe(|In(res), mut commands: Commands| {
-                            if let Err(e) = res {
-                                error!("Error handling frame: {e}");
-                                commands.write_message(Disconnect);
-                            }
-                        }),
+                    (
+                        systems::frame::parse_server_message
+                            .pipe(systems::frame::execute_server_msg)
+                            .pipe(systems::frame::advance_frame)
+                            .pipe(systems::frame::end_frame)
+                            .pipe(|In(res), mut commands: Commands| {
+                                if let Err(e) = res {
+                                    error!("Error handling frame: {e}");
+                                    commands.write_message(Disconnect);
+                                }
+                            }),
+                        systems::follow_server_time,
+                    )
+                        .chain(),
                     systems::send_input_to_server.pipe(|In(res)| {
                         if let Err(e) = res {
                             error!("Error handling input: {e}");
@@ -301,10 +403,12 @@ where
             )
             .add_systems(
                 Update,
-                systems::lock_cursor.run_if(
-                    state_changed::<InputFocus>
-                        .or_else(resource_changed::<bevy_mod_commands::Registry>),
-                ),
+                systems::lock_cursor.run_if(state_changed::<InputFocus>.or_else(
+                    |changed: Query<
+                        (),
+                        (With<ClientRoot>, Changed<bevy_mod_commands::Registry>),
+                    >| { !changed.is_empty() },
+                )),
             )
             .add_systems(PostUpdate, text::systems::update_atlas_text)
             .add_systems(
@@ -356,8 +460,17 @@ where
             app.add_plugins(ColorShiftPlugin::default());
         }
 
-        cvars::register_cvars(app);
-        commands::register_commands(app);
+        let mut client = app.world_mut().spawn((
+            ClientRoot,
+            PendingCommands::new(),
+            StuffCmds::default(),
+            Name::new("Client"),
+        ));
+        register_core_commands(&mut client);
+        cvars::register_cvars(&mut client);
+        commands::register_commands(&mut client);
+        input::commands::register_commands(&mut client);
+        (self.configure_client)(&mut client);
     }
 }
 
@@ -488,6 +601,9 @@ enum ConnectionTarget {
         /// The socket used to communicate with the server.
         reader: MessageCursor<ServerMessage>,
 
+        /// Messages from the server that haven't been parsed yet.
+        pending: Vec<u8>,
+
         /// The client's packet composition buffer.
         compose: Vec<u8>,
 
@@ -556,23 +672,10 @@ impl Default for ServerUpdate<Cow<'_, [u8]>> {
 type RecvResult<'a> = Result<Result<ServerUpdate<Cow<'a, [u8]>>, ConnectionStatus>, ClientError>;
 
 impl ConnectionTarget {
-    fn recv<'a>(
-        &mut self,
-        assets: &AssetServer,
-        demos: &'a Assets<Demo>,
-        events: &Messages<ServerMessage>,
-    ) -> RecvResult<'a> {
+    fn recv<'a>(&mut self, assets: &AssetServer, demos: &'a Assets<Demo>) -> RecvResult<'a> {
         match self {
-            Self::Server { reader, .. } => {
-                let mut out = Vec::new();
-                for ServerMessage { client_id, packet } in reader.read(events) {
-                    // TODO: Actually use correct client id
-                    if *client_id == 0 {
-                        out.extend(packet.iter().copied());
-                    }
-                }
-
-                Ok(Ok(ServerUpdate { message: out.into(), ..default() }))
+            Self::Server { pending, .. } => {
+                Ok(Ok(ServerUpdate { message: std::mem::take(pending).into(), ..default() }))
             }
             Self::Demo(demo_srv) => {
                 match assets.load_state(demo_srv.demo()) {
@@ -633,6 +736,9 @@ pub struct ClientVars<'a> {
 pub struct Connection {
     client_state: Option<ClientState>,
     target: ConnectionTarget,
+    /// The server time of the message before the last, like Quake's `cl.mtime[1]`.
+    prev_msg_time: Duration,
+    /// The server time of the last message, like Quake's `cl.mtime[0]`.
     last_msg_time: Duration,
     connected: bool,
 }
@@ -661,16 +767,19 @@ impl From<&NewConnection> for Connection {
             NewConnection::Server(_, connection_state) => Connection {
                 target: ConnectionTarget::Server {
                     reader: default(),
+                    pending: default(),
                     compose: default(),
                     stage: *connection_state,
                 },
                 client_state: default(),
+                prev_msg_time: Duration::ZERO,
                 last_msg_time: Duration::ZERO,
                 connected: false,
             },
             NewConnection::Demo(demo) => Connection {
                 target: ConnectionTarget::Demo(demo.clone().into()),
                 client_state: default(),
+                prev_msg_time: Duration::ZERO,
                 last_msg_time: Duration::ZERO,
                 connected: false,
             },
@@ -937,11 +1046,50 @@ mod systems {
         *visibility.get_mut(state.worldspawn).unwrap() = Visibility::Visible;
     }
 
+    /// The longest that the client interpolates between two messages from a server, like Quake's
+    /// `CL_LerpPoint`.
+    const MAX_LERP: Duration = Duration::from_millis(100);
+
+    /// Keeps the client's time between the last two messages from a server, so that entities are
+    /// interpolated between them, like Quake's `CL_LerpPoint`. The server keeps its own time, so
+    /// the client follows it rather than waiting for it, as it does for a demo.
+    ///
+    /// Time can't go backwards, so if the client gets ahead of the last message, its time stops
+    /// until the next one arrives. Interpolation shows the last message's state meanwhile, as
+    /// Quake's does when it clamps its time.
+    pub fn follow_server_time(
+        mut time: ResMut<Time<Virtual>>,
+        conn: Res<Connection>,
+        state: Res<State<ClientGameState>>,
+    ) {
+        let following = matches!(conn.target, ConnectionTarget::Server { .. })
+            && *state.get() == ClientGameState::InGame;
+        if !following {
+            // Undo any stop, so that e.g. loading the next level or playing a demo isn't stuck.
+            if time.relative_speed() == 0. {
+                time.set_relative_speed(1.);
+            }
+            return;
+        }
+
+        if time.is_paused() {
+            return;
+        }
+
+        let last = conn.last_msg_time;
+        let prev = conn.prev_msg_time.max(last.saturating_sub(MAX_LERP));
+        if time.elapsed() < prev {
+            time.advance_to(prev);
+        }
+        let speed = if time.elapsed() < last { 1. } else { 0. };
+        time.set_relative_speed(speed);
+    }
+
     pub fn handle_signon(
         mut commands: Commands,
         stage: Res<State<SignOn>>,
         mut conn: ResMut<Connection>,
-        registry: Res<Registry>,
+        registry: Single<&Registry, With<ClientRoot>>,
     ) -> Result<(), ClientError> {
         // `SignOn` starts as `Not`, and this runs the first time a connection exists. We haven't
         // received a sign-on stage from the server yet, so there's nothing to do.
@@ -976,7 +1124,7 @@ mod systems {
 
     pub fn lock_cursor(
         mut cursor_options: Single<&mut CursorOptions, (With<Window>, With<PrimaryWindow>)>,
-        registry: Res<Registry>,
+        registry: Single<&Registry, With<ClientRoot>>,
         focus: Res<State<InputFocus>>,
     ) {
         if *focus == InputFocus::Game && registry.is_pressed("mlook") {
@@ -988,9 +1136,8 @@ mod systems {
         }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "Bevy system parameters")]
     pub fn send_input_to_server(
-        registry: ResMut<Registry>,
+        registry: Single<&Registry, With<ClientRoot>>,
         mut conn: ResMut<Connection>,
         frame_time: Res<Time<Virtual>>,
         mut client_events: MessageWriter<ClientMessage>,
@@ -1209,7 +1356,14 @@ mod systems {
         }
     }
 
-    pub fn disconnect(mut commands: Commands, conn: Res<Connection>) {
+    pub fn disconnect(
+        mut commands: Commands,
+        conn: Res<Connection>,
+        mut time: ResMut<Time<Virtual>>,
+    ) {
+        // `follow_server_time` may have stopped the clock, and won't run again to restart it.
+        time.set_relative_speed(1.);
+
         if let Some(state) = &conn.client_state
             && let Ok(mut worldspawn) = commands.get_entity(state.worldspawn)
         {
@@ -1276,13 +1430,28 @@ mod systems {
             demos: Res<Assets<Demo>>,
             state: Res<State<ClientGameState>>,
         ) -> Result<ConnectionStatus, ClientError> {
-            // Fast-forward until we get to the point where we're actually in-game
-            if *state.get() == ClientGameState::InGame && time.elapsed() < conn.last_msg_time {
+            // Collect the server's messages every frame, even while fast-forwarding, because they
+            // only live for a short while.
+            if let ConnectionTarget::Server { reader, pending, .. } = &mut conn.target {
+                for ServerMessage { client_id, packet } in reader.read(&server_events) {
+                    // TODO: Actually use correct client id
+                    if *client_id == 0 {
+                        pending.extend_from_slice(packet);
+                    }
+                }
+            }
+
+            // Wait until the demo catches up with the last message. A server's messages are read as
+            // they arrive instead, and the client's time follows them (see `follow_server_time`).
+            if matches!(conn.target, ConnectionTarget::Demo(_))
+                && *state.get() == ClientGameState::InGame
+                && time.elapsed() < conn.last_msg_time
+            {
                 return Ok(ConnectionStatus::Maintain);
             }
 
             // TODO: Shuld "wait for demo load" logic be in its own system?
-            let server_update = match conn.target.recv(&asset_server, &demos, &server_events)? {
+            let server_update = match conn.target.recv(&asset_server, &demos)? {
                 Ok(update) => update,
                 Err(status) => return Ok(status),
             };

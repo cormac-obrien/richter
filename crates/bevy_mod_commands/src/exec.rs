@@ -2,16 +2,21 @@ use std::{any::Any, collections::VecDeque, marker::PhantomData, ops::ControlFlow
 
 use beef::Cow;
 use bevy_ecs::{
+    component::Component,
+    entity::{Entity, EntityHashMap},
+    event::EntityEvent,
+    hierarchy::ChildOf,
     message::{Message, Messages},
-    resource::Resource,
-    system::{Command, Commands, In, IntoSystem, Local, ResMut, SystemId},
+    observer::On,
+    query::{Has, With},
+    system::{Commands, In, IntoSystem, Local, Query, SystemId, SystemParam},
     world::World,
 };
 use bevy_log::{error, info, warn};
 use serde_lexpr::Value;
 
 use crate::{
-    CName, CmdKind, CmdName, CommandImpl, Registry, RunCmd, UnhandledCmd, registry::EqHack,
+    CName, Cmd, CmdKind, CmdName, CommandImpl, Registry, RunCmd, UnhandledCmd, registry::EqHack,
 };
 
 pub trait FromWithWorld<Other> {
@@ -40,6 +45,8 @@ where
     }
 }
 
+/// A command that hasn't finished yet. `system` is run with `In<(caller, context)>` on the next
+/// frame, and so on until it finishes.
 pub struct CommandIncomplete<T, S, O, M>
 where
     T: ?Sized,
@@ -51,7 +58,7 @@ where
 
 type ErasedCommandIncomplete = CommandIncomplete<
     dyn Any + Send,
-    SystemId<In<Box<dyn Any + Send>>, ErasedBuiltinSystemReturn>,
+    SystemId<In<(Entity, Box<dyn Any + Send>)>, ErasedBuiltinSystemReturn>,
     ErasedBuiltinSystemReturn,
     (),
 >;
@@ -59,12 +66,12 @@ type ErasedCommandIncomplete = CommandIncomplete<
 impl<T, S, O, M> FromWithWorld<CommandIncomplete<T, S, O, M>> for ErasedBuiltinSystemReturn
 where
     T: Any + Send,
-    S: IntoSystem<In<Box<T>>, O, M> + 'static,
+    S: IntoSystem<In<(Entity, Box<T>)>, O, M> + 'static,
     O: IntoWithWorld<Self> + 'static,
 {
     fn from_with_world(other: CommandIncomplete<T, S, O, M>, world: &mut World) -> Self {
-        let erased_system = |In(any): In<Box<dyn Any + Send>>| {
-            any.downcast().expect("Invalid context passed to command continuation")
+        let erased_system = |In((caller, any)): In<(Entity, Box<dyn Any + Send>)>| {
+            (caller, any.downcast().expect("Invalid context passed to command continuation"))
         };
         let erased_system_id = world.register_system_cached(
             erased_system
@@ -126,21 +133,52 @@ pub enum OutputType {
 /// otherwise command output is logged using `info!`/`warn!`.
 #[derive(Message, Clone, Debug)]
 pub struct CommandOutput {
+    /// The entity whose [`PendingCommands`] ran the command that produced this output.
+    pub caller: Entity,
     pub output: CName,
     pub output_ty: OutputType,
 }
 
-pub struct SetCvar(pub CName, pub Value);
+/// Sets a cvar in the [`Registry`] used by `entity`, i.e. the one on `entity` or on its nearest
+/// [`ChildOf`] ancestor with one. Triggering this on an entity without a registry logs a warning.
+///
+/// The event propagates up the [`ChildOf`] hierarchy until it reaches a registry, so observers
+/// see `entity` as the entity it has reached, and the caller as
+/// [`On::original_event_target`].
+#[derive(EntityEvent, Clone, Debug)]
+#[entity_event(propagate, auto_propagate)]
+pub struct SetCvar {
+    /// The caller, whose registry holds the cvar.
+    pub entity: Entity,
+    pub name: CName,
+    pub value: Value,
+}
 
-pub struct ResetCvar(pub CName, pub Value);
+impl SetCvar {
+    pub fn new(entity: Entity, name: impl Into<CName>, value: impl Into<Value>) -> Self {
+        Self { entity, name: name.into(), value: value.into() }
+    }
+}
 
-impl Command for SetCvar {
-    type Out = ();
-
-    fn apply(self, world: &mut World) {
-        if let Err(e) = world.resource_mut::<Registry>().set_cvar_raw(self.0, self.1) {
-            warn!("{e}");
+/// Sets the cvar of each [`SetCvar`] in the first registry that it reaches.
+pub(crate) fn set_cvar(
+    mut set: On<SetCvar>,
+    mut entities: Query<(Option<&mut Registry>, Has<ChildOf>)>,
+) {
+    let Ok((registry, has_parent)) = entities.get_mut(set.entity) else {
+        return;
+    };
+    match registry {
+        Some(mut registry) => {
+            set.propagate(false);
+            if let Err(e) = registry.set_cvar_raw(set.name.clone(), set.value.clone()) {
+                warn!("{e}");
+            }
         }
+        None if !has_parent => {
+            warn!("Can't set {}: {} has no registry", set.name, set.original_event_target());
+        }
+        None => {}
     }
 }
 
@@ -175,57 +213,191 @@ impl From<()> for ExecResult {
 }
 
 /// Commands queued for execution, in order.
-#[derive(Resource, Default)]
-pub struct PendingCommands(pub VecDeque<RunCmd<'static>>);
+///
+/// The entity holding this is the *caller* of the commands queued on it. Commands are queued by
+/// triggering [`RunCmd`] on the entity, and run against the [`Registry`] on the entity or on its
+/// nearest [`ChildOf`] ancestor with one (see [`CmdRegistry`]).
+#[derive(Component, Default)]
+pub struct PendingCommands {
+    queue: VecDeque<Cmd<'static>>,
+}
 
-pub(crate) fn populate_pending(
-    mut messages: ResMut<Messages<RunCmd<'static>>>,
-    mut pending: ResMut<PendingCommands>,
-) {
-    pending.0.extend(messages.drain());
+impl PendingCommands {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Queues `cmd` to run after the commands that are already queued.
+    pub fn push_back(&mut self, cmd: Cmd<'static>) {
+        self.queue.push_back(cmd);
+    }
+
+    /// Queues `cmd` to run before the commands that are already queued.
+    pub fn push_front(&mut self, cmd: Cmd<'static>) {
+        self.queue.push_front(cmd);
+    }
+
+    pub fn pop_front(&mut self) -> Option<Cmd<'static>> {
+        self.queue.pop_front()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.queue.is_empty()
+    }
+}
+
+/// Queues each [`RunCmd`] on its target's [`PendingCommands`].
+pub(crate) fn queue_run_cmd(run: On<RunCmd>, mut pending: Query<&mut PendingCommands>) {
+    match pending.get_mut(run.entity) {
+        Ok(mut pending) => pending.push_back(run.cmd.clone()),
+        Err(_) => warn!("Command {} sent to {} with no command queue", run.cmd, run.entity),
+    }
+}
+
+/// Finds the entity holding the [`Registry`] used by `caller`: `caller` itself, or its nearest
+/// [`ChildOf`] ancestor with a registry.
+pub fn registry_entity(world: &World, caller: Entity) -> Option<Entity> {
+    let mut cur = caller;
+    loop {
+        if world.get::<Registry>(cur).is_some() {
+            return Some(cur);
+        }
+        cur = world.get::<ChildOf>(cur)?.parent();
+    }
+}
+
+/// Finds the [`Registry`] used by a caller (an entity with [`PendingCommands`]), i.e. the one on
+/// the caller itself or on its nearest [`ChildOf`] ancestor with one.
+#[derive(SystemParam)]
+pub struct CmdRegistry<'w, 's> {
+    registries: Query<'w, 's, &'static mut Registry>,
+    parents: Query<'w, 's, &'static ChildOf>,
+}
+
+impl CmdRegistry<'_, '_> {
+    /// The entity holding the registry used by `caller`.
+    pub fn entity(&self, caller: Entity) -> Option<Entity> {
+        let mut cur = caller;
+        loop {
+            if self.registries.contains(cur) {
+                return Some(cur);
+            }
+            cur = self.parents.get(cur).ok()?.parent();
+        }
+    }
+
+    pub fn get(&self, caller: Entity) -> Option<&Registry> {
+        self.registries.get(self.entity(caller)?).ok()
+    }
+
+    pub fn get_mut(&mut self, caller: Entity) -> Option<bevy_ecs::world::Mut<'_, Registry>> {
+        let entity = self.entity(caller)?;
+        self.registries.get_mut(entity).ok()
+    }
 }
 
 pub(crate) fn execute_console(
     world: &mut World,
-    mut currently_running_command: Local<Option<ErasedCommandIncomplete>>,
+    mut running: Local<EntityHashMap<ErasedCommandIncomplete>>,
 ) {
-    let mut changed_cvars = Vec::new();
     let mut outputs = Vec::<CommandOutput>::new();
-
-    let mut unhandled_messages =
+    let mut unhandled =
         world.contains_resource::<Messages<UnhandledCmd>>().then_some(Vec::<UnhandledCmd>::new());
 
+    let callers =
+        world.query_filtered::<Entity, With<PendingCommands>>().iter(world).collect::<Vec<_>>();
+    running.retain(|caller, _| callers.contains(caller));
+
+    for caller in callers {
+        let Some(registry) = registry_entity(world, caller) else {
+            let mut pending = world.get_mut::<PendingCommands>(caller).expect("Queried above");
+            while let Some(cmd) = pending.pop_front() {
+                warn!("Can't run {cmd}: {caller} has no registry");
+            }
+            continue;
+        };
+
+        let mut changed_cvars = Vec::new();
+        execute_queue(
+            world,
+            caller,
+            registry,
+            &mut running,
+            &mut changed_cvars,
+            &mut outputs,
+            unhandled.as_mut(),
+        );
+
+        if let Some(mut registry) = world.get_mut::<Registry>(registry) {
+            registry.changed_cvars.extend(changed_cvars);
+        }
+    }
+
+    if !outputs.is_empty() {
+        if let Some(mut messages) = world.get_resource_mut::<Messages<CommandOutput>>() {
+            messages.write_batch(outputs);
+        } else {
+            for CommandOutput { output, output_ty, .. } in outputs {
+                match output_ty {
+                    OutputType::Console => info!("{output}"),
+                    OutputType::Alert => warn!("{output}"),
+                }
+            }
+        }
+    }
+
+    if let Some(unhandled) = unhandled {
+        world.resource_mut::<Messages<UnhandledCmd>>().write_batch(unhandled);
+    }
+}
+
+/// Runs the commands queued on `caller` against the [`Registry`] on `registry`, until the queue is
+/// empty or a command needs to wait for the next frame.
+fn execute_queue(
+    world: &mut World,
+    caller: Entity,
+    registry: Entity,
+    running: &mut EntityHashMap<ErasedCommandIncomplete>,
+    changed_cvars: &mut Vec<(EqHack<crate::registry::OnSetCvarSystem>, Value)>,
+    outputs: &mut Vec<CommandOutput>,
+    mut unhandled: Option<&mut Vec<UnhandledCmd>>,
+) {
     'execute: loop {
-        let ExecResult { output, output_ty } = if let Some(cmd) = currently_running_command.take() {
-            let Ok(result) = world.run_system_with(cmd.system, cmd.context) else {
+        let ExecResult { output, output_ty } = if let Some(cmd) = running.remove(&caller) {
+            let Ok(result) = world.run_system_with(cmd.system, (caller, cmd.context)) else {
                 error!("Failure while running command continuation");
                 continue;
             };
 
             match result {
                 ErasedBuiltinSystemReturn::Continue(context) => {
-                    *currently_running_command = Some(CommandIncomplete {
-                        context,
-                        system: cmd.system,
-                        marker: PhantomData,
-                    });
+                    running.insert(
+                        caller,
+                        CommandIncomplete { context, system: cmd.system, marker: PhantomData },
+                    );
                     break;
                 }
                 ErasedBuiltinSystemReturn::ContinueWith(command_incomplete) => {
-                    *currently_running_command = Some(command_incomplete);
+                    running.insert(caller, command_incomplete);
                     break;
                 }
                 ErasedBuiltinSystemReturn::Done(result) => result,
             }
         } else {
-            let Some(RunCmd(CmdName { mut name, trigger }, args)) =
-                world.resource_mut::<PendingCommands>().0.pop_front()
+            // The caller may have been despawned by a previous command.
+            let Some(Cmd(CmdName { mut name, trigger }, args)) =
+                world.get_mut::<PendingCommands>(caller).and_then(|mut p| p.pop_front())
             else {
                 break;
             };
 
             loop {
-                break match world.resource_mut::<Registry>().get_mut(&*name) {
+                let Some(mut registry) = world.get_mut::<Registry>(registry) else {
+                    warn!("Registry for {caller} was removed while running commands");
+                    break 'execute;
+                };
+
+                break match registry.get_mut(&*name) {
                     Some(CommandImpl { kind, .. }) => {
                         match (trigger, kind) {
                             (None, CmdKind::Cvar { cvar, on_set }) => match args.split_first() {
@@ -260,7 +432,7 @@ pub(crate) fn execute_console(
                                 let args = args.clone();
                                 let cmd = *cmd;
 
-                                let Ok(result) = world.run_system_with(cmd, args) else {
+                                let Ok(result) = world.run_system_with(cmd, (caller, args)) else {
                                     error!("Failure while running command \"{name}\"");
                                     continue 'execute;
                                 };
@@ -270,7 +442,7 @@ pub(crate) fn execute_console(
                                         "Misconfigured command: returned `Continue` without a first continuation"
                                     ),
                                     ErasedBuiltinSystemReturn::ContinueWith(command_incomplete) => {
-                                        *currently_running_command = Some(command_incomplete);
+                                        running.insert(caller, command_incomplete);
                                         break 'execute;
                                     }
                                     ErasedBuiltinSystemReturn::Done(result) => result,
@@ -295,7 +467,7 @@ pub(crate) fn execute_console(
 
                                 let cmd = *cmd;
 
-                                match world.run_system_with(cmd, (trigger, args)) {
+                                match world.run_system_with(cmd, (caller, (trigger, args))) {
                                     Err(_) => {
                                         error!(
                                             "Command handler was registered in the registry but not in the world"
@@ -312,12 +484,22 @@ pub(crate) fn execute_console(
                         }
                     }
                     None => {
-                        if let Some(unhandled_messages) = &mut unhandled_messages {
-                            unhandled_messages
-                                .push(UnhandledCmd(RunCmd(CmdName { name, trigger }, args)));
+                        let cmd = Cmd(CmdName { name, trigger }, args);
+                        if let Some(on_unhandled) = registry.on_unhandled {
+                            match world.run_system_with(on_unhandled, (caller, cmd)) {
+                                Ok(result) => result,
+                                Err(_) => {
+                                    error!(
+                                        "Unhandled command handler was not registered in the world"
+                                    );
+                                    continue 'execute;
+                                }
+                            }
+                        } else if let Some(unhandled) = &mut unhandled {
+                            unhandled.push(UnhandledCmd { caller, cmd });
                             ExecResult::default()
                         } else {
-                            format!("Unrecognized command \"{name}\"").into()
+                            format!("Unrecognized command \"{}\"", cmd.0.name).into()
                         }
                     }
                 };
@@ -325,32 +507,19 @@ pub(crate) fn execute_console(
         };
 
         if !output.is_empty() {
-            outputs.push(CommandOutput { output, output_ty });
+            outputs.push(CommandOutput { caller, output, output_ty });
         }
     }
-
-    if !outputs.is_empty() {
-        if let Some(mut messages) = world.get_resource_mut::<Messages<CommandOutput>>() {
-            messages.write_batch(outputs);
-        } else {
-            for CommandOutput { output, output_ty } in outputs {
-                match output_ty {
-                    OutputType::Console => info!("{output}"),
-                    OutputType::Alert => warn!("{output}"),
-                }
-            }
-        }
-    }
-
-    if let Some(unhandled_messages) = unhandled_messages {
-        world.resource_mut::<Messages<UnhandledCmd>>().write_batch(unhandled_messages);
-    }
-
-    world.resource_mut::<Registry>().changed_cvars.extend(changed_cvars);
 }
 
-pub(crate) fn update_cvars(mut commands: Commands, mut registry: ResMut<Registry>) {
-    for (sys, val) in registry.changed_cvars.drain() {
-        commands.run_system_with(sys.0, val);
+pub(crate) fn update_cvars(mut commands: Commands, mut registries: Query<(Entity, &mut Registry)>) {
+    for (entity, mut registry) in &mut registries {
+        if registry.changed_cvars.is_empty() {
+            continue;
+        }
+
+        for (sys, val) in registry.changed_cvars.drain() {
+            commands.run_system_with(sys.0, (entity, val));
+        }
     }
 }

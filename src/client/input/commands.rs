@@ -7,7 +7,7 @@ use clap::Parser;
 
 use super::game::GameInput;
 
-pub fn register_commands(app: &mut App) {
+pub fn register_commands(client: &mut EntityWorldMut) {
     #[derive(Parser)]
     #[command(name = "bind", about = "Attach a command to a key")]
     struct Bind {
@@ -15,20 +15,23 @@ pub fn register_commands(app: &mut App) {
         to: Option<String>,
     }
 
-    app.command(|In(Bind { from, to }), mut game_input: ResMut<GameInput>| match to {
-        None => match game_input.binding(&from[..]) {
-            Ok(Some(t)) => format!("\"{from}\" = \"{t}\"").into(),
-            _ => format!("\"{from}\" is not bound").into(),
+    client.command(
+        |In((_, Bind { from, to })): In<(Entity, Bind)>, mut game_input: ResMut<GameInput>| match to
+        {
+            None => match game_input.binding(&from[..]) {
+                Ok(Some(t)) => format!("\"{from}\" = \"{t}\"").into(),
+                _ => format!("\"{from}\" is not bound").into(),
+            },
+            // bind (key) [command]
+            Some(to) => match game_input.bind(&from[..], &to[..]) {
+                Ok(_) => {
+                    debug!("Bound {from:?} to {to:?}");
+                    ExecResult::default()
+                }
+                Err(e) => format!("Bind failed: {e}").into(),
+            },
         },
-        // bind (key) [command]
-        Some(to) => match game_input.bind(&from[..], &to[..]) {
-            Ok(_) => {
-                debug!("Bound {from:?} to {to:?}");
-                ExecResult::default()
-            }
-            Err(e) => format!("Bind failed: {e}").into(),
-        },
-    });
+    );
 
     #[derive(Parser)]
     #[command(name = "unbind", about = "Remove bindings from a key")]
@@ -36,25 +39,29 @@ pub fn register_commands(app: &mut App) {
         from: String,
     }
 
-    app.command(|In(Unbind { from }), mut game_input: ResMut<GameInput>| {
-        match game_input.unbind(&from[..]) {
-            Ok(_) => {
-                debug!("Unbound {from:?}");
-                ExecResult::default()
+    client.command(
+        |In((_, Unbind { from })): In<(Entity, Unbind)>, mut game_input: ResMut<GameInput>| {
+            match game_input.unbind(&from[..]) {
+                Ok(_) => {
+                    debug!("Unbound {from:?}");
+                    ExecResult::default()
+                }
+                Err(e) => format!("Bind failed: {e}").into(),
             }
-            Err(e) => format!("Bind failed: {e}").into(),
-        }
-    });
+        },
+    );
 
     #[derive(Parser)]
     #[command(name = "unbindall", about = "Delete all keybindings")]
     struct UnbindAll;
 
     // "unbindall"
-    app.command(|In(UnbindAll), mut game_input: ResMut<GameInput>| {
-        game_input.bindings = default();
-        ExecResult::default()
-    });
+    client.command(
+        |In((_, UnbindAll)): In<(Entity, UnbindAll)>, mut game_input: ResMut<GameInput>| {
+            game_input.bindings = default();
+            ExecResult::default()
+        },
+    );
 
     #[derive(Parser)]
     #[command(name = "impulse", about = "Apply various effects depending on number")]
@@ -71,8 +78,11 @@ pub fn register_commands(app: &mut App) {
 
     // "impulse"
     // TODO: Add "extended help" for cases like this
-    app.command(move |In(Impulse { number }), mut impulse: MessageWriter<client::Impulse>| {
-        impulse.write(client::Impulse(number));
-        ExecResult::default()
-    });
+    client.command(
+        move |In((_, Impulse { number })): In<(Entity, Impulse)>,
+              mut impulse: MessageWriter<client::Impulse>| {
+            impulse.write(client::Impulse(number));
+            ExecResult::default()
+        },
+    );
 }

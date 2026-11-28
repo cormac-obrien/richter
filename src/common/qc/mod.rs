@@ -23,6 +23,7 @@ mod value;
 use std::{fmt, sync::Arc};
 
 use bevy::prelude::*;
+use bevy_mod_commands::{Registry, registry_entity};
 use bevy_mod_scripting::bindings::{
     AppScriptFunctionRegistry, InteropError, MagicFunctions, ReflectReference, ThreadWorldContainer,
 };
@@ -114,6 +115,32 @@ impl QcVmCtx<'_> {
         value: QcValue,
     ) -> Result<(), InteropError> {
         self.storage.set_field(self.world, entity, name, value)
+    }
+
+    /// The entity whose console this VM belongs to: the parent of its root (e.g. the server, for
+    /// the server's VM). Commands run by the VM (e.g. `localcmd`) are queued on it, and its cvars
+    /// are read from its registry.
+    pub fn console(&self) -> Result<Entity, InteropError> {
+        self.world
+            .get::<ChildOf>(self.root)
+            .map(ChildOf::parent)
+            .ok_or_else(|| qc_error(format!("The VM of {} has no console", self.root)))
+    }
+
+    /// The registry of this VM's [console](Self::console).
+    pub fn registry(&self) -> Result<&Registry, InteropError> {
+        let console = self.console()?;
+        registry_entity(self.world, console)
+            .and_then(|registry| self.world.get::<Registry>(registry))
+            .ok_or_else(|| qc_error(format!("The console {console} has no registry")))
+    }
+
+    /// The registry of this VM's [console](Self::console).
+    pub fn registry_mut(&mut self) -> Result<Mut<'_, Registry>, InteropError> {
+        let console = self.console()?;
+        let registry = registry_entity(self.world, console)
+            .ok_or_else(|| qc_error(format!("The console {console} has no registry")))?;
+        Ok(self.world.get_mut::<Registry>(registry).expect("Checked by `registry_entity`"))
     }
 
     /// What the calling VM's script defines.

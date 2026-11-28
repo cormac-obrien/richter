@@ -11,13 +11,11 @@
 //! ```
 
 // Not every helper is used here.
-#[allow(dead_code)]
 mod common;
 
 use std::io::BufReader;
 
 use bevy::prelude::*;
-use bevy_mod_commands::RunCmd;
 use common::{MAX_LOAD_FRAMES, build_app, quake_dir};
 use seismon::{
     common::net::{ServerCmd, ServerMessage},
@@ -36,23 +34,23 @@ struct Loaded {
 fn load(map: &str, cvars: &[&str]) -> Loaded {
     let mut app = build_app(quake_dir());
     for cmd in cvars {
-        app.world_mut().write_message(RunCmd::parse(cmd).unwrap().into_owned());
+        app.run_cmd(cmd);
         app.update();
     }
-    app.world_mut().write_message(RunCmd::parse(&format!("map {map}")).unwrap().into_owned());
+    app.run_cmd(&format!("map {map}"));
 
-    let mut cursor = app.world().resource::<Messages<ServerMessage>>().get_cursor();
+    let mut cursor = app.server_world().resource::<Messages<ServerMessage>>().get_cursor();
     let mut sent = Vec::new();
     for frame in 0.. {
         assert!(frame < MAX_LOAD_FRAMES, "{map} didn't load");
         app.update();
-        let messages = app.world().resource::<Messages<ServerMessage>>();
+        let messages = app.server_world().resource::<Messages<ServerMessage>>();
         sent.extend(cursor.read(messages).flat_map(|msg| msg.packet.to_vec()));
         if !sent.is_empty() {
             break;
         }
     }
-    assert_eq!(parity::map_path(app.world()), Some(format!("maps/{map}.bsp").as_str()));
+    assert_eq!(parity::map_path(app.server_world()), Some(format!("maps/{map}.bsp").as_str()));
 
     let mut reader = BufReader::new(sent.as_slice());
     let title = loop {
@@ -64,7 +62,7 @@ fn load(map: &str, cvars: &[&str]) -> Loaded {
         }
     };
 
-    Loaded { snapshot: parity::snapshot(app.world()).expect("a level is loaded"), title }
+    Loaded { snapshot: parity::snapshot(app.server_world()).expect("a level is loaded"), title }
 }
 
 fn field<'a>(fields: &'a [(String, String)], name: &str) -> Option<&'a str> {

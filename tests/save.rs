@@ -9,7 +9,6 @@
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
-use bevy_mod_commands::RunCmd;
 use seismon::{
     common::net::{ButtonFlags, ClientCmd, ServerCmd, ServerMessage},
     server::parity,
@@ -18,35 +17,35 @@ use seismon_utils::QAngles;
 
 mod common;
 
-use common::{MAX_LOAD_FRAMES, TICK, build_app_with_dirs, quake_dir, send, string_cmd};
+use common::{MAX_LOAD_FRAMES, TICK, TestApp, build_app_with_dirs, quake_dir, send, string_cmd};
 
-fn run_cmd(app: &mut App, cmd: &str) {
-    app.world_mut().write_message(RunCmd::parse(cmd).unwrap().into_owned());
+fn run_cmd(app: &mut TestApp, cmd: &str) {
+    app.run_cmd(cmd);
 }
 
 /// Runs frames until a level starts loading, and then until the server sends its sign-on data.
-fn wait_for_level(app: &mut App, what: &str) {
+fn wait_for_level(app: &mut TestApp, what: &str) {
     for frame in 0.. {
         assert!(frame < MAX_LOAD_FRAMES, "{what} didn't start loading");
-        if parity::pending_map_path(app.world()).is_some() {
+        if parity::pending_map_path(app.server_world()).is_some() {
             break;
         }
         app.update();
     }
 
-    let mut cursor = app.world().resource::<Messages<ServerMessage>>().get_cursor();
-    cursor.read(app.world().resource::<Messages<ServerMessage>>()).for_each(drop);
+    let mut cursor = app.server_world().resource::<Messages<ServerMessage>>().get_cursor();
+    cursor.read(app.server_world().resource::<Messages<ServerMessage>>()).for_each(drop);
     for frame in 0.. {
         assert!(frame < MAX_LOAD_FRAMES, "{what} didn't load");
         app.update();
-        let messages = app.world().resource::<Messages<ServerMessage>>();
+        let messages = app.server_world().resource::<Messages<ServerMessage>>();
         if cursor.read(messages).next().is_some() {
             return;
         }
     }
 }
 
-fn walk(app: &mut App, ticks: usize, yaw_deg: f32) {
+fn walk(app: &mut TestApp, ticks: usize, yaw_deg: f32) {
     for tick in 0..ticks {
         send(
             app,
@@ -69,8 +68,8 @@ fn walk(app: &mut App, ticks: usize, yaw_deg: f32) {
 }
 
 /// The snapshot of the level, without the RNG state (which isn't saved).
-fn snapshot(app: &App) -> String {
-    let mut snapshot = parity::snapshot(app.world()).expect("No level is loaded");
+fn snapshot(app: &TestApp) -> String {
+    let mut snapshot = parity::snapshot(app.server_world()).expect("No level is loaded");
     snapshot.edicts.retain(|(edict, _)| *edict != u16::MAX);
     snapshot.to_text()
 }
@@ -137,7 +136,7 @@ fn save_and_load_restores_the_level() {
         app.update();
     }
     let saved = snapshot(&app);
-    let saved_angles = parity::edict_angles(app.world(), 1);
+    let saved_angles = parity::edict_angles(app.server_world(), 1);
     let size = std::fs::metadata(&save_path).unwrap().len();
     assert!(size < 512 * 1024, "The save is unexpectedly large ({size} bytes)");
 
@@ -150,7 +149,7 @@ fn save_and_load_restores_the_level() {
     run_cmd(&mut app, "sv_paused 1");
     run_cmd(&mut app, "load test");
     wait_for_level(&mut app, "The save");
-    let mut cursor = app.world().resource::<Messages<ServerMessage>>().get_cursor();
+    let mut cursor = app.server_world().resource::<Messages<ServerMessage>>().get_cursor();
     for cmd in ["prespawn", "spawn", "begin"] {
         string_cmd(&mut app, cmd);
         app.update();
@@ -160,7 +159,7 @@ fn save_and_load_restores_the_level() {
     // The client resets its view angles for each level, so the server has to tell it where the
     // saved player was looking.
     let set_angles = cursor
-        .read(app.world().resource::<Messages<ServerMessage>>())
+        .read(app.server_world().resource::<Messages<ServerMessage>>())
         .flat_map(|msg| {
             let mut packet = &msg.packet[..];
             std::iter::from_fn(move || ServerCmd::deserialize(&mut packet).ok().flatten())

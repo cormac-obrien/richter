@@ -17,7 +17,6 @@
 use std::{fmt::Write as _, path::PathBuf};
 
 use bevy::prelude::*;
-use bevy_mod_commands::RunCmd;
 use seismon::{
     common::net::{ButtonFlags, ClientCmd, ServerMessage},
     server::parity,
@@ -26,7 +25,7 @@ use seismon_utils::QAngles;
 
 mod common;
 
-use common::{MAX_LOAD_FRAMES, TICK, build_app, send, string_cmd};
+use common::{MAX_LOAD_FRAMES, TICK, TestApp, build_app, send, string_cmd};
 
 /// The scripted input for tick `tick`.
 ///
@@ -80,11 +79,11 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 /// Runs `map`, writing the full trace to `trace_path`, and returns the golden.
 fn run_map(quake_dir: PathBuf, map: &str, ticks: usize, trace_path: &std::path::Path) -> String {
     let mut app = build_app(quake_dir);
-    app.world_mut().write_message(RunCmd::parse(&format!("map {map}")).unwrap().into_owned());
+    app.run_cmd(&format!("map {map}"));
 
-    let mut cursor = app.world().resource::<Messages<ServerMessage>>().get_cursor();
-    let mut take_messages = |app: &mut App| -> Vec<Vec<u8>> {
-        let messages = app.world().resource::<Messages<ServerMessage>>();
+    let mut cursor = app.server_world().resource::<Messages<ServerMessage>>().get_cursor();
+    let mut take_messages = |app: &mut TestApp| -> Vec<Vec<u8>> {
+        let messages = app.server_world().resource::<Messages<ServerMessage>>();
         cursor.read(messages).map(|msg| msg.packet.to_vec()).collect()
     };
 
@@ -102,8 +101,9 @@ fn run_map(quake_dir: PathBuf, map: &str, ticks: usize, trace_path: &std::path::
     let mut golden = String::new();
     // Written as we go, so that it's useful even if the run panics.
     let mut trace = std::io::BufWriter::new(std::fs::File::create(trace_path).unwrap());
-    let mut record = |tick: &str, app: &App, messages: &[Vec<u8>]| {
-        let snapshot = parity::snapshot(app.world()).map(|snap| snap.to_text()).unwrap_or_default();
+    let mut record = |tick: &str, app: &TestApp, messages: &[Vec<u8>]| {
+        let snapshot =
+            parity::snapshot(app.server_world()).map(|snap| snap.to_text()).unwrap_or_default();
         let mut message_text = String::new();
         for msg in messages {
             let _ = writeln!(

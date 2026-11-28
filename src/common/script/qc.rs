@@ -96,10 +96,12 @@ fn schema(context: &QcVmContext) -> Result<ScriptSchema, InteropError> {
         .defs
         .globals()
         .into_iter()
-        .map(|info| (info.name.to_owned(), info.offset, info.type_, info.vector_root == info.offset))
+        .map(|info| {
+            (info.name.to_owned(), info.offset, info.type_, info.vector_root == info.offset)
+        })
         .chain(context.host_globals().into_iter().map(|global| {
-            let is_component =
-                global.type_ == Type::Float && context.host_globals().iter().any(|other| {
+            let is_component = global.type_ == Type::Float
+                && context.host_globals().iter().any(|other| {
                     other.type_ == Type::Vector
                         && (other.offset..other.offset + 3).contains(&global.offset)
                 });

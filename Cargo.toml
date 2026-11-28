@@ -143,7 +143,9 @@ bevy-inspector-egui = { version = "0.38", optional = true }
 bitvec = "1.0"
 bumpalo = "3.4"
 bytemuck = "1.14"
+crossbeam-channel = "0.5"
 dashmap = "6.2"
+event-listener = "5.4"
 hi_sparse_bitset = { version = "0.10", features = ["simd"] }
 image = "0.25"
 imstr = "0.2"

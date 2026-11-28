@@ -1,0 +1,211 @@
+//! Requests from a server's host (e.g. the local client of a listen server), and the replies that
+//! let the host know when they have been dealt with.
+//!
+//! These are messages in the server's world, so a host in the same world writes and reads them
+//! directly, and a host in another world forwards them (see [`crate::listen`]).
+
+use bevy::{ecs::entity::EntityHashMap, prelude::*};
+use bevy_mod_commands::{Cmd, PendingCommands, RunCmd};
+
+use super::{PendingLevel, Server, ServerEvent, Session, end_session, server_registry};
+
+/// A request to a server from its host.
+#[derive(Message, Debug, Clone)]
+pub enum HostRequest {
+    /// Run a command on the server's own console.
+    ///
+    /// `host` identifies the requester in the [`ServerEvent::Handled`] replies. The server doesn't
+    /// otherwise use it, so it can be an entity in another world.
+    RunCmd { server: Entity, host: Entity, cmd: Cmd<'static> },
+    /// End the server's session, e.g. because its host connected to another server.
+    Shutdown { server: Entity },
+    /// Reply with a [`ServerEvent::CommandList`].
+    ListCommands { server: Entity },
+}
+
+/// The [`HostRequest::RunCmd`]s that a server has received from each host, and how many of those
+/// it has reported as handled.
+#[derive(Component, Default, Debug)]
+struct HostCommands {
+    received: EntityHashMap<u64>,
+    reported: EntityHashMap<u64>,
+}
+
+pub(super) fn build(app: &mut App) {
+    app.add_message::<HostRequest>()
+        .add_systems(PreUpdate, handle_host_requests)
+        .add_systems(Last, (report_status, report_handled).chain());
+}
+
+fn handle_host_requests(world: &mut World) {
+    let requests = world.resource_mut::<Messages<HostRequest>>().drain().collect::<Vec<_>>();
+
+    for request in requests {
+        match request {
+            HostRequest::RunCmd { server, host, cmd } => {
+                let Ok(mut server_entity) = world.get_entity_mut(server) else {
+                    warn!("Host request for {server}, which doesn't exist");
+                    continue;
+                };
+                if !server_entity.contains::<HostCommands>() {
+                    server_entity.insert(HostCommands::default());
+                }
+                let mut commands = server_entity.get_mut::<HostCommands>().expect("Inserted above");
+                *commands.received.entry(host).or_default() += 1;
+
+                world.trigger(RunCmd::new(server, cmd));
+            }
+            HostRequest::Shutdown { server } => {
+                let runs_session = world.get_resource::<Session>().map(Session::server);
+                let loads_level = world.get_resource::<PendingLevel>().map(|level| level.server);
+
+                if loads_level == Some(server) {
+                    world.remove_resource::<PendingLevel>();
+                }
+                if runs_session == Some(server) {
+                    end_session(world);
+                }
+            }
+            HostRequest::ListCommands { server } => {
+                if world.get::<Server>(server).is_none() {
+                    continue;
+                }
+                let names =
+                    server_registry(world, server).all_names().map(ToString::to_string).collect();
+                world.write_message(ServerEvent::CommandList { server, names });
+            }
+        }
+    }
+}
+
+/// Sends [`ServerEvent::Status`] for each server whose status changed.
+fn report_status(
+    servers: Query<Entity, With<Server>>,
+    session: Option<Res<Session>>,
+    pending: Option<Res<PendingLevel>>,
+    mut reported: Local<EntityHashMap<bool>>,
+    mut events: MessageWriter<ServerEvent>,
+) {
+    reported.retain(|server, _| servers.contains(*server));
+
+    for server in &servers {
+        let active = session.as_ref().is_some_and(|session| session.server() == server)
+            || pending.as_ref().is_some_and(|pending| pending.server == server);
+
+        if reported.insert(server, active) != Some(active) {
+            events.write(ServerEvent::Status { server, active });
+        }
+    }
+}
+
+/// Sends [`ServerEvent::Handled`] once a server has run all of a host's commands.
+///
+/// Ordered after [`report_status`], so that the host sees a level that a command started before
+/// it sees that the command was handled.
+// TODO: A command that continues over several frames (e.g. `exec`) counts as handled once it has
+//       started, as the queue is empty by then.
+fn report_handled(
+    mut servers: Query<(Entity, &mut HostCommands, &PendingCommands)>,
+    mut events: MessageWriter<ServerEvent>,
+) {
+    for (server, mut commands, pending) in &mut servers {
+        if !pending.is_empty() {
+            continue;
+        }
+
+        let HostCommands { received, reported } = &mut *commands;
+        for (&host, &count) in received.iter() {
+            if reported.insert(host, count) != Some(count) {
+                events.write(ServerEvent::Handled { server, host, count });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy_mod_commands::{ExecResult, RegisterCmdExt as _};
+    use clap::Parser;
+
+    use super::*;
+    use crate::common::console::SeismonConsoleCorePlugin;
+
+    #[derive(Parser)]
+    #[command(name = "count")]
+    struct Count;
+
+    #[derive(Resource, Default)]
+    struct Counted(Vec<Entity>);
+
+    fn app() -> (App, Entity) {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, SeismonConsoleCorePlugin::new()))
+            .add_message::<ServerEvent>()
+            .init_resource::<Counted>();
+        build(&mut app);
+
+        let server = app
+            .world_mut()
+            .spawn((Server, PendingCommands::new()))
+            .command(|In((caller, Count)): In<(Entity, Count)>, mut counted: ResMut<Counted>| {
+                counted.0.push(caller);
+                ExecResult::default()
+            })
+            .cvar("sv_test", "1", "")
+            .id();
+
+        (app, server)
+    }
+
+    fn events(app: &mut App) -> Vec<ServerEvent> {
+        app.world_mut().resource_mut::<Messages<ServerEvent>>().drain().collect()
+    }
+
+    #[test]
+    fn run_cmd_runs_on_server_console_and_is_acknowledged() {
+        let (mut app, server) = app();
+        let host = app.world_mut().spawn_empty().id();
+
+        app.update();
+        assert!(matches!(
+            events(&mut app)[..],
+            [ServerEvent::Status { server: s, active: false }] if s == server
+        ));
+
+        for _ in 0..2 {
+            app.world_mut().write_message(HostRequest::RunCmd {
+                server,
+                host,
+                cmd: Cmd::from("count"),
+            });
+        }
+        app.update();
+
+        assert_eq!(app.world().resource::<Counted>().0, [server, server]);
+        assert!(matches!(
+            events(&mut app)[..],
+            [ServerEvent::Handled { server: s, host: h, count: 2 }] if s == server && h == host
+        ));
+
+        // Nothing new to report.
+        app.update();
+        assert!(events(&mut app).is_empty());
+    }
+
+    #[test]
+    fn list_commands_replies_with_names() {
+        let (mut app, server) = app();
+        app.world_mut().write_message(HostRequest::ListCommands { server });
+        app.update();
+
+        let names = events(&mut app)
+            .into_iter()
+            .find_map(|event| match event {
+                ServerEvent::CommandList { names, .. } => Some(names),
+                _ => None,
+            })
+            .expect("Replied with a command list");
+        assert!(names.contains(&"count".to_owned()));
+        assert!(names.contains(&"sv_test".to_owned()));
+    }
+}

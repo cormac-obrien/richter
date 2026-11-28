@@ -5,13 +5,16 @@ use bevy_mod_commands::{CName, Registry, SetCvar};
 use crate::client::menu::Menu;
 
 use anyhow::ensure;
-use bevy::ecs::system::{Commands, SystemId};
+use bevy::ecs::{
+    entity::Entity,
+    system::{Commands, In, SystemId},
+};
 use serde_lexpr::Value;
 
 #[derive(Debug, Clone)]
 pub enum Item {
     Submenu(Menu),
-    Action(SystemId),
+    Action(SystemId<In<Entity>>),
     Toggle(Toggle),
     Enum(Enum),
     Slider(Slider),
@@ -32,7 +35,7 @@ impl Toggle {
         Toggle { state: init, cvar: cvar.into() }
     }
 
-    pub fn set_false(&mut self) -> impl FnOnce(Commands) + '_ {
+    pub fn set_false(&mut self) -> impl FnOnce(Commands, Entity) + '_ {
         let val = if self.state {
             self.state = false;
             Some(self.state)
@@ -40,14 +43,18 @@ impl Toggle {
             None
         };
 
-        move |mut c| {
+        move |mut c, caller| {
             if let Some(val) = val {
-                c.queue(SetCvar(self.cvar.clone(), toggle_value(val)))
+                c.trigger(SetCvar {
+                    entity: caller,
+                    name: self.cvar.clone(),
+                    value: toggle_value(val),
+                })
             }
         }
     }
 
-    pub fn set_true(&mut self) -> impl FnOnce(Commands) + '_ {
+    pub fn set_true(&mut self) -> impl FnOnce(Commands, Entity) + '_ {
         let val = if !self.state {
             self.state = true;
             Some(self.state)
@@ -55,17 +62,27 @@ impl Toggle {
             None
         };
 
-        move |mut c| {
+        move |mut c, caller| {
             if let Some(val) = val {
-                c.queue(SetCvar(self.cvar.clone(), toggle_value(val)))
+                c.trigger(SetCvar {
+                    entity: caller,
+                    name: self.cvar.clone(),
+                    value: toggle_value(val),
+                })
             }
         }
     }
 
-    pub fn toggle(&mut self) -> impl FnOnce(Commands) + '_ {
+    pub fn toggle(&mut self) -> impl FnOnce(Commands, Entity) + '_ {
         self.state = !self.state;
 
-        move |mut c| c.queue(SetCvar(self.cvar.clone(), toggle_value(self.state)))
+        move |mut c, caller| {
+            c.trigger(SetCvar {
+                entity: caller,
+                name: self.cvar.clone(),
+                value: toggle_value(self.state),
+            })
+        }
     }
 
     pub fn get(&self) -> bool {
@@ -128,7 +145,7 @@ impl Enum {
         self.items[self.selected].value.clone()
     }
 
-    pub fn select_next(&mut self) -> impl FnOnce(Commands) + '_ {
+    pub fn select_next(&mut self) -> impl FnOnce(Commands, Entity) + '_ {
         let val = if self.selected < self.items.len() - 1 {
             self.selected += 1;
             Some(self.selected_value())
@@ -136,14 +153,14 @@ impl Enum {
             None
         };
 
-        move |mut c| {
+        move |mut c, caller| {
             if let Some(val) = val {
-                c.queue(SetCvar(self.cvar.clone(), val))
+                c.trigger(SetCvar { entity: caller, name: self.cvar.clone(), value: val })
             }
         }
     }
 
-    pub fn select_prev(&mut self) -> impl FnOnce(Commands) + '_ {
+    pub fn select_prev(&mut self) -> impl FnOnce(Commands, Entity) + '_ {
         let val = if self.selected > 0 {
             self.selected -= 1;
             Some(self.selected_value())
@@ -151,9 +168,9 @@ impl Enum {
             None
         };
 
-        move |mut c| {
+        move |mut c, caller| {
             if let Some(val) = val {
-                c.queue(SetCvar(self.cvar.clone(), val))
+                c.trigger(SetCvar { entity: caller, name: self.cvar.clone(), value: val })
             }
         }
     }
@@ -232,7 +249,7 @@ impl Slider {
         })
     }
 
-    pub fn increase(&mut self) -> impl FnOnce(Commands) + '_ {
+    pub fn increase(&mut self) -> impl FnOnce(Commands, Entity) + '_ {
         let old = self.selected;
 
         let val = if old != self.steps - 1 {
@@ -242,14 +259,14 @@ impl Slider {
             None
         };
 
-        move |mut c| {
+        move |mut c, caller| {
             if let Some(val) = val {
-                c.queue(SetCvar(self.cvar.clone(), val.into()))
+                c.trigger(SetCvar { entity: caller, name: self.cvar.clone(), value: val.into() })
             }
         }
     }
 
-    pub fn decrease(&mut self) -> impl FnOnce(Commands) + '_ {
+    pub fn decrease(&mut self) -> impl FnOnce(Commands, Entity) + '_ {
         let old = self.selected;
 
         let val = if old != 0 {
@@ -259,9 +276,9 @@ impl Slider {
             None
         };
 
-        move |mut c| {
+        move |mut c, caller| {
             if let Some(val) = val {
-                c.queue(SetCvar(self.cvar.clone(), val.into()))
+                c.trigger(SetCvar { entity: caller, name: self.cvar.clone(), value: val.into() })
             }
         }
     }
@@ -366,7 +383,7 @@ impl TextField {
         }
     }
 
-    pub fn insert(&mut self, c: char) -> impl FnOnce(Commands) + '_ {
+    pub fn insert(&mut self, c: char) -> impl FnOnce(Commands, Entity) + '_ {
         let val = if self.max_len == Some(self.len()) {
             None
         } else {
@@ -377,9 +394,9 @@ impl TextField {
 
         let cvar = &self.cvar;
 
-        move |mut c| {
+        move |mut c, caller| {
             if let Some(val) = val {
-                c.queue(SetCvar(cvar.clone(), val.into()))
+                c.trigger(SetCvar { entity: caller, name: cvar.clone(), value: val.into() })
             }
         }
     }

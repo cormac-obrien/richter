@@ -14,7 +14,6 @@ bevy_log.workspace = true
 beef.workspace = true
 clap.workspace = true
 hashbrown.workspace = true
-itertools.workspace = true
 nom.workspace = true
 serde.workspace = true
 serde-lexpr.workspace = true

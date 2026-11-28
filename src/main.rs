@@ -2,7 +2,7 @@
 mod dev;
 mod menu;
 
-use std::{path::PathBuf, process::ExitCode, time::Duration};
+use std::{path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
 
 use bevy::{
     app::ScheduleRunnerPlugin,
@@ -14,7 +14,7 @@ use bevy::{
     render::view::ColorGrading,
     window::{PresentMode, PrimaryWindow},
 };
-use bevy_mod_commands::{RegisterCmdExt as _, RunCmd};
+use bevy_mod_commands::{Cmd, PendingCommands, RegisterCmdExt as _};
 use bevy_mod_mdl::MdlPlugin;
 use bevy_mod_pakfile::PakfilePlugin;
 use bevy_mod_spr::SprPlugin;
@@ -28,7 +28,7 @@ use seismon::{
         default_world_camera,
     },
     common::{Template, console::StuffCmds, default_base_dir},
-    listen::SeismonListenServerPlugin,
+    listen::{ListenServerMode, SeismonListenServerPlugin},
 };
 use serde_lexpr::Value;
 
@@ -46,12 +46,34 @@ struct Opt {
     #[arg(long)]
     headless: Option<f32>,
 
+    /// How to run the listen server.
+    #[arg(long, value_enum, default_value_t)]
+    listen_server_mode: ListenServerKind,
+
     commands: Vec<String>,
+}
+
+#[derive(clap::ValueEnum, Debug, Clone, Copy)]
+enum ListenServerKind {
+    /// In the client's world.
+    SingleThreaded,
+    /// In a world of its own, on a thread of its own.
+    MultiThreaded,
+}
+
+impl Default for ListenServerKind {
+    fn default() -> Self {
+        // There are no threads on the web.
+        if cfg!(target_family = "wasm") { Self::SingleThreaded } else { Self::MultiThreaded }
+    }
 }
 
 const DEFAULT_EXPOSURE: Exposure = Exposure { ev100: 9. };
 
-fn cmd_exposure(In(val): In<Value>, mut exposures: Query<(&mut Exposure, Has<Template>)>) {
+fn cmd_exposure(
+    In((_, val)): In<(Entity, Value)>,
+    mut exposures: Query<(&mut Exposure, Has<Template>)>,
+) {
     let new_exposure = match val.as_name() {
         Some("indoor") => Exposure::INDOOR,
         Some("blender") => Exposure::BLENDER,
@@ -73,7 +95,7 @@ fn cmd_exposure(In(val): In<Value>, mut exposures: Query<(&mut Exposure, Has<Tem
 }
 
 fn cmd_saturation(
-    In(saturation): In<Value>,
+    In((_, saturation)): In<(Entity, Value)>,
     mut gradings: Query<(&mut ColorGrading, Has<Template>)>,
 ) {
     let saturation: f32 = match serde_lexpr::from_value(&saturation) {
@@ -92,7 +114,7 @@ fn cmd_saturation(
 }
 
 fn cmd_postsaturation(
-    In(saturation): In<Value>,
+    In((_, saturation)): In<(Entity, Value)>,
     mut gradings: Query<(&mut ColorGrading, Has<Template>)>,
 ) {
     let saturation: f32 = match serde_lexpr::from_value(&saturation) {
@@ -108,7 +130,10 @@ fn cmd_postsaturation(
     }
 }
 
-fn cmd_gamma(In(gamma): In<Value>, mut gradings: Query<(&mut ColorGrading, Has<Template>)>) {
+fn cmd_gamma(
+    In((_, gamma)): In<(Entity, Value)>,
+    mut gradings: Query<(&mut ColorGrading, Has<Template>)>,
+) {
     let gamma: f32 = match serde_lexpr::from_value(&gamma) {
         Ok(gamma) => gamma,
         Err(_) => {
@@ -124,7 +149,10 @@ fn cmd_gamma(In(gamma): In<Value>, mut gradings: Query<(&mut ColorGrading, Has<T
     }
 }
 
-fn cmd_tonemapping(In(new_tonemapping): In<Value>, mut tonemapping: Query<&mut Tonemapping>) {
+fn cmd_tonemapping(
+    In((_, new_tonemapping)): In<(Entity, Value)>,
+    mut tonemapping: Query<&mut Tonemapping>,
+) {
     let new_tonemapping = match new_tonemapping.as_name().map(|s| s.to_lowercase()).as_deref() {
         Some("tmmf") => Tonemapping::TonyMcMapface,
         Some("agx") => Tonemapping::AgX,
@@ -144,71 +172,116 @@ fn cmd_tonemapping(In(new_tonemapping): In<Value>, mut tonemapping: Query<&mut T
     }
 }
 
-fn cmd_gametitle(In(new_name): In<Value>, mut window: Query<&mut Window, With<PrimaryWindow>>) {
+fn cmd_gametitle(
+    In((_, new_name)): In<(Entity, Value)>,
+    mut window: Query<&mut Window, With<PrimaryWindow>>,
+) {
     if let (Some(new_name), Ok(mut window)) = (new_name.as_name(), window.single_mut()) {
         window.title = new_name.to_owned();
     }
 }
 
-fn startup(
-    opt: Opt,
-) -> impl FnMut(Commands, ResMut<StuffCmds>, ResMut<SeismonGameSettings>, MessageWriter<RunCmd<'static>>)
-{
-    move |mut commands,
-          mut stuffcmds: ResMut<StuffCmds>,
-          mut game_settings: ResMut<SeismonGameSettings>,
-          mut console_cmds| {
-        let quake_camera_bundle =
-            (Hdr, Tonemapping::TonyMcMapface, Exposure::BLENDER, Bloom::default());
+fn startup(mut commands: Commands, mut game_settings: ResMut<SeismonGameSettings>) {
+    let quake_camera_bundle =
+        (Hdr, Tonemapping::TonyMcMapface, Exposure::BLENDER, Bloom::default());
 
-        let world_camera_bundle =
-            (default_world_camera(), SpatialListener3D, quake_camera_bundle.clone());
-        let overlay_camera_bundle = (default_overlay_camera(), quake_camera_bundle);
+    let world_camera_bundle =
+        (default_world_camera(), SpatialListener3D, quake_camera_bundle.clone());
+    let overlay_camera_bundle = (default_overlay_camera(), quake_camera_bundle);
 
-        // main game camera
-        let world_camera_template = commands.spawn(world_camera_bundle).id();
-        // overlay camera for viewmodel/HUD
-        let overlay_camera_template = commands.spawn(overlay_camera_bundle).id();
+    // main game camera
+    let world_camera_template = commands.spawn(world_camera_bundle).id();
+    // overlay camera for viewmodel/HUD
+    let overlay_camera_template = commands.spawn(overlay_camera_bundle).id();
 
-        game_settings.camera_templates.world = Some(world_camera_template);
-        game_settings.camera_templates.overlay = Some(overlay_camera_template);
+    game_settings.camera_templates.world = Some(world_camera_template);
+    game_settings.camera_templates.overlay = Some(overlay_camera_template);
+}
 
-        console_cmds.write(RunCmd::parse("exec quake.rc").unwrap());
+/// Parses the `+cmd args...` command-line arguments, to be run by `stuffcmds`.
+fn stuff_cmds(args: &[String]) -> Vec<Cmd<'static>> {
+    let mut out = Vec::new();
+    let mut args = args.iter();
+    let mut next = args.next();
+    while let Some(cur) = next {
+        if let Some(rest) = cur.strip_prefix("+") {
+            let mut cmd = rest.to_string();
+            loop {
+                next = args.next();
 
-        let mut commands = opt.commands.iter();
-        let mut next = commands.next();
-        while let Some(cur) = next {
-            if let Some(rest) = cur.strip_prefix("+") {
-                let mut cmd = rest.to_string();
-                loop {
-                    next = commands.next();
-
-                    if let Some(arg) = next {
-                        if arg.starts_with("+") {
-                            break;
-                        }
-
-                        cmd.push(' ');
-                        cmd.push_str(arg);
-                    } else {
+                if let Some(arg) = next {
+                    if arg.starts_with("+") {
                         break;
                     }
+
+                    cmd.push(' ');
+                    cmd.push_str(arg);
+                } else {
+                    break;
                 }
-
-                let runcmd = match RunCmd::parse(&cmd) {
-                    Ok(cmd) => cmd.into_owned(),
-                    Err(e) => {
-                        warn!("Couldn't parse cmd {:?}: {}", cmd, e);
-                        continue;
-                    }
-                };
-
-                stuffcmds.0.push(runcmd);
-            } else {
-                warn!("Arg without command: {}", cur);
-                next = commands.next();
             }
+
+            match Cmd::parse(&cmd) {
+                Ok(parsed) => out.push(parsed.into_owned()),
+                Err(e) => warn!("Couldn't parse cmd {:?}: {}", cmd, e),
+            }
+        } else {
+            warn!("Arg without command: {}", cur);
+            next = args.next();
         }
+    }
+
+    out
+}
+
+#[derive(Parser)]
+#[command(name = "screenshot", about = "Take a screenshot and save it to a file")]
+struct Screenshot {
+    path: String,
+}
+
+/// Registers the binary's own client commands, and queues the startup config.
+fn configure_client(client: &mut EntityWorldMut, stuff_cmds: Vec<Cmd<'static>>) {
+    client
+        .insert(StuffCmds(stuff_cmds))
+        .command(
+            |In((_, Screenshot { path })): In<(Entity, Screenshot)>, mut commands: Commands| {
+                use bevy::render::view::window::screenshot::{Screenshot, save_to_disk};
+
+                commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
+            },
+        )
+        .cvar_on_set("cl_title", "Quake", cmd_gametitle, "Set the title of the window")
+        .cvar_on_set(
+            "r_exposure",
+            "default",
+            cmd_exposure,
+            "Set the physically-based exposure of the screen: indoor, sunlight, overcast, \
+             blender, or a specific ev100 value",
+        )
+        .cvar_on_set("gamma", "1", cmd_gamma, "Adjust the gamma of the screen")
+        .cvar_on_set(
+            "r_saturation",
+            "1",
+            cmd_saturation,
+            "Adjust the color saturation of the screen",
+        )
+        .cvar_on_set(
+            "r_postsaturation",
+            "1",
+            cmd_postsaturation,
+            "Adjust the color saturation of the screen (applied after tonemapping)",
+        )
+        .cvar_on_set(
+            "r_tonemapping",
+            "sbdt",
+            cmd_tonemapping,
+            "Set the tonemapping type - Tony McMapFace (tmmf), AgX, ACES, Blender Filmic \
+             (blender), Somewhat Boring Display Transform (sbdt), or none",
+        );
+
+    if let Some(mut pending) = client.get_mut::<PendingCommands>() {
+        pending.push_back(Cmd::parse("exec quake.rc").unwrap().into_owned());
     }
 }
 
@@ -256,12 +329,23 @@ fn main() -> ExitCode {
 
         dir.canonicalize().unwrap_or(dir)
     });
+    let games = games.collect::<Vec<_>>();
 
-    #[derive(Parser)]
-    #[command(name = "screenshot", about = "Take a screenshot and save it to a file")]
-    struct Screenshot {
-        path: String,
-    }
+    let listen_server = SeismonListenServerPlugin {
+        mode: match opt.listen_server_mode {
+            ListenServerKind::SingleThreaded => ListenServerMode::SameWorld,
+            ListenServerKind::MultiThreaded => {
+                let games = games.clone();
+                let asset_sources: Arc<dyn Fn(&mut App) + Send + Sync> =
+                    Arc::new(move |server: &mut App| {
+                        server.add_plugins(PakfilePlugin::from_paths(games.iter().cloned()));
+                    });
+                ListenServerMode::Thread { asset_sources }
+            }
+        },
+    };
+
+    let stuff = stuff_cmds(&opt.commands);
 
     app
         // TODO: Respect game dir.
@@ -269,62 +353,25 @@ fn main() -> ExitCode {
         .add_plugins(PakfilePlugin::from_paths(games))
         .add_plugins(default_plugins)
         .insert_resource(AudioContextConfig(FirewheelConfig {
-            // Ensure the graph has an input
+            // Occasionally the event buffer will fill up
+            // TODO: Revisit this once the server is in a
+            // different app - this may only be causing
+            // issues because of the server sometimes
+            // inflating frame times.
             immediate_event_capacity: 1024,
             ..Default::default()
         }))
         // TODO: These shouldn't be here, we should have `SeismonCorePlugin`
         .add_plugins(MdlPlugin::default())
         .add_plugins(SprPlugin::default())
-        .add_plugins(SeismonClientPlugin{
+        .add_plugins(SeismonClientPlugin {
             base_dir: opt.base_dir.clone(),
             game: opt.game.clone(),
             main_menu: menu::build_main_menu,
+            configure_client: Box::new(move |client| configure_client(client, stuff.clone())),
         })
-        .add_plugins(SeismonListenServerPlugin)
-        .command(|In(Screenshot { path }), mut commands: Commands| {
-            use bevy::render::view::window::screenshot::{Screenshot, save_to_disk};
-
-            commands.spawn(Screenshot::primary_window())
-               .observe(save_to_disk(path));
-        })
-        .cvar_on_set(
-            "cl_title",
-            "Quake",
-            cmd_gametitle,
-            "Set the title of the window",
-        )
-        .cvar_on_set(
-            "r_exposure",
-            "default",
-            cmd_exposure,
-            "Set the physically-based exposure of the screen: indoor, sunlight, overcast, blender, or a specific ev100 value",
-        )
-        .cvar_on_set(
-            "gamma",
-            "1",
-            cmd_gamma,
-            "Adjust the gamma of the screen",
-        )
-        .cvar_on_set(
-            "r_saturation",
-            "1",
-            cmd_saturation,
-            "Adjust the color saturation of the screen",
-        )
-        .cvar_on_set(
-            "r_postsaturation",
-            "1",
-            cmd_postsaturation,
-            "Adjust the color saturation of the screen (applied after tonemapping)",
-        )
-        .cvar_on_set(
-            "r_tonemapping",
-            "sbdt",
-            cmd_tonemapping,
-            "Set the tonemapping type - Tony McMapFace (tmmf), AgX, ACES, Blender Filmic (blender), Somewhat Boring Display Transform (sbdt), or none",
-        )// .insert_resource(DefaultOpaqueRendererMethod::deferred())
-        .add_systems(Startup, startup(opt));
+        .add_plugins(listen_server)
+        .add_systems(Startup, startup);
 
     #[cfg(feature = "screen-record")]
     app.add_plugins(bevy_dev_tools::EasyScreenRecordPlugin {

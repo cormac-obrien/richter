@@ -1,7 +1,8 @@
 use std::{collections::BTreeSet, mem, str::FromStr};
 
 use bevy_ecs::{
-    resource::Resource,
+    component::Component,
+    entity::Entity,
     system::{In, SystemId},
 };
 use hashbrown::{HashMap, hash_map::Entry};
@@ -12,14 +13,20 @@ use serde::{
 use serde_lexpr::Value;
 use snafu::Backtrace;
 
-use crate::{CName, ConsoleError, Cvar, ErasedBuiltinSystemReturn, Trigger};
+use crate::{CName, Cmd, ConsoleError, Cvar, ErasedBuiltinSystemReturn, ExecResult, Trigger};
 
 // TODO: Use `On` so this acts like a regular observer, with the only difference being that
 // it can optionally hold up execution of further commands. This is useful for commands like `wait`.
 // This would also make the
-pub(crate) type BuiltinSystem = SystemId<In<Box<[String]>>, ErasedBuiltinSystemReturn>;
-pub(crate) type ActionSystem = SystemId<In<(Trigger, Box<[String]>)>, ()>;
-pub(crate) type OnSetCvarSystem = SystemId<In<Value>>;
+/// A registered command. The entity is the caller (the entity whose
+/// [`PendingCommands`](crate::PendingCommands) queued the command).
+pub(crate) type BuiltinSystem = SystemId<In<(Entity, Box<[String]>)>, ErasedBuiltinSystemReturn>;
+/// A registered action handler. The entity is the caller.
+pub(crate) type ActionSystem = SystemId<In<(Entity, (Trigger, Box<[String]>))>, ()>;
+/// A cvar change handler. The entity is the one holding the [`Registry`] whose cvar changed.
+pub(crate) type OnSetCvarSystem = SystemId<In<(Entity, Value)>>;
+/// Runs commands that the registry doesn't know. The entity is the caller.
+pub(crate) type UnhandledSystem = SystemId<In<(Entity, Cmd<'static>)>, ExecResult>;
 
 // TODO: Add more-complex scripting language
 #[derive(Clone, Debug)]
@@ -57,13 +64,19 @@ pub(crate) struct EqHack<T>(pub(crate) T);
 impl<T> Eq for EqHack<T> where T: PartialEq {}
 
 /// Stores registered commands, cvars, aliases and actions.
-#[derive(Resource, Default, Clone)]
+///
+/// This is a component: commands queued with [`RunCmd`](crate::RunCmd) run against the registry on
+/// the caller, or on the caller's nearest [`ChildOf`](bevy_ecs::hierarchy::ChildOf) ancestor
+/// with one. Register commands on it using [`RegisterCmdExt`](crate::RegisterCmdExt).
+#[derive(Component, Default, Clone)]
 pub struct Registry {
     // We store a history so that we can remove functions and see the previously-defined ones
     // TODO: Implement a compression pass (e.g. after a removal)
     commands: HashMap<CName, (CommandImpl, Vec<CommandImpl>)>,
-    pub(crate) changed_cvars: HashMap<EqHack<SystemId<In<Value>>>, Value>,
+    pub(crate) changed_cvars: HashMap<EqHack<OnSetCvarSystem>, Value>,
     names: BTreeSet<CName>,
+    /// See [`RegisterCmdExt::on_unhandled`](crate::RegisterCmdExt::on_unhandled).
+    pub(crate) on_unhandled: Option<UnhandledSystem>,
 }
 
 impl Registry {
@@ -101,7 +114,7 @@ impl Registry {
         &mut self,
         name: S,
         cvar: C,
-        on_set: Option<SystemId<In<Value>>>,
+        on_set: Option<OnSetCvarSystem>,
         help: H,
     ) where
         S: Into<CName>,
@@ -248,7 +261,7 @@ impl Registry {
     pub(crate) fn get_cvar_mut<S: AsRef<str>>(
         &mut self,
         name: S,
-    ) -> Option<(&mut Cvar, Option<SystemId<In<Value>>>)> {
+    ) -> Option<(&mut Cvar, Option<OnSetCvarSystem>)> {
         self.get_mut(name).and_then(|info| match &mut info.kind {
             CmdKind::Cvar { cvar, on_set } => Some((cvar, *on_set)),
             _ => None,
@@ -283,6 +296,20 @@ impl Registry {
         }
 
         out
+    }
+
+    /// Resets every cvar to its default value.
+    pub fn reset_all(&mut self) {
+        let all_cvars = self.cvar_names().map(ToString::to_string).collect::<Vec<_>>();
+        for name in all_cvars {
+            self.reset_cvar(name).expect("Name came from `cvar_names`");
+        }
+    }
+
+    /// The help text for `name`, formatted as `name: help`, or `None` if there is no such
+    /// command, cvar, alias or action.
+    pub fn help_text(&self, name: &str) -> Option<String> {
+        self.get(name).map(|CommandImpl { help, .. }| format!("{name}: {help}"))
     }
 
     pub fn set_cvar_raw<N>(&mut self, name: N, value: Value) -> Result<Value, ConsoleError>

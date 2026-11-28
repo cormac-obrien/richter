@@ -1,6 +1,6 @@
 use std::{fmt::Display, hash::Hash, str::FromStr, sync::LazyLock};
 
-use bevy_mod_commands::RunCmd;
+use bevy_mod_commands::Cmd;
 pub use bevy_mod_commands::Trigger;
 
 use anyhow::{bail, format_err};
@@ -322,14 +322,14 @@ pub fn binding(input: &str) -> nom::IResult<&str, Binding<'_>> {
 
 #[derive(Clone, Debug)]
 pub struct Binding<'a> {
-    pub commands: Vec<RunCmd<'a>>,
+    pub commands: Vec<Cmd<'a>>,
     pub valid: BindingValidState,
 }
 
 impl Binding<'_> {
     pub fn into_owned(self) -> Binding<'static> {
         Binding {
-            commands: self.commands.into_iter().map(RunCmd::into_owned).collect(),
+            commands: self.commands.into_iter().map(Cmd::into_owned).collect(),
             valid: self.valid,
         }
     }

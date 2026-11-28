@@ -11,7 +11,7 @@
 use std::sync::LazyLock;
 
 use bevy::prelude::*;
-use bevy_mod_commands::{ConsoleError, Registry, RunCmd};
+use bevy_mod_commands::{ConsoleError, RunCmd};
 use bevy_mod_scripting::bindings::{InteropError, NamespaceBuilder, V};
 use bevy_mod_scripting_qcvm::QcString;
 use dashmap::DashSet;
@@ -144,7 +144,7 @@ pub fn core_builtins<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
     .register("cvar", |name: S| {
         with_vm_ctx(|ctx| {
             let name = String::from_utf8_lossy(string(&name)).into_owned();
-            let f: f32 = match ctx.world.resource::<Registry>().read_cvar(&name) {
+            let f: f32 = match ctx.registry()?.read_cvar(&name) {
                 Ok(f) => f,
                 Err(e) => {
                     if !CVARS_WARNED.contains(&name) {
@@ -164,7 +164,7 @@ pub fn core_builtins<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
             let var = String::from_utf8_lossy(string(&var));
             let val = String::from_utf8_lossy(string(&val));
 
-            let mut registry = ctx.world.resource_mut::<Registry>();
+            let mut registry = ctx.registry_mut()?;
 
             if let Err(e) = registry.set_cvar(&var, &val) {
                 // Warn about missing cvars the first time, but other kinds of errors should
@@ -190,7 +190,8 @@ pub fn core_builtins<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
     })
     .register("localcmd", |s: S| {
         with_vm_ctx(|ctx| {
-            local_cmd(ctx.world, string(&s));
+            let console = ctx.console()?;
+            local_cmd(ctx.world, console, string(&s));
             Ok(())
         })
     })
@@ -300,12 +301,12 @@ fn next_ent(ctx: &mut QcVmCtx<'_>, start: Entity) -> Entity {
     ctx.storage.next_edict(ctx.world, start).map(|(_, ent)| ent).unwrap_or(ctx.root)
 }
 
-/// Runs console commands, as `localcmd` does.
+/// Queues console commands on `console`, as `localcmd` does.
 ///
 /// Equivalent to `PF_localcmd`.
-pub fn local_cmd(world: &mut World, text: &[u8]) {
+pub fn local_cmd(world: &mut World, console: Entity, text: &[u8]) {
     let text = String::from_utf8_lossy(text);
-    let cmds = match RunCmd::parse_many(&text) {
+    let cmds = match RunCmd::parse_many(console, &text) {
         Ok(cmds) => cmds,
         Err(e) => {
             warn!("localcmd: failed to parse {text:?}: {e}");
@@ -314,6 +315,6 @@ pub fn local_cmd(world: &mut World, text: &[u8]) {
     };
 
     for cmd in cmds {
-        world.write_message(cmd.into_owned());
+        world.trigger(cmd);
     }
 }

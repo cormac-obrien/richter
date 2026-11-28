@@ -8,7 +8,7 @@ use serde_lexpr::Value;
 
 use super::{buffers::with_buffers, qc_string};
 use crate::common::{
-    console::ConsoleOutput,
+    console::ConsolePrint,
     qc::{
         QC_CREATED_HELP,
         stub::{S, string},
@@ -105,13 +105,10 @@ pub fn check_command(registry: &Registry, name: &str) -> f32 {
     }
 }
 
-/// Prints to the console, like `print`.
-pub fn console_print(world: &mut World, text: &[u8]) {
+/// Prints to the console of `console`, like `print`.
+pub fn console_print(world: &mut World, console: Entity, text: &[u8]) {
     info!("{}", String::from_utf8_lossy(text).trim_end());
-    let time = world.get_resource::<Time<Real>>().cloned();
-    if let (Some(mut console), Some(time)) = (world.get_resource_mut::<ConsoleOutput>(), time) {
-        console.print(text, &time);
-    }
+    world.write_message(ConsolePrint::new(console, text.to_vec()));
 }
 
 fn lossy(s: &S) -> String {
@@ -123,7 +120,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
         // FTEQW ignores the default value unless the flags are passed too.
         let value = if builtin_argc() > 2 { lossy(&value) } else { String::new() };
         with_vm_ctx(|ctx| {
-            let mut registry = ctx.world.resource_mut::<Registry>();
+            let mut registry = ctx.registry_mut()?;
             let name = lossy(&name);
             if registry.contains(&name) {
                 return Ok(0.);
@@ -133,7 +130,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
     })
     .register("cvar_string", |name: S| {
         with_vm_ctx(|ctx| {
-            let registry = ctx.world.resource::<Registry>();
+            let registry = ctx.registry()?;
             Ok(match registry.get_cvar(lossy(&name)) {
                 Some(cvar) => qc_string(cvar_value_string(cvar.value())),
                 None => V(QcString::from("")),
@@ -142,7 +139,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
     })
     .register("cvar_defstring", |name: S| {
         with_vm_ctx(|ctx| {
-            let registry = ctx.world.resource::<Registry>();
+            let registry = ctx.registry()?;
             Ok(match registry.get_cvar(lossy(&name)) {
                 Some(cvar) => qc_string(cvar_value_string(&cvar.default)),
                 None => V(QcString::from("")),
@@ -151,7 +148,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
     })
     .register("cvar_description", |name: S| {
         with_vm_ctx(|ctx| {
-            let registry = ctx.world.resource::<Registry>();
+            let registry = ctx.registry()?;
             Ok(match registry.get(lossy(&name)) {
                 Some(command) if matches!(command.kind, CmdKind::Cvar { .. }) => {
                     qc_string(command.help.as_bytes())
@@ -161,17 +158,14 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
         })
     })
     .register("cvar_type", |name: S| {
-        with_vm_ctx(|ctx| {
-            Ok(cvar_type_flags(ctx.world.resource::<Registry>(), &lossy(&name)) as f32)
-        })
+        with_vm_ctx(|ctx| Ok(cvar_type_flags(ctx.registry()?, &lossy(&name)) as f32))
     })
     .register("checkcommand", |name: S| {
-        with_vm_ctx(|ctx| Ok(check_command(ctx.world.resource::<Registry>(), &lossy(&name))))
+        with_vm_ctx(|ctx| Ok(check_command(ctx.registry()?, &lossy(&name))))
     })
     .register("buf_cvarlist", |handle: f32, pattern: S, antipattern: S| {
         with_vm_ctx(|ctx| {
-            let names =
-                cvar_list(ctx.world.resource::<Registry>(), string(&pattern), string(&antipattern));
+            let names = cvar_list(ctx.registry()?, string(&pattern), string(&antipattern));
             with_buffers(ctx, |buffers| {
                 if let Some(buffer) = buffers.get_mut(handle) {
                     buffer.strings =
@@ -186,7 +180,8 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
         let count = builtin_argc().clamp(1, args.len());
         let text = args[..count].iter().flat_map(|s| string(s)).copied().collect::<Vec<_>>();
         with_vm_ctx(|ctx| {
-            console_print(ctx.world, &text);
+            let console = ctx.console()?;
+            console_print(ctx.world, console, &text);
             Ok(())
         })
     });

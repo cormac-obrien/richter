@@ -105,13 +105,18 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
                 .enumerate()
                 .map(|(i, arg)| match arg {
                     AnyArg::Void => ScriptValue::Unit,
-                    AnyArg::String(s) => ScriptValue::Reference(ReflectReference::new_allocated(s.clone())),
+                    AnyArg::String(s) => {
+                        ScriptValue::Reference(ReflectReference::new_allocated(s.clone()))
+                    }
                     AnyArg::Entity(e) => ScriptValue::Reference(ctx.entity_ref(*e)),
                     AnyArg::Function(f) => f.to_script(),
                     AnyArg::Field(f) => ScriptValue::Reference(ReflectReference::new_allocated(*f)),
                     AnyArg::Float(x) => match builtin_vector_arg(i) {
                         Some(v) => ScriptValue::List(
-                            v.to_array().into_iter().map(|f| ScriptValue::Float(f.into())).collect(),
+                            v.to_array()
+                                .into_iter()
+                                .map(|f| ScriptValue::Float(f.into()))
+                                .collect(),
                         ),
                         None => ScriptValue::Float((*x).into()),
                     },

@@ -1,7 +1,7 @@
 use std::{fmt, ops::Not, str::FromStr};
 
 use beef::Cow;
-use bevy_ecs::message::Message;
+use bevy_ecs::{entity::Entity, event::EntityEvent, message::Message};
 
 use crate::parse;
 
@@ -92,29 +92,62 @@ impl fmt::Display for CmdName<'_> {
     }
 }
 
-/// A command that didn't match anything in the [`Registry`](crate::Registry).
+/// A command that didn't match anything in the caller's [`Registry`](crate::Registry).
 ///
 /// This message is opt-in: if `Messages<UnhandledCmd>` is registered (with
 /// `app.add_message::<UnhandledCmd>()`), unknown commands are forwarded here and no output is
 /// produced for them. Otherwise, an "Unrecognized command" [`CommandOutput`](crate::CommandOutput)
 /// is emitted instead.
+// TODO: Make this an `EntityEvent`.
 #[derive(Message, PartialEq, Eq, Clone, Debug)]
-#[repr(transparent)]
-pub struct UnhandledCmd(pub RunCmd<'static>);
+pub struct UnhandledCmd {
+    /// The entity whose [`PendingCommands`](crate::PendingCommands) the command was queued on.
+    pub caller: Entity,
+    pub cmd: Cmd<'static>,
+}
+
+/// Queues a command for execution by the [`PendingCommands`](crate::PendingCommands) on
+/// `entity`.
+///
+/// The command is run using the [`Registry`](crate::Registry) on `entity`, or on its nearest
+/// [`ChildOf`](bevy_ecs::hierarchy::ChildOf) ancestor with one. Triggering this on an entity
+/// without [`PendingCommands`](crate::PendingCommands) logs a warning.
+#[derive(EntityEvent, PartialEq, Eq, Clone, Debug)]
+pub struct RunCmd {
+    /// The caller, i.e. the entity whose [`PendingCommands`](crate::PendingCommands) will run the
+    /// command.
+    pub entity: Entity,
+    pub cmd: Cmd<'static>,
+}
+
+impl RunCmd {
+    pub fn new(entity: Entity, cmd: impl Into<Cmd<'static>>) -> Self {
+        Self { entity, cmd: cmd.into() }
+    }
+
+    /// Parses `s` as a sequence of commands (separated by `;` or newlines), each targeting
+    /// `entity`.
+    pub fn parse_many(
+        entity: Entity,
+        s: &str,
+    ) -> Result<Vec<Self>, nom::Err<nom::error::Error<&str>>> {
+        Ok(Cmd::parse_many(s)?.into_iter().map(|cmd| Self::new(entity, cmd.into_owned())).collect())
+    }
+}
 
 /// A command invocation: a name and its arguments.
 ///
-/// Write this as a message to queue a command for execution.
-#[derive(Message, PartialEq, Eq, Clone, Debug)]
-pub struct RunCmd<'a>(pub CmdName<'a>, pub Box<[String]>);
+/// Trigger a [`RunCmd`] to queue one for execution.
+#[derive(PartialEq, Eq, Clone, Debug)]
+pub struct Cmd<'a>(pub CmdName<'a>, pub Box<[String]>);
 
-impl<'a> RunCmd<'a> {
-    pub fn into_owned(self) -> RunCmd<'static> {
-        let RunCmd(name, args) = self;
-        RunCmd(name.into_owned(), args)
+impl<'a> Cmd<'a> {
+    pub fn into_owned(self) -> Cmd<'static> {
+        let Cmd(name, args) = self;
+        Cmd(name.into_owned(), args)
     }
 
-    pub fn parse(s: &'a str) -> Result<Self, <RunCmd<'static> as FromStr>::Err> {
+    pub fn parse(s: &'a str) -> Result<Self, <Cmd<'static> as FromStr>::Err> {
         match parse::command(s) {
             Ok((rest, val)) if rest.chars().all(|c| c.is_ascii_whitespace()) => Ok(val),
             Ok((rest, _)) => Err(nom::Err::Failure(nom::error::Error::new(
@@ -130,11 +163,11 @@ impl<'a> RunCmd<'a> {
     }
 
     pub fn invert(self) -> Option<Self> {
-        self.0.trigger.map(|t| RunCmd(CmdName { trigger: Some(!t), name: self.0.name }, self.1))
+        self.0.trigger.map(|t| Cmd(CmdName { trigger: Some(!t), name: self.0.name }, self.1))
     }
 }
 
-impl fmt::Display for RunCmd<'_> {
+impl fmt::Display for Cmd<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)?;
 
@@ -148,21 +181,21 @@ impl fmt::Display for RunCmd<'_> {
     }
 }
 
-impl FromStr for RunCmd<'static> {
+impl FromStr for Cmd<'static> {
     type Err = nom::Err<nom::error::Error<String>>;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        RunCmd::parse(s).map(RunCmd::into_owned)
+        Cmd::parse(s).map(Cmd::into_owned)
     }
 }
 
-impl From<&'static str> for RunCmd<'static> {
+impl From<&'static str> for Cmd<'static> {
     fn from(s: &'static str) -> Self {
         Self(s.into(), Default::default())
     }
 }
 
-impl From<String> for RunCmd<'static> {
+impl From<String> for Cmd<'static> {
     fn from(s: String) -> Self {
         Self(s.into(), Default::default())
     }

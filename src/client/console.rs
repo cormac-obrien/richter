@@ -5,16 +5,17 @@
 
 use std::{collections::BTreeMap, ops::Range, time::Duration};
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use bevy_mod_commands::{CommandOutput, CommandsSystems, OutputType, Registry, UnhandledCmd};
+use bevy_mod_commands::{Cmd, CmdRegistry, CommandOutput, CommandsSystems, OutputType};
 use seismon_utils::{QStr, QString};
 
 use crate::{
-    client::{Disconnect, NewConnection, input::InputFocus},
+    client::{ClientRoot, Connection, Disconnect, LocalServer, NewConnection, input::InputFocus},
     common::{
         console::{
-            ConsoleInput, ConsoleOutput, ConsoleText, SeismonConsoleCorePlugin, Timestamp,
-            millis_i64,
+            ConsoleInput, ConsoleOutput, ConsolePrint, ConsoleText, SeismonConsoleCorePlugin,
+            Timestamp, millis_i64,
         },
         net::{ClientCmd, ClientMessage, MessageKind},
     },
@@ -39,8 +40,7 @@ impl Plugin for SeismonConsoleRenderPlugin {
         }
 
         app.add_plugins(SeismonConsoleCorePlugin::new())
-            .add_message::<UnhandledCmd>()
-            .add_message::<CommandOutput>()
+            .add_message::<ForwardToServer>()
             .init_resource::<ConsoleOutput>()
             .insert_resource(ConsoleInput::new(Default::default()).unwrap())
             .init_resource::<RenderConsoleOutput>()
@@ -70,9 +70,59 @@ impl Plugin for SeismonConsoleRenderPlugin {
             )
             .add_systems(
                 PostUpdate,
-                (systems::write_command_output, systems::send_unhandled_commands_to_server)
-                    .after(CommandsSystems),
+                (systems::write_command_output, systems::forward_to_server).after(CommandsSystems),
             );
+    }
+}
+
+/// Sends a command from a client to a server, e.g. a command the client doesn't know, or the
+/// server's half of `reset`. Write these with [`ForwardCmds`], which picks the server.
+#[derive(Message, Debug, Clone)]
+pub struct ForwardToServer {
+    /// The client entity that ran the command.
+    pub client: Entity,
+    pub cmd: Cmd<'static>,
+    pub to: ForwardTo,
+}
+
+/// Where a [`ForwardToServer`] goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForwardTo {
+    /// The console of the server that the client hosts (see [`LocalServer`]), as Quake runs host
+    /// commands such as `map`.
+    LocalServer,
+    /// The server that the client is playing on, as the client's player (Quake's
+    /// `Cmd_ForwardToServer`).
+    Connection,
+}
+
+/// Forwards commands from a client to a server.
+#[derive(SystemParam)]
+pub struct ForwardCmds<'w, 's> {
+    forward: MessageWriter<'w, ForwardToServer>,
+    local: Query<'w, 's, &'static mut LocalServer>,
+    conn: Option<Res<'w, Connection>>,
+}
+
+impl ForwardCmds<'_, '_> {
+    /// Forwards `cmd`, run by `client`.
+    ///
+    /// While the client is playing on a server, commands go to that server, as the client's
+    /// player. Otherwise (e.g. at startup or in a demo), they go to the console of the server that
+    /// the client hosts. The hosted server's own commands always go to it, as Quake's host
+    /// commands do.
+    pub fn forward(&mut self, client: Entity, cmd: Cmd<'static>) {
+        let playing = self.conn.as_ref().is_some_and(|conn| !conn.is_demo());
+
+        let to = match self.local.get_mut(client) {
+            Ok(mut local) if !playing || (!local.is_active() && local.has_command(&cmd.0.name)) => {
+                local.record_sent();
+                ForwardTo::LocalServer
+            }
+            _ => ForwardTo::Connection,
+        };
+
+        self.forward.write(ForwardToServer { client, cmd, to });
     }
 }
 
@@ -285,29 +335,48 @@ mod systems {
         }
     }
 
-    pub fn send_unhandled_commands_to_server(
-        mut unhandled: MessageReader<UnhandledCmd>,
+    pub fn forward_to_server(
+        mut forward: MessageReader<ForwardToServer>,
         mut to_server: MessageWriter<ClientMessage>,
         mut console_out: ResMut<ConsoleOutput>,
         time: Res<Time<Real>>,
     ) {
-        for UnhandledCmd(e) in unhandled.read() {
-            // TODO: Receive cmd output from server(?)
-            console_out.println(format!("Sending \"{}\" to server...", e.0.name), &time);
+        for ForwardToServer { cmd, to, .. } in forward.read() {
+            // Commands for a local server are passed on by whatever runs it.
+            if *to != ForwardTo::Connection {
+                continue;
+            }
 
-            to_server.write(string_cmd_message(&e.to_string()));
+            // TODO: Send through the client's own connection once `Connection` is on the client
+            //       entity.
+            console_out.println(format!("Sending \"{}\" to server...", cmd.0), &time);
+
+            to_server.write(string_cmd_message(&cmd.to_string()));
         }
     }
 
+    /// Prints the output of commands run by a client, and text printed to its console.
     pub fn write_command_output(
         mut outputs: MessageReader<CommandOutput>,
+        mut prints: MessageReader<ConsolePrint>,
+        clients: Query<(), With<ClientRoot>>,
         mut console_out: ResMut<ConsoleOutput>,
         time: Res<Time<Real>>,
     ) {
-        for CommandOutput { output, output_ty } in outputs.read() {
-            match output_ty {
-                OutputType::Console => console_out.println(output.as_bytes(), &time),
-                OutputType::Alert => console_out.println_alert(output.as_bytes(), &time),
+        let outputs = outputs.read().map(|CommandOutput { caller, output, output_ty }| {
+            (*caller, output.as_bytes(), output_ty)
+        });
+        let prints =
+            prints.read().map(|ConsolePrint { console, text, ty }| (*console, &*text.raw, ty));
+
+        for (caller, text, ty) in outputs.chain(prints) {
+            if !clients.contains(caller) {
+                continue;
+            }
+
+            match ty {
+                OutputType::Console => console_out.println(text, &time),
+                OutputType::Alert => console_out.println_alert(text, &time),
             }
         }
     }
@@ -318,13 +387,17 @@ mod systems {
         console_in: Res<ConsoleInput>,
         mut render_in: ResMut<RenderConsoleInput>,
         time: Res<Time<Real>>,
-        registry: Res<Registry>,
+        client: Single<Entity, With<ClientRoot>>,
+        registries: CmdRegistry,
     ) {
         if let Some(center) = console_out.drain_center_print() {
             render_out.center_print = center;
         }
 
-        let center_time = registry.read_cvar::<f32>("scr_centertime").unwrap_or(2.);
+        let center_time = registries
+            .get(*client)
+            .and_then(|registry| registry.read_cvar::<f32>("scr_centertime").ok())
+            .unwrap_or(2.);
         if !render_out.center_print.1.is_empty()
             && millis_i64(time.elapsed())
                 > (render_out.center_print.0.timestamp + (center_time * 1000.) as i64)

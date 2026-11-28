@@ -389,13 +389,9 @@ impl ServerCtx<'_> {
 
     /// The latest movement command of the client controlling `entity`.
     fn client_cmd(&self, entity: Entity) -> MoveCmd {
-        self.world
-            .resource::<super::Session>()
-            .persist
-            .client_slots
-            .active_clients()
-            .find(|(_, client)| client.entity == entity)
-            .map(|(_, client)| client.cmd)
+        super::active_clients(self.world)
+            .find(|(_, _, client)| client.entity == entity)
+            .map(|(_, _, client)| client.cmd)
             .unwrap_or_default()
     }
 

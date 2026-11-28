@@ -1,11 +1,15 @@
 use bevy::{
-    ecs::system::{Commands, In},
-    time::{Fixed, Time},
+    ecs::{
+        entity::Entity,
+        system::{In, ResMut},
+        world::EntityWorldMut,
+    },
+    log::warn,
 };
 
-use bevy_mod_commands::RegisterCmdExt;
+use bevy_mod_commands::{RegisterCmdExt, serde_lexpr::Value};
 
-pub fn register_cvars<A: RegisterCmdExt>(app: &mut A) {
+pub fn register_cvars(app: &mut EntityWorldMut) {
     // TODO: X-Men: Ravages of Apocalypse uses `temp1` as a cvar, we should have some way to
     // explicitly cvars       that haven't been declared.
     app.cvar("sv_paused", "0", "1 if the server is paused, 0 otherwise")
@@ -32,7 +36,6 @@ pub fn register_cvars<A: RegisterCmdExt>(app: &mut A) {
         .cvar("timelimit", "0", "End game when the level has been running for this amount of time (in seconds)")
         .cvar("sv_aim", "2", "Maximum auto-aim distance")
         .cvar("sv_maxvelocity", "2000", "Maximum velocity of entities")
-        .cvar("sv_maxvelocity", "2000", "Maximum velocity of entities")
         .cvar("sv_maxspeed", "320", "Set the ground speed that the player will try to walk at (not the maximum possible speed)")
         .cvar("sv_maxairspeed", "30", "Set the air speed that the player will try to move at (not the maximum possible speed)")
         .cvar("sv_stopspeed", "100", "Set the player's grounded friction")
@@ -43,10 +46,13 @@ pub fn register_cvars<A: RegisterCmdExt>(app: &mut A) {
         .cvar_on_set(
             "sys_tickrate",
             "0.05",
-            |In(new_tickrate), mut commands: Commands| {
-                commands.insert_resource(Time::<Fixed>::from_seconds(
-                    serde_lexpr::from_value(&new_tickrate).unwrap_or(0.05),
-                ));
+            |In((_, new_tickrate)): In<(Entity, Value)>,
+             mut clock: ResMut<super::clock::ServerClock>| {
+                let secs: f32 = serde_lexpr::from_value(&new_tickrate).unwrap_or(0.05);
+                match std::time::Duration::try_from_secs_f32(secs) {
+                    Ok(tick) => clock.set_tick(tick),
+                    Err(e) => warn!("Invalid sys_tickrate {secs}: {e}"),
+                }
             },
             "Tickrate of server (how often the server updates)",
         );

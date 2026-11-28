@@ -2,8 +2,8 @@ use std::{marker::PhantomData, ops::ControlFlow};
 
 use bevy::{asset::LoadState, prelude::*};
 use bevy_mod_commands::{
-    AliasInfo, CommandIncomplete, ExecResult, PendingCommands, RegisterCmdExt as _, Registry,
-    RunCmd,
+    AliasInfo, Cmd, CmdRegistry, CommandIncomplete, ExecResult, PendingCommands,
+    RegisterCmdExt as _,
 };
 use clap::Parser;
 
@@ -13,21 +13,23 @@ use crate::{
 };
 
 use super::{
-    Connection, ConnectionStage, ConnectionTarget, DemoQueue, connect,
+    Connection, ConnectionStage, ConnectionTarget, DemoQueue, LocalServer, connect,
+    console::ForwardCmds,
     input::InputFocus,
     sound::{MixerMessage, MusicSource},
 };
 
-/// Reports whether a local server is running, so `startdemos` doesn't interrupt it.
-///
-/// The client doesn't know about the server, so whatever runs one (e.g.
-/// [`SeismonListenServerPlugin`](crate::listen::SeismonListenServerPlugin)) installs this. If it
-/// isn't present, no local server is assumed.
-#[derive(Resource, Clone, Copy)]
-pub struct LocalServerActive(pub fn(&World) -> bool);
+pub fn register_commands(client: &mut EntityWorldMut) {
+    // Commands the client doesn't know are the server's.
+    client.on_unhandled(
+        |In((caller, cmd)): In<(Entity, Cmd<'static>)>, mut forward: ForwardCmds| {
+            forward.forward(caller, cmd);
+            ExecResult::default()
+        },
+    );
 
-pub fn register_commands(app: &mut App) {
-    app.action("forward")
+    client
+        .action("forward")
         .action("mlook")
         .action("moveleft")
         .action("back")
@@ -49,8 +51,8 @@ pub fn register_commands(app: &mut App) {
     struct ToggleConsole;
 
     // set up overlay/ui toggles
-    app.command(
-        |In(ToggleConsole),
+    client.command(
+        |In((_, ToggleConsole)): In<(Entity, ToggleConsole)>,
          conn: Option<Res<Connection>>,
          focus: Res<State<InputFocus>>,
          mut next_focus: ResMut<NextState<InputFocus>>| {
@@ -79,22 +81,24 @@ pub fn register_commands(app: &mut App) {
     struct PauseDemo;
 
     // set up overlay/ui toggles
-    app.command(|In(PauseDemo), mut time: ResMut<Time<Virtual>>| {
-        if time.is_paused() {
-            time.unpause();
-        } else {
-            time.pause();
-        }
+    client.command(
+        |In((_, PauseDemo)): In<(Entity, PauseDemo)>, mut time: ResMut<Time<Virtual>>| {
+            if time.is_paused() {
+                time.unpause();
+            } else {
+                time.pause();
+            }
 
-        ExecResult::default()
-    });
+            ExecResult::default()
+        },
+    );
 
     #[derive(Parser)]
     #[command(name = "togglemenu", about = "Open or close the menu")]
     struct ToggleMenu;
 
-    app.command(
-        |In(ToggleMenu),
+    client.command(
+        |In((_, ToggleMenu)): In<(Entity, ToggleMenu)>,
          conn: Option<Res<Connection>>,
          focus: Res<State<InputFocus>>,
          mut next_focus: ResMut<NextState<InputFocus>>| {
@@ -124,20 +128,22 @@ pub fn register_commands(app: &mut App) {
     }
 
     // set up connection console commands
-    app.command(|In(Connect { remote }), mut commands: Commands| match connect(&remote) {
-        Ok((new_conn, new_state)) => {
-            commands.write_message(NewConnection::Server(Some(Box::new(new_conn)), new_state));
-            ExecResult::default()
+    client.command(|In((_, Connect { remote })): In<(Entity, Connect)>, mut commands: Commands| {
+        match connect(&remote) {
+            Ok((new_conn, new_state)) => {
+                commands.write_message(NewConnection::Server(Some(Box::new(new_conn)), new_state));
+                ExecResult::default()
+            }
+            Err(e) => e.to_string().into(),
         }
-        Err(e) => e.to_string().into(),
     });
 
     #[derive(Parser)]
     #[command(name = "reconnect", about = "Reconnect to the current server")]
     struct Reconnect;
 
-    app.command(
-        |In(Reconnect),
+    client.command(
+        |In((_, Reconnect)): In<(Entity, Reconnect)>,
          mut conn: Option<ResMut<Connection>>,
          mut next_focus: ResMut<NextState<InputFocus>>| {
             if let Some(conn) = conn.as_deref_mut()
@@ -157,14 +163,18 @@ pub fn register_commands(app: &mut App) {
     #[command(name = "reconnect", about = "Disconnect from the current server")]
     struct Disconnect;
 
-    app.command(|In(Disconnect), mut commands: Commands, conn: Option<Res<Connection>>| {
-        if conn.is_some() {
-            commands.write_message(crate::client::Disconnect);
-            ExecResult::default()
-        } else {
-            "not connected".into()
-        }
-    });
+    client.command(
+        |In((_, Disconnect)): In<(Entity, Disconnect)>,
+         mut commands: Commands,
+         conn: Option<Res<Connection>>| {
+            if conn.is_some() {
+                commands.write_message(crate::client::Disconnect);
+                ExecResult::default()
+            } else {
+                "not connected".into()
+            }
+        },
+    );
 
     #[derive(Parser)]
     #[command(name = "playdemo", about = "Play a specific demo")]
@@ -173,8 +183,8 @@ pub fn register_commands(app: &mut App) {
     }
 
     // TODO: Deduplicate this and `StartDemos`
-    app.command(
-        |In(PlayDemo { demo }),
+    client.command(
+        |In((_, PlayDemo { demo })): In<(Entity, PlayDemo)>,
          mut commands: Commands,
          assets: Res<AssetServer>,
          mut time: ResMut<Time<Virtual>>| {
@@ -194,13 +204,29 @@ pub fn register_commands(app: &mut App) {
         demos: Vec<String>,
     }
 
+    #[expect(
+        clippy::box_collection,
+        reason = "`CommandIncomplete` passes its context as a `Box<T>`, so the `Vec` must be boxed"
+    )]
     fn start_demos(
-        In((demos, local_server_active)): In<(Vec<String>, bool)>,
+        In((caller, demos)): In<(Entity, Box<Vec<String>>)>,
+        local_servers: Query<&LocalServer>,
         mut commands: Commands,
         assets: Res<AssetServer>,
         mut time: ResMut<Time<Virtual>>,
         mut demo_queue: ResMut<DemoQueue>,
-    ) {
+    ) -> ControlFlow<ExecResult, Box<Vec<String>>> {
+        let local_server = local_servers.get(caller).ok();
+
+        // Wait for the commands sent to the server so far, so that e.g. `map start; startdemos
+        // demo1` sees the level that `map` starts, as it does in Quake.
+        if local_server.is_some_and(LocalServer::is_busy) {
+            return ControlFlow::Continue(demos);
+        }
+
+        let local_server_active = local_server.is_some_and(LocalServer::is_active);
+        let demos = *demos;
+
         if demos.is_empty() {
             demo_queue.reset();
         } else {
@@ -215,18 +241,14 @@ pub fn register_commands(app: &mut App) {
             // TODO: This should look for demos in root or `/demos`
             commands.write_message(NewConnection::Demo(assets.load(format!("{demo}.dem"))));
         }
+
+        ControlFlow::Break(ExecResult::default())
     }
 
-    app.command(|In(StartDemos { demos }), world: &mut World| {
-        // Checked synchronously, so that e.g. `map start; startdemos demo1` doesn't start a demo.
-        let local_server_active =
-            world.get_resource::<LocalServerActive>().is_some_and(|active| (active.0)(world));
-
-        if let Err(e) = world.run_system_cached_with(start_demos, (demos, local_server_active)) {
-            error!("startdemos: {e}");
-        }
-
-        ExecResult::default()
+    client.command(|In((_, StartDemos { demos })): In<(Entity, StartDemos)>| CommandIncomplete {
+        context: Box::new(demos),
+        system: start_demos,
+        marker: PhantomData,
     });
 
     #[derive(Parser)]
@@ -236,40 +258,49 @@ pub fn register_commands(app: &mut App) {
         track: String,
     }
 
-    app.command(|In(Music { track }), mut events: MessageWriter<MixerMessage>| {
-        events.write(MixerMessage::StartMusic(Some(MusicSource::Named(track))));
-        ExecResult::default()
-    });
+    client.command(
+        |In((_, Music { track })): In<(Entity, Music)>, mut events: MessageWriter<MixerMessage>| {
+            events.write(MixerMessage::StartMusic(Some(MusicSource::Named(track))));
+            ExecResult::default()
+        },
+    );
 
     // TODO: Make these subcommands of `music`, with aliases
     #[derive(Parser)]
     #[command(name = "music_stop", about = "Stop the current music track")]
     struct MusicStop;
 
-    app.command(|In(MusicStop), mut events: MessageWriter<MixerMessage>| {
-        events.write(MixerMessage::StopMusic);
-        ExecResult::default()
-    });
+    client.command(
+        |In((_, MusicStop)): In<(Entity, MusicStop)>, mut events: MessageWriter<MixerMessage>| {
+            events.write(MixerMessage::StopMusic);
+            ExecResult::default()
+        },
+    );
 
     // TODO: Make these subcommands of `music`, with aliases
     #[derive(Parser)]
     #[command(name = "music_pause", about = "Pause playback of the current music track")]
     struct MusicPause;
 
-    app.command(|In(MusicPause), mut events: MessageWriter<MixerMessage>| {
-        events.write(MixerMessage::PauseMusic);
-        ExecResult::default()
-    });
+    client.command(
+        |In((_, MusicPause)): In<(Entity, MusicPause)>, mut events: MessageWriter<MixerMessage>| {
+            events.write(MixerMessage::PauseMusic);
+            ExecResult::default()
+        },
+    );
 
     // TODO: Make these subcommands of `music`, with aliases
     #[derive(Parser)]
     #[command(name = "music_resume", about = "Resume playback of the current music track")]
     struct MusicResume;
 
-    app.command(|In(MusicResume), mut events: MessageWriter<MixerMessage>| {
-        events.write(MixerMessage::StartMusic(None));
-        ExecResult::default()
-    });
+    client.command(
+        |In((_, MusicResume)): In<(Entity, MusicResume)>,
+         mut events: MessageWriter<MixerMessage>| {
+            events.write(MixerMessage::StartMusic(None));
+            ExecResult::default()
+        },
+    );
 
     #[derive(Parser)]
     #[command(name = "echo", about = "Echo to the console")]
@@ -277,7 +308,9 @@ pub fn register_commands(app: &mut App) {
         args: Vec<String>,
     }
 
-    app.command(|In(Echo { args })| -> ExecResult { args.join(" ").trim().to_owned().into() });
+    client.command(|In((_, Echo { args })): In<(Entity, Echo)>| -> ExecResult {
+        args.join(" ").trim().to_owned().into()
+    });
 
     #[derive(Parser)]
     #[command(name = "alias", about = "Make an alias command")]
@@ -286,37 +319,44 @@ pub fn register_commands(app: &mut App) {
         commands: Option<String>,
     }
 
-    app.command(|In(Alias { alias_name, commands }), mut registry: ResMut<Registry>| {
-        match (alias_name, commands) {
-            (None, None) => {
-                let aliases = registry.aliases();
+    client.command(
+        |In((caller, Alias { alias_name, commands })): In<(Entity, Alias)>,
+         mut registries: CmdRegistry| {
+            let Some(mut registry) = registries.get_mut(caller) else {
+                return ExecResult::default();
+            };
 
-                // TODO: There's probably a better way to do this
-                let mut count = 0;
-                let alias_text = aliases.flat_map(|AliasInfo { name, target, help: _ }| {
-                    count += 1;
-                    ["    ", name, ": ", target, "\n"]
-                });
-                let mut out = String::new();
-                for text in alias_text {
-                    out.push_str(text);
+            match (alias_name, commands) {
+                (None, None) => {
+                    let aliases = registry.aliases();
+
+                    // TODO: There's probably a better way to do this
+                    let mut count = 0;
+                    let alias_text = aliases.flat_map(|AliasInfo { name, target, help: _ }| {
+                        count += 1;
+                        ["    ", name, ": ", target, "\n"]
+                    });
+                    let mut out = String::new();
+                    for text in alias_text {
+                        out.push_str(text);
+                    }
+                    out.push_str(&count.to_string());
+                    out.push_str("alias command(s)");
+
+                    out.into()
                 }
-                out.push_str(&count.to_string());
-                out.push_str("alias command(s)");
 
-                out.into()
+                (Some(from), Some(to)) => {
+                    registry.alias(from, to);
+
+                    ExecResult::default()
+                }
+
+                // TODO: Alias info for just one alias
+                _ => String::new().into(),
             }
-
-            (Some(from), Some(to)) => {
-                registry.alias(from, to);
-
-                ExecResult::default()
-            }
-
-            // TODO: Alias info for just one alias
-            _ => String::new().into(),
-        }
-    });
+        },
+    );
 
     #[derive(Parser)]
     #[command(name = "find", about = "Find a command by name")]
@@ -324,17 +364,25 @@ pub fn register_commands(app: &mut App) {
         pattern: String,
     }
 
-    app.command(move |In(Find { pattern }), cmds: Res<Registry>| -> ExecResult {
-        // Take every item starting with the target.
-        let it = cmds
-            .all_names()
-            .skip_while(|item| !item.starts_with(&pattern))
-            .take_while(|item| item.starts_with(&pattern))
-            .collect::<Vec<_>>()
-            .join("\n");
+    client.command(
+        move |In((caller, Find { pattern })): In<(Entity, Find)>,
+              registries: CmdRegistry|
+              -> ExecResult {
+            let Some(cmds) = registries.get(caller) else {
+                return ExecResult::default();
+            };
 
-        it.into()
-    });
+            // Take every item starting with the target.
+            let it = cmds
+                .all_names()
+                .skip_while(|item| !item.starts_with(&pattern))
+                .take_while(|item| item.starts_with(&pattern))
+                .collect::<Vec<_>>()
+                .join("\n");
+
+            it.into()
+        },
+    );
 
     #[derive(Parser)]
     #[command(name = "exec", about = "Execute a cfg file")]
@@ -343,19 +391,23 @@ pub fn register_commands(app: &mut App) {
         cfgs: Vec<String>,
     }
 
-    app.command(move |In(Exec { cfgs }), world: &mut World| {
+    client.command(move |In((_, Exec { cfgs })): In<(Entity, Exec)>, world: &mut World| {
         #[expect(
             clippy::box_collection,
-            reason = "`CommandIncomplete` passes its context as `In<Box<T>>`, so the `Vec` must be boxed"
+            reason = "`CommandIncomplete` passes its context as a `Box<T>`, so the `Vec` must be boxed"
         )]
         fn continuation(
             // Have to double-box because we can't downcast `Box<dyn Any>` to `Box<[..]>`
             // Handles are in reverse order to allow `pop`
-            In(mut cfg_handles): In<Box<Vec<Handle<TextAsset>>>>,
+            In((caller, mut cfg_handles)): In<(Entity, Box<Vec<Handle<TextAsset>>>)>,
             asset_server: Res<AssetServer>,
             assets: Res<Assets<TextAsset>>,
-            mut pending_commands: ResMut<PendingCommands>,
+            mut pending_commands: Query<&mut PendingCommands>,
         ) -> ControlFlow<ExecResult, Box<Vec<Handle<TextAsset>>>> {
+            let Ok(mut pending_commands) = pending_commands.get_mut(caller) else {
+                return ControlFlow::Break("exec: the caller has no command queue".into());
+            };
+
             while let Some(cfg) = cfg_handles.pop() {
                 match asset_server.load_state(&cfg) {
                     LoadState::Loaded => {}
@@ -379,10 +431,10 @@ pub fn register_commands(app: &mut App) {
                 let script_file =
                     assets.get(&cfg).expect("Asset marked loaded but it was not found");
 
-                match RunCmd::parse_many(&script_file.text) {
+                match Cmd::parse_many(&script_file.text) {
                     Ok(commands) => {
                         for cmd in commands.into_iter().rev() {
-                            pending_commands.0.push_front(cmd.into_owned());
+                            pending_commands.push_front(cmd.into_owned());
                         }
                     }
                     Err(e) => {
@@ -410,7 +462,7 @@ pub fn register_commands(app: &mut App) {
     // struct Bf;
 
     // app.command(
-    //     move |In(Bf), conn: Option<ResMut<Connection>>| -> ExecResult {
+    //     move |In((_, Bf)): In<(Entity, Bf)>, conn: Option<ResMut<Connection>>| -> ExecResult {
     //         const BF_DECAY: f32 = 100.;
 
     //         if let Some(mut conn) = conn {
@@ -463,10 +515,101 @@ pub fn register_commands(app: &mut App) {
         new_name: String,
     }
 
-    app.command(move |In(Name { new_name }), mut registry: ResMut<Registry>| -> ExecResult {
-        match registry.set_cvar_raw("_cl_name", new_name.into()) {
-            Ok(_) => default(),
-            Err(e) => format!("Error: {e}").into(),
-        }
-    });
+    client.command(
+        move |In((caller, Name { new_name })): In<(Entity, Name)>,
+              mut registries: CmdRegistry|
+              -> ExecResult {
+            let Some(mut registry) = registries.get_mut(caller) else {
+                return ExecResult::default();
+            };
+
+            match registry.set_cvar_raw("_cl_name", new_name.into()) {
+                Ok(_) => default(),
+                Err(e) => format!("Error: {e}").into(),
+            }
+        },
+    );
+
+    #[derive(Parser)]
+    #[command(name = "help", about = "Show help text for a command or cvar")]
+    struct Help {
+        #[arg(value_name = "COMMAND")]
+        arg_name: Option<String>,
+    }
+
+    // TODO: Show help for the server's commands too.
+    client.command(
+        |In((caller, Help { arg_name })): In<(Entity, Help)>,
+         registries: CmdRegistry|
+         -> ExecResult {
+            let Some(registry) = registries.get(caller) else {
+                return ExecResult::default();
+            };
+
+            let names = match arg_name {
+                Some(name) => vec![name],
+                None => registry.all_names().map(ToString::to_string).collect(),
+            };
+
+            let mut out = String::new();
+            for name in names {
+                match registry.help_text(&name) {
+                    Some(help) => out.push_str(&help),
+                    None => {
+                        out.push_str("Unknown command: ");
+                        out.push_str(&name);
+                    }
+                }
+                out.push('\n');
+            }
+
+            out.into()
+        },
+    );
+
+    #[derive(Parser)]
+    #[command(name = "reset", about = "Reset a cvar to its initial value")]
+    struct Reset {
+        #[arg(required = true)]
+        cvars: Vec<String>,
+    }
+
+    // Resets the client's cvars, and passes the ones it doesn't have on to the server.
+    client.command(
+        |In((caller, Reset { cvars })): In<(Entity, Reset)>,
+         mut registries: CmdRegistry,
+         mut forward: ForwardCmds| {
+            let Some(mut registry) = registries.get_mut(caller) else {
+                return;
+            };
+
+            let (local, remote): (Vec<_>, Vec<_>) =
+                cvars.into_iter().partition(|name| registry.get_cvar(name).is_some());
+            for name in local {
+                registry.reset_cvar(name).expect("Checked above");
+            }
+
+            if !remote.is_empty() {
+                let cmd = Cmd("reset".into(), remote.into_boxed_slice());
+                forward.forward(caller, cmd);
+            }
+        },
+    );
+
+    #[derive(Parser)]
+    #[command(name = "resetall", about = "Reset all cvars to their initial values")]
+    struct ResetAll;
+
+    // Resets the client's cvars, then the server's.
+    client.command(
+        |In((caller, ResetAll)): In<(Entity, ResetAll)>,
+         mut registries: CmdRegistry,
+         mut forward: ForwardCmds| {
+            if let Some(mut registry) = registries.get_mut(caller) {
+                registry.reset_all();
+            }
+
+            forward.forward(caller, Cmd::from("resetall"));
+        },
+    );
 }

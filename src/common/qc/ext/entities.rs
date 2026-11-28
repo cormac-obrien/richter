@@ -9,7 +9,6 @@ use bevy_mod_scripting_qcvm::{
 };
 
 use super::{AnyArg, qc_string, strings};
-use crate::common::script::ScriptFn;
 use crate::common::qc::{
     QcValue, QcVmCtx, qc_error,
     storage::ref_entity,
@@ -17,6 +16,7 @@ use crate::common::qc::{
     text::com_parse,
     with_vm_ctx,
 };
+use crate::common::script::ScriptFn;
 
 /// The edict number of `entity` (0 for `world`), including removed entities.
 pub fn edict_of(ctx: &QcVmCtx<'_>, entity: Entity) -> usize {
