@@ -158,17 +158,14 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
         })
     })
     .register("cvar_type", |name: S| {
-        with_vm_ctx(|ctx| {
-            Ok(cvar_type_flags(ctx.registry()?, &lossy(&name)) as f32)
-        })
+        with_vm_ctx(|ctx| Ok(cvar_type_flags(ctx.registry()?, &lossy(&name)) as f32))
     })
     .register("checkcommand", |name: S| {
         with_vm_ctx(|ctx| Ok(check_command(ctx.registry()?, &lossy(&name))))
     })
     .register("buf_cvarlist", |handle: f32, pattern: S, antipattern: S| {
         with_vm_ctx(|ctx| {
-            let names =
-                cvar_list(ctx.registry()?, string(&pattern), string(&antipattern));
+            let names = cvar_list(ctx.registry()?, string(&pattern), string(&antipattern));
             with_buffers(ctx, |buffers| {
                 if let Some(buffer) = buffers.get_mut(handle) {
                     buffer.strings =

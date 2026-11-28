@@ -23,10 +23,10 @@ mod value;
 use std::{fmt, sync::Arc};
 
 use bevy::prelude::*;
+use bevy_mod_commands::{Registry, registry_entity};
 use bevy_mod_scripting::bindings::{
     AppScriptFunctionRegistry, InteropError, MagicFunctions, ReflectReference, ThreadWorldContainer,
 };
-use bevy_mod_commands::{Registry, registry_entity};
 use bevy_mod_scripting_qcvm::{QcField, QcString, qcvm::Type};
 
 use crate::common::script::{self, ScriptSchema};

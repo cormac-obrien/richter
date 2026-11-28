@@ -238,9 +238,9 @@ pub fn call_named(
                 result.get_or_insert(value?);
             }
         }
-        result
-            .map(Some)
-            .ok_or_else(|| qc_error(format!("The script of {root} isn't loaded, can't call {name}")))
+        result.map(Some).ok_or_else(|| {
+            qc_error(format!("The script of {root} isn't loaded, can't call {name}"))
+        })
     })
 }
 
