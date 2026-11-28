@@ -1238,6 +1238,12 @@ mod systems {
         // default is 20fps
         commands.insert_resource(Time::from_max_delta(Duration::from_millis(1000 / 20)));
         commands.insert_resource(Connection::from(new_connection));
+        // A new connection signs on from the start. Sign-on replies are only sent when `SignOn`
+        // changes, so if this were left at the previous connection's stage (e.g. `Prespawn`, if
+        // the level was changed again before signing on), the same stage from the new server
+        // would be ignored and the client would wait forever. This runs before server messages
+        // are parsed, so the reset always happens before the new server's first stage.
+        commands.set_state(SignOn(SignOnStage::Not));
         commands.set_state_if_different(ClientGameState::WaitForServer);
         commands.set_state_if_different(InputFocus::Game);
     }
@@ -1541,5 +1547,35 @@ mod systems {
 
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::state::app::StatesPlugin;
+
+    use super::*;
+
+    #[test]
+    fn new_connections_restart_sign_on() {
+        let mut app = App::new();
+        app.add_plugins(StatesPlugin)
+            .init_state::<SignOn>()
+            .init_state::<ClientGameState>()
+            .init_state::<InputFocus>()
+            .add_message::<NewConnection>()
+            .add_systems(PreUpdate, systems::connect);
+
+        // The previous level was changed before the client finished signing on.
+        app.world_mut().resource_mut::<NextState<SignOn>>().set(SignOn(SignOnStage::Prespawn));
+        app.update();
+        assert_eq!(app.world().resource::<State<SignOn>>().0, SignOnStage::Prespawn);
+
+        app.world_mut().write_message(NewConnection::Server(
+            None,
+            ConnectionStage::SignOn(SignOnStage::Prespawn),
+        ));
+        app.update();
+        assert_eq!(app.world().resource::<State<SignOn>>().0, SignOnStage::Not);
     }
 }
