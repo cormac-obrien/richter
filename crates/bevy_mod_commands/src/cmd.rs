@@ -98,6 +98,7 @@ impl fmt::Display for CmdName<'_> {
 /// `app.add_message::<UnhandledCmd>()`), unknown commands are forwarded here and no output is
 /// produced for them. Otherwise, an "Unrecognized command" [`CommandOutput`](crate::CommandOutput)
 /// is emitted instead.
+// TODO: Make this an `EntityEvent`.
 #[derive(Message, PartialEq, Eq, Clone, Debug)]
 pub struct UnhandledCmd {
     /// The entity whose [`PendingCommands`](crate::PendingCommands) the command was queued on.
