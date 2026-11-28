@@ -5,12 +5,11 @@ use bevy_ecs::{
     component::Component,
     entity::{Entity, EntityHashMap},
     hierarchy::ChildOf,
-    lifecycle::HookContext,
     message::{Message, Messages},
-    observer::{Observer, On},
+    observer::On,
     query::With,
     system::{Command, Commands, In, IntoSystem, Local, Query, SystemId, SystemParam},
-    world::{DeferredWorld, World},
+    world::World,
 };
 use bevy_log::{error, info, warn};
 use serde_lexpr::Value;
@@ -197,11 +196,8 @@ impl From<()> for ExecResult {
 /// triggering [`RunCmd`] on the entity, and run against the [`Registry`] on the entity or on its
 /// nearest [`ChildOf`] ancestor with one (see [`CmdRegistry`]).
 #[derive(Component, Default)]
-#[component(on_add = PendingCommands::on_add, on_remove = PendingCommands::on_remove)]
 pub struct PendingCommands {
     queue: VecDeque<Cmd<'static>>,
-    /// The observer that queues [`RunCmd`]s triggered on this entity.
-    observer: Option<Entity>,
 }
 
 impl PendingCommands {
@@ -226,21 +222,10 @@ impl PendingCommands {
     pub fn is_empty(&self) -> bool {
         self.queue.is_empty()
     }
-
-    fn on_add(mut world: DeferredWorld, ctx: HookContext) {
-        let observer =
-            world.commands().spawn(Observer::new(queue_run_cmd).with_entity(ctx.entity)).id();
-        world.get_mut::<PendingCommands>(ctx.entity).expect("Just added").observer = Some(observer);
-    }
-
-    fn on_remove(mut world: DeferredWorld, ctx: HookContext) {
-        if let Some(observer) = world.get::<PendingCommands>(ctx.entity).and_then(|p| p.observer) {
-            world.commands().entity(observer).try_despawn();
-        }
-    }
 }
 
-fn queue_run_cmd(run: On<RunCmd>, mut pending: Query<&mut PendingCommands>) {
+/// Queues each [`RunCmd`] on its target's [`PendingCommands`].
+pub(crate) fn queue_run_cmd(run: On<RunCmd>, mut pending: Query<&mut PendingCommands>) {
     match pending.get_mut(run.entity) {
         Ok(mut pending) => pending.push_back(run.cmd.clone()),
         Err(_) => warn!("Command {} sent to {} with no command queue", run.cmd, run.entity),

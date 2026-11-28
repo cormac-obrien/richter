@@ -70,7 +70,7 @@ impl CommandsPlugin {
 
 impl Plugin for CommandsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
+        app.add_observer(exec::queue_run_cmd).add_systems(
             // TODO: Should this be configurable?
             PostUpdate,
             (exec::execute_console, exec::update_cvars).chain().in_set(CommandsSystems),
@@ -315,7 +315,7 @@ mod tests {
         app.world_mut().flush();
         app.world_mut().trigger(RunCmd::new(a, "x 2".parse::<Cmd>().unwrap()));
 
-        // Re-adding the queue attaches exactly one observer again.
+        // Re-adding the queue queues each command once.
         app.world_mut().entity_mut(a).insert(PendingCommands::new());
         app.world_mut().flush();
         app.world_mut().trigger(RunCmd::new(a, "x 3".parse::<Cmd>().unwrap()));

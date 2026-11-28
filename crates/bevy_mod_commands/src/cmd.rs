@@ -110,7 +110,7 @@ pub struct UnhandledCmd {
 ///
 /// The command is run using the [`Registry`](crate::Registry) on `entity`, or on its nearest
 /// [`ChildOf`](bevy_ecs::hierarchy::ChildOf) ancestor with one. Triggering this on an entity
-/// without [`PendingCommands`](crate::PendingCommands) does nothing.
+/// without [`PendingCommands`](crate::PendingCommands) logs a warning.
 #[derive(EntityEvent, PartialEq, Eq, Clone, Debug)]
 pub struct RunCmd {
     /// The caller, i.e. the entity whose [`PendingCommands`](crate::PendingCommands) will run the
