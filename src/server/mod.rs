@@ -21,8 +21,8 @@ pub use self::host::HostRequest;
 use std::time::Duration;
 
 use bevy_mod_commands::{
-    Cmd, CmdName, CommandOutput, CommandsSystems, OutputType, PendingCommands, Registry, RunCmd,
-    UnhandledCmd, registry_entity,
+    Cmd, CmdName, CommandOutput, OutputType, PendingCommands, Registry, RunCmd, UnhandledCmd,
+    registry_entity,
 };
 use bevy_mod_scripting::asset::ScriptAsset;
 use bevy_mod_scripting_qcvm::{QcOwnedBy, QcString};
@@ -180,7 +180,11 @@ impl Plugin for SeismonServerPlugin {
         clock::build(app);
 
         app.init_resource::<ClientMessageQueue>()
-            .add_systems(First, systems::queue_client_messages)
+            .add_systems(
+                // Just before the server ticks, to include messages written earlier this frame.
+                RunFixedMainLoop,
+                systems::queue_client_messages.in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop),
+            )
             .add_systems(clock::ServerPreTick, systems::recv_client_messages)
             .add_systems(
                 Update,
@@ -192,7 +196,7 @@ impl Plugin for SeismonServerPlugin {
                     .chain()
                     .run_if(resource_exists::<Session>),
             )
-            .add_systems(PostUpdate, systems::server_talkback.after(CommandsSystems))
+            .add_systems(PostUpdate, systems::server_talkback)
             .add_message::<ClientMessage>()
             .add_message::<ServerMessage>()
             .add_message::<ServerEvent>();

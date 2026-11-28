@@ -10,7 +10,7 @@ pub fn register_cvars(client: &mut EntityWorldMut) {
     );
     client.cvar(
         "cl_backspeed",
-        Cvar::new("200").archive(),
+        Cvar::new("400").archive(),
         "the base speed you move when pressing +back",
     );
     client.cvar(
@@ -52,7 +52,7 @@ pub fn register_cvars(client: &mut EntityWorldMut) {
     client.cvar("cl_rollspeed", "200", "the speed threshold at which the camera starts to tilt");
     client.cvar("cl_drawhud", "1", "whether to draw the HUD");
     client.cvar("cl_shownet", "0", "toggle the display of current net status");
-    client.cvar("cl_sidespeed", "350", "the base speed you move when pressing +left and +right");
+    client.cvar("cl_sidespeed", "400", "the base speed you move when pressing +left and +right");
     client.cvar(
         "viewsize",
         "100",

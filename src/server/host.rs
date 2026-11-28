@@ -5,7 +5,7 @@
 //! directly, and a host in another world forwards them (see [`crate::listen`]).
 
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
-use bevy_mod_commands::{Cmd, PendingCommands, RunCmd};
+use bevy_mod_commands::{Cmd, CommandsSystems, PendingCommands, RunCmd};
 
 use super::{PendingLevel, Server, ServerEvent, Session, end_session, server_registry};
 
@@ -33,7 +33,7 @@ struct HostCommands {
 
 pub(super) fn build(app: &mut App) {
     app.add_message::<HostRequest>()
-        .add_systems(PreUpdate, handle_host_requests)
+        .add_systems(PreUpdate, handle_host_requests.before(CommandsSystems))
         .add_systems(Last, (report_status, report_handled).chain());
 }
 

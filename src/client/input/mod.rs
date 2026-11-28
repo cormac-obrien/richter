@@ -2,9 +2,10 @@ pub mod commands;
 pub mod game;
 
 use bevy::{
-    input::{keyboard::KeyboardInput, mouse::MouseButtonInput},
+    input::{InputSystems, keyboard::KeyboardInput, mouse::MouseButtonInput},
     prelude::*,
 };
+use bevy_mod_commands::CommandsSystems;
 
 use self::{game::GameInput, systems::InputMessageReader};
 
@@ -17,14 +18,17 @@ impl Plugin for SeismonInputPlugin {
             .init_resource::<InputMessageReader<KeyboardInput>>()
             .init_resource::<InputMessageReader<MouseButtonInput>>()
             .add_systems(
-                Update,
+                // Between reading input and running commands, so binds take effect this frame.
+                PreUpdate,
                 (
                     systems::game_input.run_if(in_state(InputFocus::Game)),
                     systems::console_input.run_if(in_state(InputFocus::Console)),
                     systems::menu_input.run_if(in_state(InputFocus::Menu)),
                     systems::reset_mouse_delta.run_if(state_changed::<InputFocus>),
                 )
-                    .run_if(systems::window_is_focused),
+                    .run_if(systems::window_is_focused)
+                    .after(InputSystems)
+                    .before(CommandsSystems),
             );
     }
 }

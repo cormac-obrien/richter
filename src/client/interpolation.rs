@@ -8,12 +8,17 @@ use bevy::{
         entity::Entity,
         query::{Changed, With, Without},
         reflect::ReflectComponent,
-        schedule::IntoScheduleConfigs as _,
+        schedule::{IntoScheduleConfigs as _, SystemSet},
         system::{ParallelCommands, Query, Res},
     },
     reflect::Reflect,
     time::Time,
 };
+
+/// Interpolates components, in `Update`. Order whatever writes [`Next`] or sets the time before
+/// this.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct InterpolationSystems;
 
 pub trait InterpolateApp {
     fn interpolate_component<C, T>(&mut self) -> &mut Self
@@ -30,7 +35,9 @@ impl InterpolateApp for App {
     {
         self.add_systems(
             Update,
-            (no_interpolate::<C>, next_to_prev::<C>, interpolate::<C, T>).chain(),
+            (no_interpolate::<C>, next_to_prev::<C>, interpolate::<C, T>)
+                .chain()
+                .in_set(InterpolationSystems),
         )
     }
 }

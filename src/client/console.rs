@@ -7,7 +7,7 @@ use std::{collections::BTreeMap, ops::Range, time::Duration};
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use bevy_mod_commands::{Cmd, CmdRegistry, CommandOutput, CommandsSystems, OutputType};
+use bevy_mod_commands::{Cmd, CmdRegistry, CommandOutput, OutputType};
 use seismon_utils::{QStr, QString};
 
 use crate::{
@@ -70,7 +70,7 @@ impl Plugin for SeismonConsoleRenderPlugin {
             )
             .add_systems(
                 PostUpdate,
-                (systems::write_command_output, systems::forward_to_server).after(CommandsSystems),
+                (systems::write_command_output, systems::forward_to_server),
             );
     }
 }

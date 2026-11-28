@@ -19,7 +19,7 @@ pub mod parse;
 mod register;
 mod registry;
 
-use bevy_app::{App, Plugin, PostUpdate};
+use bevy_app::{App, Plugin, PreUpdate};
 use bevy_ecs::schedule::{IntoScheduleConfigs as _, SystemSet};
 
 pub use clap;
@@ -38,10 +38,11 @@ pub use self::{
     registry::{AliasInfo, CmdKind, CommandImpl, Registry},
 };
 
-/// Systems that execute pending commands and run cvar change handlers.
+/// Systems that execute pending commands and run cvar change handlers, in `PreUpdate`.
 ///
-/// Order systems that consume [`CommandOutput`] or [`UnhandledCmd`] `.after(CommandsSystems)` to
-/// see them in the same frame they were produced.
+/// They run early in the frame so that the rest of the frame sees the effects of input. Order
+/// `PreUpdate` systems that queue commands `.before(CommandsSystems)` to have them run in the same
+/// frame. Commands queued after this set run in the next frame.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CommandsSystems;
 
@@ -72,7 +73,7 @@ impl Plugin for CommandsPlugin {
     fn build(&self, app: &mut App) {
         app.add_observer(exec::queue_run_cmd).add_observer(exec::set_cvar).add_systems(
             // TODO: Should this be configurable?
-            PostUpdate,
+            PreUpdate,
             (exec::execute_console, exec::update_cvars).chain().in_set(CommandsSystems),
         );
 
@@ -250,6 +251,49 @@ mod tests {
         assert!(registry(&app, console).is_pressed("forward"));
         run(&mut app, console, "-forward");
         assert!(!registry(&app, console).is_pressed("forward"));
+    }
+
+    #[test]
+    fn plain_cvar_set_does_not_hold_up_the_queue() {
+        let mut app = app();
+        let console = app
+            .world_mut()
+            .spawn(PendingCommands::new())
+            .cvar("mousedelta", "0", "")
+            .action("forward")
+            .id();
+
+        run(&mut app, console, "mousedelta 1; mousedelta 2; +forward");
+        assert_eq!(registry(&app, console).read_cvar::<i32>("mousedelta").unwrap(), 2);
+        assert!(registry(&app, console).is_pressed("forward"));
+    }
+
+    #[test]
+    fn changed_cvar_handler_runs_before_the_next_command() {
+        let mut app = app();
+        app.init_resource::<Order>();
+        let console = app
+            .world_mut()
+            .spawn(PendingCommands::new())
+            .cvar_on_set(
+                "x",
+                "1",
+                |In((_, value)): In<(Entity, Value)>, mut order: ResMut<Order>| {
+                    order.0.push(format!("x={value}"));
+                },
+                "",
+            )
+            .command(|In((_, Mark)): In<(Entity, Mark)>, mut order: ResMut<Order>| {
+                order.0.push("mark".into());
+            })
+            .id();
+        // The handler runs once for the default value.
+        app.update();
+        app.world_mut().resource_mut::<Order>().0.clear();
+
+        run(&mut app, console, "x 2; mark");
+        app.update();
+        assert_eq!(app.world().resource::<Order>().0, ["x=2", "mark"]);
     }
 
     #[test]

@@ -352,6 +352,7 @@ fn main() -> ExitCode {
         // TODO: Use `BEVY_ASSET_ROOT`
         .add_plugins(PakfilePlugin::from_paths(games))
         .add_plugins(default_plugins)
+        .add_plugins(bevy_framepace::FramepacePlugin)
         .insert_resource(AudioContextConfig(FirewheelConfig {
             // Occasionally the event buffer will fill up
             // TODO: Revisit this once the server is in a

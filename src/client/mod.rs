@@ -40,7 +40,7 @@ use crate::{
         console::SeismonConsoleRenderPlugin,
         demo::{Demo, DemoError, DemoLoader, DemoServer},
         hud::{HudIntermission, HudPlugin, IntermissionState, LevelStats},
-        interpolation::InterpolateApp,
+        interpolation::{InterpolateApp, InterpolationSystems},
         inventory::InventoryPlugin,
         post_process::ColorShiftPlugin,
         sound::{MusicPlayer, StartSound, StartStaticSound, StopSound},
@@ -72,7 +72,7 @@ use bevy::{
     window::PrimaryWindow,
 };
 use bevy_mod_billboard::plugin::BillboardPlugin;
-use bevy_mod_commands::{Cmd, ConsoleError, PendingCommands, RunCmd};
+use bevy_mod_commands::{Cmd, CommandsSystems, ConsoleError, PendingCommands, RunCmd};
 use bevy_trenchbroom::{TrenchBroomPlugins, config::WriteTrenchBroomConfigOnStartPlugin};
 use input::InputFocus;
 use menu::Menu;
@@ -349,7 +349,8 @@ where
                 PreUpdate,
                 (systems::disconnect.run_if(resource_exists::<Connection>), systems::connect)
                     .chain()
-                    .run_if(on_message::<Disconnect>.or_else(on_message::<NewConnection>)),
+                    .run_if(on_message::<Disconnect>.or_else(on_message::<NewConnection>))
+                    .before(CommandsSystems),
             )
             .add_systems(
                 PreUpdate,
@@ -364,37 +365,42 @@ where
                             commands.write_message(Disconnect);
                         }
                     })
-                    .run_if(resource_exists::<QSocket>),
+                    .run_if(resource_exists::<QSocket>)
+                    // Send this frame's move this frame.
+                    .after(SendInputSystems),
             )
             .add_systems(
                 Update,
                 (
-                    (
-                        systems::frame::parse_server_message
-                            .pipe(systems::frame::execute_server_msg)
-                            .pipe(systems::frame::advance_frame)
-                            .pipe(systems::frame::end_frame)
-                            .pipe(|In(res), mut commands: Commands| {
-                                if let Err(e) = res {
-                                    error!("Error handling frame: {e}");
-                                    commands.write_message(Disconnect);
-                                }
-                            }),
-                        systems::follow_server_time,
-                    )
-                        .chain(),
-                    systems::send_input_to_server.pipe(|In(res)| {
+                    systems::frame::parse_server_message
+                        .pipe(systems::frame::execute_server_msg)
+                        .pipe(systems::frame::advance_frame)
+                        .pipe(systems::frame::end_frame)
+                        .pipe(|In(res), mut commands: Commands| {
+                            if let Err(e) = res {
+                                error!("Error handling frame: {e}");
+                                commands.write_message(Disconnect);
+                            }
+                        }),
+                    systems::follow_server_time,
+                )
+                    .chain()
+                    .run_if(connecting_or_in_game()),
+            )
+            // Interpolate towards the messages that just arrived, at the time chosen for them.
+            .configure_sets(Update, InterpolationSystems.after(systems::follow_server_time))
+            .add_systems(
+                // After this frame's input and commands, and before the server ticks.
+                PreUpdate,
+                systems::send_input_to_server
+                    .pipe(|In(res)| {
                         if let Err(e) = res {
                             error!("Error handling input: {e}");
                         }
-                    }),
-                )
-                    .run_if(
-                        resource_exists::<Connection>.and_then(
-                            in_state(ClientGameState::WaitForServer)
-                                .or_else(in_state(ClientGameState::InGame)),
-                        ),
-                    ),
+                    })
+                    .in_set(SendInputSystems)
+                    .after(CommandsSystems)
+                    .run_if(connecting_or_in_game()),
             )
             .add_systems(
                 // After server messages (in `Update`) so a style change shows up the same frame.
@@ -1011,6 +1017,15 @@ mod observers {
             }
         });
     }
+}
+
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+struct SendInputSystems;
+
+fn connecting_or_in_game() -> impl SystemCondition<()> {
+    resource_exists::<Connection>.and_then(
+        in_state(ClientGameState::WaitForServer).or_else(in_state(ClientGameState::InGame)),
+    )
 }
 
 mod systems {

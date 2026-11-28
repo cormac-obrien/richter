@@ -169,8 +169,8 @@ impl HostLink {
 
         for msg in batch {
             match msg {
-                // A level is only started at the end of an update, so the server's messages from
-                // the same update are for the previous level.
+                // A new level's first messages are sent no earlier than the update after it starts,
+                // so the server's messages from the same update are for the previous level.
                 ToHost::Server(_) if level_started => {}
                 ToHost::Server(msg) => {
                     host.write_message(msg);

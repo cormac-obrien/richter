@@ -170,7 +170,7 @@ impl Plugin for SeismonListenServerPlugin {
             ListenServerMode::SameWorld => {
                 app.add_plugins(SeismonServerPlugin).add_systems(
                     PostUpdate,
-                    clear_stale_messages.after(CommandsSystems).before(handle_server_events),
+                    clear_stale_messages.before(handle_server_events),
                 );
                 spawn_server(app.world_mut()).id()
             }
@@ -180,11 +180,9 @@ impl Plugin for SeismonListenServerPlugin {
             }
         };
 
-        app.add_systems(PreUpdate, attach_clients(server))
-            .add_systems(
-                PostUpdate,
-                (forward_to_local_server, handle_server_events).after(CommandsSystems),
-            )
+        // Clients are attached before they run their first commands.
+        app.add_systems(PreUpdate, attach_clients(server).before(CommandsSystems))
+            .add_systems(PostUpdate, (forward_to_local_server, handle_server_events))
             .add_systems(Last, shutdown_on_remote_connect.run_if(on_message::<NewConnection>));
     }
 }

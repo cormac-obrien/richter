@@ -408,15 +408,16 @@ fn execute_queue(
                                         .unwrap_or_else(|_| Value::String(new_value.clone()));
 
                                     if cvar.value() != &new_value {
-                                        if let Some(on_set) = on_set {
-                                            changed_cvars
-                                                .push((EqHack(*on_set), new_value.clone()));
-                                        }
+                                        cvar.value = Some(new_value.clone());
 
-                                        cvar.value = Some(new_value);
+                                        if let Some(on_set) = on_set {
+                                            changed_cvars.push((EqHack(*on_set), new_value));
+                                            // Let the handler run before the next command.
+                                            break 'execute;
+                                        }
                                     }
 
-                                    break 'execute;
+                                    continue 'execute;
                                 }
                                 Some(_) => Cow::from("Too many arguments, expected 1").into(),
                             },
