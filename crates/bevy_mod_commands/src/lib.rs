@@ -70,7 +70,7 @@ impl CommandsPlugin {
 
 impl Plugin for CommandsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_observer(exec::queue_run_cmd).add_systems(
+        app.add_observer(exec::queue_run_cmd).add_observer(exec::set_cvar).add_systems(
             // TODO: Should this be configurable?
             PostUpdate,
             (exec::execute_console, exec::update_cvars).chain().in_set(CommandsSystems),
@@ -294,6 +294,18 @@ mod tests {
 
         run(&mut app, parent, "who");
         assert_eq!(outputs(&mut app), [(parent, format!("{parent}"))]);
+    }
+
+    #[test]
+    fn set_cvar_uses_target_registry() {
+        let mut app = app();
+        let parent = app.world_mut().spawn_empty().cvar("x", "1", "").id();
+        let child = app.world_mut().spawn(ChildOf(parent)).id();
+        let other = app.world_mut().spawn_empty().cvar("x", "1", "").id();
+
+        app.world_mut().trigger(SetCvar::new(child, "x", Value::from(2)));
+        assert_eq!(registry(&app, parent).read_cvar::<i32>("x").unwrap(), 2);
+        assert_eq!(registry(&app, other).read_cvar::<i32>("x").unwrap(), 1);
     }
 
     #[test]

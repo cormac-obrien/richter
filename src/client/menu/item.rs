@@ -45,7 +45,11 @@ impl Toggle {
 
         move |mut c, caller| {
             if let Some(val) = val {
-                c.queue(SetCvar { caller, name: self.cvar.clone(), value: toggle_value(val) })
+                c.trigger(SetCvar {
+                    entity: caller,
+                    name: self.cvar.clone(),
+                    value: toggle_value(val),
+                })
             }
         }
     }
@@ -60,7 +64,11 @@ impl Toggle {
 
         move |mut c, caller| {
             if let Some(val) = val {
-                c.queue(SetCvar { caller, name: self.cvar.clone(), value: toggle_value(val) })
+                c.trigger(SetCvar {
+                    entity: caller,
+                    name: self.cvar.clone(),
+                    value: toggle_value(val),
+                })
             }
         }
     }
@@ -69,7 +77,11 @@ impl Toggle {
         self.state = !self.state;
 
         move |mut c, caller| {
-            c.queue(SetCvar { caller, name: self.cvar.clone(), value: toggle_value(self.state) })
+            c.trigger(SetCvar {
+                entity: caller,
+                name: self.cvar.clone(),
+                value: toggle_value(self.state),
+            })
         }
     }
 
@@ -143,7 +155,7 @@ impl Enum {
 
         move |mut c, caller| {
             if let Some(val) = val {
-                c.queue(SetCvar { caller, name: self.cvar.clone(), value: val })
+                c.trigger(SetCvar { entity: caller, name: self.cvar.clone(), value: val })
             }
         }
     }
@@ -158,7 +170,7 @@ impl Enum {
 
         move |mut c, caller| {
             if let Some(val) = val {
-                c.queue(SetCvar { caller, name: self.cvar.clone(), value: val })
+                c.trigger(SetCvar { entity: caller, name: self.cvar.clone(), value: val })
             }
         }
     }
@@ -249,7 +261,7 @@ impl Slider {
 
         move |mut c, caller| {
             if let Some(val) = val {
-                c.queue(SetCvar { caller, name: self.cvar.clone(), value: val.into() })
+                c.trigger(SetCvar { entity: caller, name: self.cvar.clone(), value: val.into() })
             }
         }
     }
@@ -266,7 +278,7 @@ impl Slider {
 
         move |mut c, caller| {
             if let Some(val) = val {
-                c.queue(SetCvar { caller, name: self.cvar.clone(), value: val.into() })
+                c.trigger(SetCvar { entity: caller, name: self.cvar.clone(), value: val.into() })
             }
         }
     }
@@ -384,7 +396,7 @@ impl TextField {
 
         move |mut c, caller| {
             if let Some(val) = val {
-                c.queue(SetCvar { caller, name: cvar.clone(), value: val.into() })
+                c.trigger(SetCvar { entity: caller, name: cvar.clone(), value: val.into() })
             }
         }
     }

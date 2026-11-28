@@ -4,11 +4,12 @@ use beef::Cow;
 use bevy_ecs::{
     component::Component,
     entity::{Entity, EntityHashMap},
+    event::EntityEvent,
     hierarchy::ChildOf,
     message::{Message, Messages},
     observer::On,
     query::With,
-    system::{Command, Commands, In, IntoSystem, Local, Query, SystemId, SystemParam},
+    system::{Commands, In, IntoSystem, Local, Query, SystemId, SystemParam},
     world::World,
 };
 use bevy_log::{error, info, warn};
@@ -138,25 +139,31 @@ pub struct CommandOutput {
     pub output_ty: OutputType,
 }
 
-/// Sets a cvar in the registry used by `caller` (see [`CmdRegistry`]).
+/// Sets a cvar in the [`Registry`] used by `entity`, i.e. the one on `entity` or on its nearest
+/// [`ChildOf`] ancestor with one (see [`CmdRegistry`]). Triggering this on an entity without a
+/// registry logs a warning.
+#[derive(EntityEvent, Clone, Debug)]
 pub struct SetCvar {
-    pub caller: Entity,
+    /// The caller, whose registry holds the cvar.
+    pub entity: Entity,
     pub name: CName,
     pub value: Value,
 }
 
-impl Command for SetCvar {
-    type Out = ();
+impl SetCvar {
+    pub fn new(entity: Entity, name: impl Into<CName>, value: impl Into<Value>) -> Self {
+        Self { entity, name: name.into(), value: value.into() }
+    }
+}
 
-    fn apply(self, world: &mut World) {
-        let Some(registry) = registry_entity(world, self.caller) else {
-            warn!("Can't set {}: {} has no registry", self.name, self.caller);
-            return;
-        };
-        let mut registry = world.get_mut::<Registry>(registry).expect("Checked above");
-        if let Err(e) = registry.set_cvar_raw(self.name, self.value) {
-            warn!("{e}");
-        }
+/// Sets the cvar of each [`SetCvar`] in its target's registry.
+pub(crate) fn set_cvar(set: On<SetCvar>, mut registries: CmdRegistry) {
+    let Some(mut registry) = registries.get_mut(set.entity) else {
+        warn!("Can't set {}: {} has no registry", set.name, set.entity);
+        return;
+    };
+    if let Err(e) = registry.set_cvar_raw(set.name.clone(), set.value.clone()) {
+        warn!("{e}");
     }
 }
 
