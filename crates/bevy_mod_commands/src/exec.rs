@@ -8,7 +8,7 @@ use bevy_ecs::{
     hierarchy::ChildOf,
     message::{Message, Messages},
     observer::On,
-    query::With,
+    query::{Has, With},
     system::{Commands, In, IntoSystem, Local, Query, SystemId, SystemParam},
     world::World,
 };
@@ -140,9 +140,13 @@ pub struct CommandOutput {
 }
 
 /// Sets a cvar in the [`Registry`] used by `entity`, i.e. the one on `entity` or on its nearest
-/// [`ChildOf`] ancestor with one (see [`CmdRegistry`]). Triggering this on an entity without a
-/// registry logs a warning.
+/// [`ChildOf`] ancestor with one. Triggering this on an entity without a registry logs a warning.
+///
+/// The event propagates up the [`ChildOf`] hierarchy until it reaches a registry, so observers
+/// see `entity` as the entity it has reached, and the caller as
+/// [`On::original_event_target`].
 #[derive(EntityEvent, Clone, Debug)]
+#[entity_event(propagate, auto_propagate)]
 pub struct SetCvar {
     /// The caller, whose registry holds the cvar.
     pub entity: Entity,
@@ -156,14 +160,25 @@ impl SetCvar {
     }
 }
 
-/// Sets the cvar of each [`SetCvar`] in its target's registry.
-pub(crate) fn set_cvar(set: On<SetCvar>, mut registries: CmdRegistry) {
-    let Some(mut registry) = registries.get_mut(set.entity) else {
-        warn!("Can't set {}: {} has no registry", set.name, set.entity);
+/// Sets the cvar of each [`SetCvar`] in the first registry that it reaches.
+pub(crate) fn set_cvar(
+    mut set: On<SetCvar>,
+    mut entities: Query<(Option<&mut Registry>, Has<ChildOf>)>,
+) {
+    let Ok((registry, has_parent)) = entities.get_mut(set.entity) else {
         return;
     };
-    if let Err(e) = registry.set_cvar_raw(set.name.clone(), set.value.clone()) {
-        warn!("{e}");
+    match registry {
+        Some(mut registry) => {
+            set.propagate(false);
+            if let Err(e) = registry.set_cvar_raw(set.name.clone(), set.value.clone()) {
+                warn!("{e}");
+            }
+        }
+        None if !has_parent => {
+            warn!("Can't set {}: {} has no registry", set.name, set.original_event_target());
+        }
+        None => {}
     }
 }
 
