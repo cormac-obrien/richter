@@ -57,14 +57,16 @@ jobs:
         include:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-24.04
-          - target: aarch64-unknown-linux-gnu
-            os: ubuntu-24.04-arm
+          # Skip Linux aarch64
+          # - target: aarch64-unknown-linux-gnu
+          #   os: ubuntu-24.04-arm
           - target: x86_64-pc-windows-msvc
             os: windows-latest
           - target: aarch64-apple-darwin
             os: macos-latest
-          - target: x86_64-apple-darwin
-            os: macos-latest
+          # Skip macOS x86_64
+          # - target: x86_64-apple-darwin
+          #   os: macos-latest
     runs-on: ${{ matrix.os }}
     env:
       ARCHIVE_NAME: seismon-v${{ needs.prepare.outputs.version }}-${{ matrix.target }}
