@@ -101,7 +101,7 @@ impl TryFrom<usize> for MsgDest {
 }
 
 /// The default tick length for the server, in seconds. The actual tick length is
-/// [`clock::ServerClock::tick`], set by `sys_tickrate`.
+/// [`clock::ServerClock::tick`], set by `sv_mintic`.
 #[cfg(test)]
 const TICK_RATE: f32 = 0.05;
 
@@ -696,7 +696,7 @@ pub struct LevelState {
     /// Reliable messages sent to one client.
     frame_client_messages: HashMap<Entity, Vec<u8>>,
 
-    /// Unreliable messages sent to all clients, for this frame only.
+    /// Unreliable messages sent to all clients with the next snapshot.
     broadcast: Vec<u8>,
 
     /// Persistent bytestring to append to the message sent to clients on sign-on.
@@ -764,7 +764,7 @@ impl LevelState {
         self.model_precache.find(name.to_string_lossy())
     }
 
-    /// Clears the messages broadcast during the previous frame.
+    /// Clears the broadcast messages, once they have been sent or if nobody will receive them.
     ///
     /// Messages to individual clients (`frame_client_messages`) are reliable, so they are kept
     /// until they are sent rather than cleared here.
@@ -1740,6 +1740,9 @@ pub mod systems {
             }
         }
 
+        // Nothing broadcast while loading is sent to clients.
+        world.resource_mut::<LevelState>().init_frame();
+
         world.resource_mut::<Session>().state = SessionState::Active;
 
         let coop = ServerCtx::new(world).registry().read_cvar::<f32>("coop").unwrap_or_default();
@@ -1788,13 +1791,15 @@ pub mod systems {
             let session = world.resource::<Session>();
             if session.loading()
                 || server_registry(world, session.server).read_cvar::<u8>("sv_paused").unwrap() != 0
-                || active_clients(world).next().is_none()
             {
                 return;
             }
         }
 
-        world.resource_mut::<LevelState>().init_frame();
+        if active_clients(world).next().is_none() {
+            world.resource_mut::<LevelState>().init_frame();
+            return;
+        }
 
         let send_diff = match world.resource::<Session>().state {
             SessionState::Active => {
@@ -1817,7 +1822,8 @@ pub mod systems {
             _ => false,
         };
 
-        if !send_diff {
+        // Physics runs every tick, but clients are only sent the results every so often.
+        if !send_diff || !world.resource_mut::<clock::ServerClock>().take_snapshot_due() {
             return;
         }
 
@@ -1928,6 +1934,9 @@ pub mod systems {
 
             world.write_message(ServerMessage { client_id, packet: packet.into() });
         }
+
+        // Every client has been sent these now.
+        world.resource_mut::<LevelState>().init_frame();
     }
 }
 

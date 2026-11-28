@@ -24,7 +24,7 @@ use seismon::{
     },
 };
 
-/// The server's tick length (`TICK_RATE`).
+/// The server's tick length and snapshot interval in tests.
 pub const TICK: Duration = Duration::from_millis(50);
 /// Give up if a level hasn't loaded after this many frames.
 pub const MAX_LOAD_FRAMES: usize = 10_000;
@@ -111,7 +111,12 @@ pub fn build_app_in(mode: ServerMode, game_dirs: impl IntoIterator<Item = PathBu
         }
     };
 
-    TestApp { app, server, mode }
+    let mut app = TestApp { app, server, mode };
+    // One tick and one snapshot per update, unlike the defaults.
+    let secs = TICK.as_secs_f32();
+    app.run_cmd(&format!("sv_mintic {secs}"));
+    app.run_cmd(&format!("sys_ticrate {secs}"));
+    app
 }
 
 /// An app running a server, with the entity of the server that it runs.

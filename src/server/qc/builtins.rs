@@ -95,10 +95,7 @@ pub fn register(world: &mut World) {
         })
     })
     .register("setsize", |e: Ent, min: Vec3Arg, max: Vec3Arg| {
-        with_ctx(|ctx| {
-            ctx.phys_mut(entity(&e)?)?.set_min_max_size(min.into(), max.into());
-            Ok(())
-        })
+        with_ctx(|ctx| ctx.set_entity_size(entity(&e)?, min.into(), max.into()))
     })
     .register("sound", |e: Ent, channel: f32, sample: S, volume: f32, attenuation: f32| {
         with_ctx(|ctx| {

@@ -64,6 +64,19 @@ impl ServerCtx<'_> {
         Ok(())
     }
 
+    /// Sets an entity's size, relinking it so that collisions use the new size.
+    ///
+    /// Equivalent to `PF_setsize`.
+    pub fn set_entity_size(
+        &mut self,
+        ent_id: Entity,
+        mins: Vec3,
+        maxs: Vec3,
+    ) -> Result<(), ServerError> {
+        self.phys_mut(ent_id)?.set_min_max_size(mins, maxs);
+        self.link_entity(ent_id, false)
+    }
+
     /// Sets an entity's model/size.
     ///
     /// Equivalent to `PF_setmodel`.

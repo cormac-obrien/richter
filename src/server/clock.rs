@@ -1,9 +1,12 @@
 //! The server's own clock.
 //!
-//! The server ticks at a fixed rate (`sys_tickrate`) using real time, independent of the
+//! The server ticks at a fixed rate (`sv_mintic`) using real time, independent of the
 //! `Time<Virtual>` clock that the client manipulates (e.g. when pausing demos), and independent of
 //! Bevy's `FixedMain` schedules, which other code in the same app may use with a different
 //! timestep.
+//!
+//! Each tick steps the game. Snapshots of the game are sent to clients less often
+//! (`sys_ticrate`).
 
 use std::time::Duration;
 
@@ -18,8 +21,10 @@ pub struct ServerPreTick;
 #[derive(ScheduleLabel, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ServerTick;
 
-/// The default tick length (`sys_tickrate`).
-pub const DEFAULT_TICK: Duration = Duration::from_millis(50);
+/// The default tick length (`sv_mintic`): 72 Hz, the frame rate cap of a local game in Quake.
+///
+/// Longer ticks change how the game plays, e.g. players don't jump as high.
+pub const DEFAULT_TICK: Duration = Duration::from_nanos(13_888_889);
 
 /// The longest real-time step that will be fed into the server clock in a single update.
 ///
@@ -27,12 +32,14 @@ pub const DEFAULT_TICK: Duration = Duration::from_millis(50);
 /// otherwise try to catch up by running many ticks at once, which makes the stall worse.
 const MAX_CATCH_UP: Duration = Duration::from_millis(250);
 
-/// Tracks when the server should next tick.
+/// Tracks when the server should next tick, and when it should next send a snapshot.
 #[derive(Resource, Debug, Clone)]
 pub struct ServerClock {
     tick: Duration,
     accumulated: Duration,
     elapsed: Duration,
+    snapshot_interval: Duration,
+    since_snapshot: Duration,
 }
 
 impl Default for ServerClock {
@@ -43,7 +50,13 @@ impl Default for ServerClock {
 
 impl ServerClock {
     pub fn new(tick: Duration) -> Self {
-        Self { tick, accumulated: Duration::ZERO, elapsed: Duration::ZERO }
+        Self {
+            tick,
+            accumulated: Duration::ZERO,
+            elapsed: Duration::ZERO,
+            snapshot_interval: Duration::ZERO,
+            since_snapshot: Duration::ZERO,
+        }
     }
 
     /// The length of a single server tick.
@@ -60,6 +73,35 @@ impl ServerClock {
         }
 
         self.tick = tick;
+    }
+
+    /// Sets the time between snapshots. Zero sends one every tick.
+    pub fn set_snapshot_interval(&mut self, interval: Duration) {
+        self.snapshot_interval = interval;
+    }
+
+    /// Returns whether a snapshot is due, and if so, starts waiting for the next one.
+    ///
+    /// Time past the interval counts towards the next one, so that snapshots are sent at the right
+    /// rate on average even if the interval isn't a whole number of ticks.
+    pub fn take_snapshot_due(&mut self) -> bool {
+        if self.tick >= self.snapshot_interval {
+            return true;
+        }
+
+        if self.since_snapshot < self.snapshot_interval {
+            return false;
+        }
+
+        // Only the remainder is kept, so that there's never a burst of snapshots to catch up.
+        let remainder = self
+            .since_snapshot
+            .as_nanos()
+            .checked_rem(self.snapshot_interval.as_nanos())
+            .unwrap_or(0);
+        self.since_snapshot = Duration::from_nanos(remainder as u64);
+
+        true
     }
 
     /// The total amount of time simulated by the ticks that have run so far.
@@ -82,6 +124,7 @@ impl ServerClock {
         if self.accumulated >= self.tick {
             self.accumulated -= self.tick;
             self.elapsed += self.tick;
+            self.since_snapshot += self.tick;
             true
         } else {
             false
@@ -135,6 +178,24 @@ mod tests {
             ticks += 1;
         }
         assert_eq!(ticks, 5);
+    }
+
+    /// Runs `ticks` ticks, returning how many of them had a snapshot due.
+    fn count_snapshots(clock: &mut ServerClock, ticks: usize) -> usize {
+        (0..ticks)
+            .filter(|_| {
+                clock.accumulate(clock.tick());
+                assert!(clock.expend());
+                clock.take_snapshot_due()
+            })
+            .count()
+    }
+
+    #[test]
+    fn zero_snapshot_interval_sends_every_tick() {
+        let mut clock = ServerClock::default();
+        clock.set_snapshot_interval(Duration::ZERO);
+        assert_eq!(count_snapshots(&mut clock, 72), 72);
     }
 
     #[test]

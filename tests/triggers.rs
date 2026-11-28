@@ -1,4 +1,4 @@
-//! Checks that walking into the triggers in `start` runs them.
+//! Checks that walking into triggers runs them.
 //!
 //! The other slipgates (`e2m1` to `e4m1`, and `end`) need the registered data, so they aren't
 //! tested here.
@@ -11,21 +11,30 @@
 
 mod common;
 
-use bevy::prelude::*;
+use bevy::{prelude::*, time::TimeUpdateStrategy};
 use common::{MAX_LOAD_FRAMES, TestApp, build_app, quake_dir, string_cmd};
-use seismon::{common::net::ServerMessage, server::parity};
+use seismon::{
+    common::net::ServerMessage,
+    server::{clock::DEFAULT_TICK, parity},
+};
 
 /// The player's edict.
 const PLAYER: u16 = 1;
 
-/// Runs `map start` and signs on a client, returning the app and a cursor past the sign-on data.
+/// Runs `map start` and signs on a client.
 fn start() -> TestApp {
     let mut app = build_app(quake_dir());
-    app.run_cmd("map start");
+    load(&mut app, "start");
+    app
+}
+
+/// Runs `map` and signs on a client.
+fn load(app: &mut TestApp, map: &str) {
+    app.run_cmd(&format!("map {map}"));
 
     let mut cursor = app.server_world().resource::<Messages<ServerMessage>>().get_cursor();
     for frame in 0.. {
-        assert!(frame < MAX_LOAD_FRAMES, "start didn't load");
+        assert!(frame < MAX_LOAD_FRAMES, "{map} didn't load");
         app.update();
         let messages = app.server_world().resource::<Messages<ServerMessage>>();
         if cursor.read(messages).next().is_some() {
@@ -34,12 +43,10 @@ fn start() -> TestApp {
     }
 
     for cmd in ["prespawn", "spawn", "begin"] {
-        string_cmd(&mut app, cmd);
+        string_cmd(app, cmd);
         app.update();
     }
-    assert_eq!(parity::map_path(app.server_world()), Some("maps/start.bsp"));
-
-    app
+    assert_eq!(parity::map_path(app.server_world()), Some(format!("maps/{map}.bsp").as_str()));
 }
 
 /// Moves the player to the centre of brush model `model`, and returns the bytes sent to the
@@ -86,4 +93,37 @@ fn start_e1m1_slipgate() {
     let mut app = start();
     walk_into(&mut app, "*14");
     assert_eq!(changing_to(&app), Some("maps/e1m1.bsp"));
+}
+
+/// The trigger field which QuakeC's `LinkDoors` puts around the first double door in `e1m1` is
+/// created and given its size some time after the level starts, so it has to be relinked by
+/// `setsize` itself. This uses the default tick rate, as at longer ticks the field is relinked
+/// anyway (by `force_retouch`, just after the player spawns).
+#[test]
+#[ignore = "needs the Quake data, see the module docs"]
+fn e1m1_door_opens() {
+    /// One of the two doors.
+    const DOOR: u16 = 21;
+    /// The centre of the doors' trigger field.
+    const FIELD: Vec3 = Vec3::new(128., 1800., -144.);
+
+    let mut app = build_app(quake_dir());
+    // The harness slows the server down, so undo that before loading.
+    app.run_cmd("reset sv_mintic");
+    app.server_world_mut().insert_resource(TimeUpdateStrategy::ManualDuration(DEFAULT_TICK));
+    load(&mut app, "e1m1");
+    // Long enough for the doors to have been linked.
+    for _ in 0..72 {
+        app.update();
+    }
+
+    parity::move_edict(app.server_world_mut(), PLAYER, FIELD).unwrap();
+    for _ in 0..36 {
+        app.update();
+    }
+
+    let origin = parity::edict_origin(app.server_world_mut(), DOOR).unwrap();
+    // A closed door is where the map put it, which for a brush entity is the origin. Something
+    // else may have opened it already, which is just as good.
+    assert_ne!(origin, Vec3::ZERO, "the door didn't open");
 }

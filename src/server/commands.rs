@@ -14,7 +14,6 @@ pub fn register_commands(server: &mut EntityWorldMut) {
         .command(cmd_map)
         .command(cmd_changelevel)
         .command(cmd_restart)
-        .command(cmd_tickrate)
         .command(cmd_reset)
         .command(cmd_reset_all);
 }
@@ -58,23 +57,6 @@ fn cmd_reset_all(In((caller, ResetAll)): In<(Entity, ResetAll)>, mut registries:
 /// one of its clients.
 fn caller_server(world: &World, caller: Entity) -> Option<Entity> {
     registry_entity(world, caller).filter(|&server| world.get::<Server>(server).is_some())
-}
-
-#[derive(Parser)]
-#[command(name = "sys_ticrate", about = "Set the frame time for the server")]
-struct Tickrate {
-    tick_rate: f32,
-}
-
-fn cmd_tickrate(
-    In((_, Tickrate { tick_rate })): In<(Entity, Tickrate)>,
-    mut clock: ResMut<clock::ServerClock>,
-) -> ExecResult {
-    match Duration::try_from_secs_f32(tick_rate) {
-        Ok(tick) => clock.set_tick(tick),
-        Err(e) => return format!("Invalid tick rate {tick_rate}: {e}").into(),
-    }
-    default()
 }
 
 #[derive(Parser)]

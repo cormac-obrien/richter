@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use bevy::{
     ecs::{
         entity::Entity,
@@ -8,6 +10,14 @@ use bevy::{
 };
 
 use bevy_mod_commands::{RegisterCmdExt, serde_lexpr::Value};
+
+use super::clock::ServerClock;
+
+/// Parses a cvar holding a length of time in seconds.
+fn parse_seconds(value: &Value) -> Option<Duration> {
+    let secs: f32 = serde_lexpr::from_value(value).ok()?;
+    Duration::try_from_secs_f32(secs).ok()
+}
 
 pub fn register_cvars(app: &mut EntityWorldMut) {
     // TODO: X-Men: Ravages of Apocalypse uses `temp1` as a cvar, we should have some way to
@@ -44,16 +54,25 @@ pub fn register_cvars(app: &mut EntityWorldMut) {
         .cvar("sv_seed", "0", "Seed for the server's random number generator, applied when a level starts")
         .cvar("edgefriction", "2", "Friction multiplier when the player is about to walk off an edge")
         .cvar_on_set(
-            "sys_tickrate",
-            "0.05",
-            |In((_, new_tickrate)): In<(Entity, Value)>,
-             mut clock: ResMut<super::clock::ServerClock>| {
-                let secs: f32 = serde_lexpr::from_value(&new_tickrate).unwrap_or(0.05);
-                match std::time::Duration::try_from_secs_f32(secs) {
-                    Ok(tick) => clock.set_tick(tick),
-                    Err(e) => warn!("Invalid sys_tickrate {secs}: {e}"),
+            "sv_mintic",
+            "0.013888889",
+            |In((_, value)): In<(Entity, Value)>, mut clock: ResMut<ServerClock>| {
+                match parse_seconds(&value) {
+                    Some(tick) => clock.set_tick(tick),
+                    None => warn!("Invalid sv_mintic {value:?}"),
                 }
             },
-            "Tickrate of server (how often the server updates)",
+            "Time between physics updates on the server, in seconds",
+        )
+        .cvar_on_set(
+            "sys_ticrate",
+            "0",
+            |In((_, value)): In<(Entity, Value)>, mut clock: ResMut<ServerClock>| {
+                match parse_seconds(&value) {
+                    Some(interval) => clock.set_snapshot_interval(interval),
+                    None => warn!("Invalid sys_ticrate {value:?}"),
+                }
+            },
+            "Time between updates sent to clients, in seconds (0 to send every physics update)",
         );
 }
