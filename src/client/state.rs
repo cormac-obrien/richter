@@ -723,10 +723,10 @@ impl ClientState {
             }
 
             if let Some(PrecacheModel { state: PrecacheModelState::Loaded(model), .. }) =
-                state.models.get(full.model_id as usize).cloned()
+                state.models.get(full.model_id as usize)
                 && scene.map(|s| &s.0) != Some(&model)
             {
-                ent.insert(WorldAssetRoot(model));
+                ent.insert(WorldAssetRoot(model.clone()));
             }
 
             let new_settings = MdlSettings { frame: full.frame_id, skin: full.skin_id };

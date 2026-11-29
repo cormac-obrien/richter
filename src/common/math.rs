@@ -330,21 +330,21 @@ impl Hyperplane {
     /// Creates a new hyperplane aligned along the x-axis, `dist` units away from the origin.
     ///
     /// This hyperplane will only consider the x-axis when performing point comparisons.
-    pub fn axis_x(dist: f32) -> Hyperplane {
+    pub const fn axis_x(dist: f32) -> Hyperplane {
         Hyperplane { alignment: Alignment::Axis(Axis::X), dist }
     }
 
     /// Creates a new hyperplane aligned along the y-axis, `dist` units away from the origin.
     ///
     /// This hyperplane will only consider the y-axis when performing point comparisons.
-    pub fn axis_y(dist: f32) -> Hyperplane {
+    pub const fn axis_y(dist: f32) -> Hyperplane {
         Hyperplane { alignment: Alignment::Axis(Axis::Y), dist }
     }
 
     /// Creates a new hyperplane aligned along the z-axis, `dist` units away from the origin.
     ///
     /// This hyperplane will only consider the z-axis when performing point comparisons.
-    pub fn axis_z(dist: f32) -> Hyperplane {
+    pub const fn axis_z(dist: f32) -> Hyperplane {
         Hyperplane { alignment: Alignment::Axis(Axis::Z), dist }
     }
 
