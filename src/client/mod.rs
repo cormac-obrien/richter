@@ -14,6 +14,7 @@ pub mod menu;
 pub mod particles;
 mod post_process;
 mod server_msg;
+mod sky;
 pub mod sound;
 pub mod state;
 pub mod temp_entity;
@@ -476,10 +477,11 @@ where
             .add_plugins(particles::ParticlesPlugin)
             .add_plugins(temp_entity::TempEntityPlugin)
             .add_plugins(
-                TrenchBroomPlugins(Default::default())
+                TrenchBroomPlugins(sky::configure_sky(Default::default()))
                     .build()
                     .disable::<WriteTrenchBroomConfigOnStartPlugin>(),
             )
+            .add_plugins(sky::SkyPlugin)
             .add_plugins(BillboardPlugin);
 
         // Before the client is spawned below.
