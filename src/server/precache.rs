@@ -68,10 +68,20 @@ impl Precache {
         S: Into<QcString>,
     {
         let item = item.into();
+
+        // >= as we need space for NUL
+        if item.as_bytes().unwrap_or_default().len() >= MAX_PRECACHE_PATH {
+            return Err(PrecacheError::NameTooLong {
+                name: item.to_string_lossy().unwrap_or_default().into_owned(),
+            });
+        }
+
         match self.name_to_index.entry(item.clone()) {
             hashbrown::hash_map::Entry::Occupied(_) => {}
             hashbrown::hash_map::Entry::Vacant(vacant_entry) => {
-                self.items.push(item);
+                self.items.try_push(item.clone()).map_err(|_| PrecacheError::Full {
+                    name: item.to_string_lossy().unwrap_or_default().into_owned(),
+                })?;
                 let new_idx = self.items.len();
                 vacant_entry.insert(new_idx);
             }

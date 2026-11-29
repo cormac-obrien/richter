@@ -326,9 +326,17 @@ impl ServerMsgCtx<'_, '_> {
     }
 
     pub fn stuff_text(&mut self, text: QString) {
-        match text.to_str().parse::<Cmd<'static>>() {
-            Ok(parsed) => {
-                self.commands.trigger(RunCmd::new(*self.client, parsed));
+        let text = text.to_str();
+        // TODO: This unnecessarily allocates for single commands.
+        let commands = bevy_mod_commands::parse::commands(&*text);
+        match commands {
+            Ok((rest, parsed)) if rest.is_empty() => {
+                for command in parsed {
+                    self.commands.trigger(RunCmd::new(*self.client, command.into_owned()));
+                }
+            }
+            Ok((rest, _)) => {
+                warn!("Failed to parse `stufftext` (remaining text: {rest:?})");
             }
             Err(err) => self.console_output.println(format!("{err}"), &self.wall_time),
         }
