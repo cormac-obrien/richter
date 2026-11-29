@@ -509,7 +509,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
                         "digest_hex: unknown digest {:?}",
                         String::from_utf8_lossy(string(&digest))
                     );
-                    V(QcString::null())
+                    V(QcString::NULL)
                 }
             }
         })
@@ -537,7 +537,9 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
                         .iter()
                         .enumerate()
                         .map(|(i, arg)| match arg {
-                            AnyArg::String(s) => PrintfArg::String(s.as_bytes()),
+                            AnyArg::String(s) => {
+                                PrintfArg::String(s.as_bytes().unwrap_or_default())
+                            }
                             // Entities are formatted as their numbers, like in DarkPlaces.
                             AnyArg::Entity(e) => PrintfArg::Float(if *e == ctx.root {
                                 0.

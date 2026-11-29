@@ -89,7 +89,7 @@ impl ServerCtx<'_> {
         /// to all alias models (i.e. models loaded from `.mdl` files).
         const ALIAS_MODEL_HALF_SIZE: f32 = 16.;
 
-        let model_id = self.level().model_index(&model_name).unwrap_or_else(|e| {
+        let model_id = self.level().model_index(model_name.clone()).unwrap_or_else(|e| {
             warn!("{e}");
             usize::MAX
         });

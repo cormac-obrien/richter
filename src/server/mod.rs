@@ -783,12 +783,12 @@ impl LevelState {
         }
     }
 
-    pub fn sound_id(&self, name: &QcString) -> Option<usize> {
-        self.sound_precache.find(name.to_string_lossy())
+    pub fn sound_id(&self, name: QcString) -> Option<usize> {
+        self.sound_precache.find(name)
     }
 
-    pub fn model_id(&self, name: &QcString) -> Option<usize> {
-        self.model_precache.find(name.to_string_lossy())
+    pub fn model_id(&self, name: QcString) -> Option<usize> {
+        self.model_precache.find(name)
     }
 
     /// Clears the broadcast messages, once they have been sent or if nobody will receive them.
@@ -804,14 +804,14 @@ impl LevelState {
     /// The empty model name is always index 0.
     ///
     /// Equivalent to `SV_ModelIndex`.
-    fn model_index(&self, model_name: &QcString) -> Result<usize, ServerError> {
-        if model_name.as_bytes().is_empty() {
+    fn model_index(&self, model_name: QcString) -> Result<usize, ServerError> {
+        if model_name.is_null_or_empty() {
             return Ok(0);
         }
 
-        self.model_precache.find(model_name.to_string_lossy()).ok_or_else(|| {
-            ServerError::with_msg(format!("no precache: {}", model_name.to_string_lossy()))
-        })
+        self.model_precache
+            .find(model_name.clone())
+            .ok_or_else(|| ServerError::with_msg(format!("no precache: {}", model_name)))
     }
 }
 
@@ -1094,7 +1094,7 @@ impl<'w> ServerCtx<'w> {
         let ammo_rockets = player.ammo_rockets;
         let ammo_cells = player.ammo_cells;
         let active_weapon = player.weapon;
-        let weapon_name = &player.weaponmodel;
+        let weapon_name = player.weaponmodel.clone();
         let weapon_model_id = if weapon_name.is_null() {
             None
         } else {
@@ -1784,7 +1784,7 @@ pub mod systems {
         // Set the message sent to the client from QuakeC
         let level_title = {
             let ctx = ServerCtx::new(world);
-            ctx.info(ctx.worldspawn())?.message.as_bytes().to_vec().into()
+            ctx.info(ctx.worldspawn())?.message.as_bytes().unwrap_or_default().to_vec().into()
         };
 
         let session = world.resource::<Session>();
@@ -1797,15 +1797,25 @@ pub mod systems {
             max_clients: session.max_clients() as _,
             game_type,
             message: level_title,
-            model_precache: level.model_precache.iter().map(ToOwned::to_owned).collect(),
-            sound_precache: level.sound_precache.iter().map(ToOwned::to_owned).collect(),
+            model_precache: level
+                .model_precache
+                .iter()
+                .filter_map(|s| s.to_string_lossy().map(|s| s.into_owned()))
+                .collect(),
+            sound_precache: level
+                .sound_precache
+                .iter()
+                .filter_map(|s| s.to_string_lossy().map(|s| s.into_owned()))
+                .collect(),
         }
         .serialize(&mut packet)?;
 
         // Style IDs are a `u8` on the wire, so styles past 255 can never be sent.
         for (id, style) in (0..=u8::MAX).zip(level.lightstyles.iter()) {
-            if !style.as_bytes().is_empty() {
-                ServerCmd::LightStyle { id, value: style.as_bytes().to_vec().into() }
+            if let Some(bytes) = style.as_bytes()
+                && !bytes.is_empty()
+            {
+                ServerCmd::LightStyle { id, value: bytes.to_vec().into() }
                     .serialize(&mut packet)?;
             }
         }

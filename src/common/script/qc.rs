@@ -14,7 +14,7 @@ use bevy_mod_scripting::{
     script::ScriptAttachment,
 };
 use bevy_mod_scripting_qcvm::{
-    QcScriptingPlugin, QcString, QcVmConfig, QcVmContext, QcWorldspawn,
+    QcScriptingPlugin, QcVmConfig, QcVmContext, QcWorldspawn,
     qcvm::{self, Type},
 };
 use hashbrown::HashMap;
@@ -78,7 +78,9 @@ fn schema(context: &QcVmContext) -> Result<ScriptSchema, InteropError> {
         let ScriptValue::Function(function) = context.function_value(def.index)? else {
             continue;
         };
-        functions.entry(def.name.to_string_lossy().into_owned()).or_insert(ScriptFn::new(function));
+        functions
+            .entry(def.name.to_string_lossy().unwrap_or_default().into_owned())
+            .or_insert(ScriptFn::new(function));
     }
 
     let fields = vm
@@ -86,7 +88,11 @@ fn schema(context: &QcVmContext) -> Result<ScriptSchema, InteropError> {
         .iter()
         .filter_map(|def| {
             let ty = Type::try_from(def.type_).ok()?;
-            Some(ScriptVar { name: def.name.to_str().ok()?.to_owned(), offset: def.offset, ty })
+            Some(ScriptVar {
+                name: def.name.to_string_lossy()?.into_owned(),
+                offset: def.offset,
+                ty,
+            })
         })
         .collect::<Vec<_>>();
 
@@ -143,7 +149,7 @@ fn initial_value(context: &QcVmContext, offset: u16, ty: Type) -> Option<QcValue
     Some(match value {
         qcvm::Value::Float(f) => QcValue::Float(f),
         qcvm::Value::Vector(v) => QcValue::Vector(v.to_array().into()),
-        qcvm::Value::String(s) => QcValue::String(QcString(s)),
+        qcvm::Value::String(s) => QcValue::String(s),
         // Entities can only be initialised to world.
         qcvm::Value::Entity(_) => QcValue::Entity(world),
         qcvm::Value::Function(qcvm::Function::Index(index)) => {

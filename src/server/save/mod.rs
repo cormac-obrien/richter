@@ -26,7 +26,6 @@
 //! Only single-player games can be saved, as in Quake.
 
 use std::{
-    ffi::CString,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -119,8 +118,11 @@ impl SavedString {
         }
     }
 
-    fn new(s: &QcString) -> Self {
-        if s.is_null() { Self::Null } else { Self::from_bytes(s.as_bytes()) }
+    fn new(s: QcString) -> Self {
+        match s.as_bytes() {
+            Some(bytes) => Self::from_bytes(bytes),
+            None => Self::Null,
+        }
     }
 
     fn as_bytes(&self) -> &[u8] {
@@ -133,7 +135,7 @@ impl SavedString {
 
     fn to_qc(&self) -> QcString {
         match self {
-            Self::Null => QcString::null(),
+            Self::Null => QcString::NULL,
             other => QcString::from_bytes(other.as_bytes()),
         }
     }
@@ -383,7 +385,7 @@ fn save_value(world: &World, schema: &ScriptSchema, value: &QcValue) -> Result<S
     Ok(match value {
         QcValue::Float(f) => SavedValue::Float(*f),
         QcValue::Vector(v) => SavedValue::Vector(*v),
-        QcValue::String(s) => SavedValue::String(SavedString::new(s)),
+        QcValue::String(s) => SavedValue::String(SavedString::new(s.clone())),
         QcValue::Entity(entity) => SavedValue::Entity(world.get::<Edict>(*entity).map(|e| e.0)),
         QcValue::Function(function) => SavedValue::Function(save_function(schema, function)?),
     })
@@ -491,9 +493,17 @@ fn snapshot(world: &mut World) -> Result<(), SaveError> {
         skill,
         serverflags,
         client,
-        lightstyles: level.lightstyles.iter().map(SavedString::new).collect(),
-        model_precache: level.model_precache.iter().map(ToOwned::to_owned).collect(),
-        sound_precache: level.sound_precache.iter().map(ToOwned::to_owned).collect(),
+        lightstyles: level.lightstyles.iter().cloned().map(SavedString::new).collect(),
+        model_precache: level
+            .model_precache
+            .iter()
+            .map(|s| s.to_string_lossy().unwrap_or_default().into_owned())
+            .collect(),
+        sound_precache: level
+            .sound_precache
+            .iter()
+            .map(|s| s.to_string_lossy().unwrap_or_default().into_owned())
+            .collect(),
         init: level.init.clone(),
         string_buffers: world.get::<QcStringBuffers>(worldspawn).cloned(),
     };
@@ -525,7 +535,7 @@ fn save_globals(
             continue;
         }
 
-        let name = def.name.to_string_lossy().into_owned();
+        let name = def.name.to_string_lossy().unwrap_or_default().into_owned();
         let unsaveable =
             |reason: String| SaveError::Unsaveable { what: format!("global {name}"), reason };
 
@@ -554,7 +564,7 @@ fn save_globals(
 /// Whether `def` is stored in the VM rather than by the engine.
 fn is_vm_global(context: &QcVmContext, def: &GlobalDef) -> bool {
     context
-        .vm_global_def(&def.name.to_string_lossy())
+        .vm_global_def(&*def.name.to_string_lossy().unwrap_or_default())
         .is_some_and(|vm_def| vm_def.offset == def.offset)
 }
 
@@ -581,9 +591,7 @@ fn save_vm_global(
     Ok(Some(match (scalar, value) {
         (VmScalarType::Float, qcvm::Value::Float(f)) => SavedValue::Float(f),
         (VmScalarType::Float, qcvm::Value::Void) => SavedValue::Float(0.),
-        (VmScalarType::String, qcvm::Value::String(s)) => {
-            SavedValue::String(SavedString::new(&QcString(s)))
-        }
+        (VmScalarType::String, qcvm::Value::String(s)) => SavedValue::String(SavedString::new(s)),
         (VmScalarType::String, qcvm::Value::Void) => SavedValue::String(SavedString::Null),
         (VmScalarType::Entity, qcvm::Value::Entity(e)) => {
             SavedValue::Entity(edict(context.value_entity(e)))
@@ -593,7 +601,7 @@ fn save_vm_global(
         | (VmScalarType::Function, qcvm::Value::Void) => SavedValue::Function(None),
         (VmScalarType::Function, qcvm::Value::Function(Function::Index(FunctionIndex(i)))) => {
             let def = vm.functions().get_by_index(i).map_err(|e| e.to_string())?;
-            SavedValue::Function(Some(def.name.to_string_lossy().into_owned()))
+            SavedValue::Function(def.name.to_string_lossy().map(|s| s.into_owned()))
         }
         (VmScalarType::Function, qcvm::Value::Function(Function::Host(_))) => {
             return Err("host functions can't be saved".into());
@@ -848,7 +856,7 @@ pub(super) fn restore(world: &mut World, save: SaveGame) -> anyhow::Result<()> {
 fn restore_precache(names: &[String]) -> Precache {
     let mut precache = Precache::new();
     for name in names {
-        if let Err(e) = precache.precache(name) {
+        if let Err(e) = precache.precache(&name[..]) {
             error!("{e}");
         }
     }
@@ -908,7 +916,7 @@ fn restore_globals(
         let vm_value = match value {
             SavedValue::Float(f) => qcvm::Value::Float(*f),
             SavedValue::Vector(v) => qcvm::Value::Vector(*v),
-            SavedValue::String(s) => qcvm::Value::String(s.to_qc().0),
+            SavedValue::String(s) => qcvm::Value::String(s.to_qc()),
             SavedValue::Entity(edict) => {
                 context.entity_value(restore_entity(world, worldspawn, *edict))
             }
@@ -916,9 +924,12 @@ fn restore_globals(
                 qcvm::Value::Function(Function::Index(FunctionIndex::NULL))
             }
             SavedValue::Function(Some(function)) => {
-                let index = CString::new(function.as_str()).ok().and_then(|function| {
-                    context.vm().functions().get_by_name(function).ok().map(|def| def.index)
-                });
+                let index = context
+                    .vm()
+                    .functions()
+                    .get_by_name(&QcString::from_str(function))
+                    .ok()
+                    .map(|def| def.index);
                 let Some(index) = index else {
                     warn!("Can't restore global {name}: the script doesn't define {function}");
                     continue;
@@ -942,12 +953,12 @@ mod tests {
     #[test]
     fn strings_round_trip() {
         for s in [
-            QcString::null(),
+            QcString::NULL,
             QcString::from(""),
             QcString::from("hello"),
             QcString::from_bytes(&[0xff, b'a']),
         ] {
-            let saved = SavedString::new(&s);
+            let saved = SavedString::new(s.clone());
             let ron = ron::to_string(&saved).unwrap();
             let back: SavedString = ron::from_str(&ron).unwrap();
             assert_eq!(back, saved);
@@ -955,7 +966,7 @@ mod tests {
             assert_eq!(back.is_null(), s.is_null(), "{s:?}");
             assert_eq!(back.as_bytes(), s.as_bytes());
         }
-        assert_eq!(SavedString::new(&QcString::from("hi")), SavedString::Text("hi".into()));
+        assert_eq!(SavedString::new(QcString::from("hi")), SavedString::Text("hi".into()));
     }
 
     #[test]

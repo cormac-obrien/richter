@@ -220,7 +220,7 @@ pub fn format_value(world: &World, value: &QcValue) -> String {
     match value {
         QcValue::Float(f) => format!("{f:?}"),
         QcValue::Vector(v) => format!("[{:?},{:?},{:?}]", v.x, v.y, v.z),
-        QcValue::String(s) => format!("\"{}\"", s.as_bytes().escape_ascii()),
+        QcValue::String(s) => format!("\"{}\"", s.as_bytes().unwrap_or_default().escape_ascii()),
         QcValue::Entity(e) => match world.get::<edict::Edict>(*e) {
             Some(edict) => format!("e{}", edict.0),
             // Removed entities are no longer edicts, but they're shown as the edict they were.

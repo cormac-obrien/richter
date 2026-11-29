@@ -243,7 +243,7 @@ fn find(
             continue;
         };
 
-        if s.as_bytes() == matching {
+        if s.as_bytes() == Some(matching) {
             return Ok(ent);
         }
     }

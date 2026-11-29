@@ -90,7 +90,7 @@ macro_rules! qc_components {
 
     (@zero F, $world:ident) => { 0. };
     (@zero V, $world:ident) => { Vec3::ZERO };
-    (@zero S, $world:ident) => { QcString::null() };
+    (@zero S, $world:ident) => { QcString::NULL };
     (@zero E, $world:ident) => { $world };
     (@zero Fn, $world:ident) => { $crate::common::script::ScriptFn::NULL };
 

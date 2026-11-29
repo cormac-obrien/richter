@@ -174,6 +174,6 @@ impl EntRender {
     /// model name.
     pub fn is_networked(&self) -> bool {
         // The null string is also empty.
-        self.modelindex != 0. && !self.model.as_bytes().is_empty()
+        self.modelindex != 0. && !self.model.is_null_or_empty()
     }
 }
