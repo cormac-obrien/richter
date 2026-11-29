@@ -13,6 +13,7 @@ use bevy::{
     camera::visibility::Visibility,
     ecs::{
         bundle::Bundle,
+        change_detection::DetectChanges as _,
         children,
         component::Component,
         entity::Entity,
@@ -20,12 +21,12 @@ use bevy::{
         lifecycle::{Insert, Remove},
         name::Name,
         observer::On,
-        query::{Changed, Has, Or, With, Without},
+        query::{Added, Changed, Has, Or, With, Without},
         reflect::ReflectComponent,
         resource::Resource,
         schedule::IntoScheduleConfigs as _,
         spawn::SpawnRelated as _,
-        system::{Command, Commands, Query, Res, Single},
+        system::{Command, Commands, Local, Query, Res, Single},
         world::{FromWorld, World},
     },
     image::Image,
@@ -37,7 +38,7 @@ use bevy::{
         widget::ImageNode,
     },
 };
-use bevy_mod_commands::Registry;
+use bevy_mod_commands::{CvarCache, CvarCacheExt as _, Registry};
 use seismon_utils::{QStr, QString, write_if_neq};
 use serde::Deserialize;
 
@@ -61,7 +62,8 @@ pub struct HudPlugin {}
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut bevy::app::App) {
-        app.init_resource::<HudGfx>()
+        app.cache_cvars::<ClientRoot, HudVars>()
+            .init_resource::<HudGfx>()
             .init_resource::<LevelStats>()
             .init_resource::<HudIntermission>()
             .add_observer(observers::add_item_hud::<Weapon, HudWeapons>(WEAPON_SLOT_WIDTH))
@@ -1013,7 +1015,7 @@ mod systems {
     #[expect(clippy::too_many_arguments)]
     pub fn update_layout(
         hud_owners: Query<(&HasHud, &Health)>,
-        registry: Single<&Registry, With<ClientRoot>>,
+        client: Single<(&Registry, &CvarCache<HudVars>), With<ClientRoot>>,
         intermission: Res<HudIntermission>,
         gfx: Res<HudGfx>,
         status_bars: Query<&HudContainers<HudStatusBar>>,
@@ -1026,7 +1028,8 @@ mod systems {
         mut images: Query<&mut ImageNode>,
         mut visibilities: Query<&mut Visibility>,
     ) {
-        let vars: HudVars = match registry.read_cvars() {
+        let (registry, vars) = *client;
+        let vars = match vars.read(registry) {
             Ok(vars) => vars,
             Err(e) => {
                 warn_once!("Could not read HUD cvars: {e}");
@@ -1085,15 +1088,24 @@ mod systems {
     }
 
     /// Port of `Sbar_SoloScoreboard`.
+    #[expect(clippy::too_many_arguments)]
     pub fn update_scoreboard(
         hud_owners: Query<&HasHud>,
         containers: Query<&HudContainers<HudScoreboard>>,
         children: Query<&Children>,
         mut lines: Query<(&ScoreboardLine, &mut AtlasText, &mut Node)>,
+        new_lines: Query<(), Added<ScoreboardLine>>,
         stats: Res<LevelStats>,
         time: Res<Time<Virtual>>,
+        mut shown_secs: Local<Option<i32>>,
     ) {
         let total_secs = time.elapsed_secs() as i32;
+        // Only format the lines when what they show could have changed.
+        if *shown_secs == Some(total_secs) && !stats.is_changed() && new_lines.is_empty() {
+            return;
+        }
+        *shown_secs = Some(total_secs);
+
         let minutes = total_secs / 60;
         let seconds = total_secs - 60 * minutes;
 

@@ -18,40 +18,59 @@ use crate::common::script::ScriptFn;
 
 use super::{QcValue, qc_error};
 
+/// A field or global which has been looked up by name, so that it can be accessed (repeatedly)
+/// without looking it up again. Only valid with the storage it came from, until the next level is
+/// loaded.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct QcHandle {
+    /// The type of the field or global.
+    pub kind: Type,
+    /// Which field or global this is, as defined by the [`QcStorageImpl`].
+    pub index: u32,
+}
+
 /// The fields, globals and entities of a QuakeC VM.
 ///
 /// Every method is given the world, and implementations find the VM's state from it (e.g. from
 /// resources for the server, or components of the VM's worldspawn). Methods that take an entity
 /// are only called with entities that belong to the VM.
 pub trait QcStorageImpl: Any + Send + Sync + 'static {
-    /// The type of the entity field named `name`, if there is one.
-    fn field_kind(&self, world: &World, name: &str) -> Option<Type>;
+    /// Looks up the entity field named `name`, if there is one.
+    fn field(&self, world: &World, name: &str) -> Option<QcHandle>;
 
-    /// The type of the global named `name`, if there is one.
-    fn global_kind(&self, world: &World, name: &str) -> Option<Type>;
+    /// Looks up the global named `name`, if there is one.
+    fn global(&self, world: &World, name: &str) -> Option<QcHandle>;
 
     /// The name of the entity field at `offset` (as passed to builtins such as `find`).
     fn field_name(&self, world: &World, offset: u16) -> Option<String>;
 
-    /// Gets the entity field named `name` of `entity`.
-    fn get_field(&self, world: &World, entity: Entity, name: &str)
-    -> Result<QcValue, InteropError>;
+    /// Gets a field of `entity`.
+    fn get_field(
+        &self,
+        world: &World,
+        entity: Entity,
+        field: QcHandle,
+    ) -> Result<QcValue, InteropError>;
 
-    /// Sets the entity field named `name` of `entity`.
+    /// Sets a field of `entity`.
     fn set_field(
         &self,
         world: &mut World,
         entity: Entity,
-        name: &str,
+        field: QcHandle,
         value: QcValue,
     ) -> Result<(), InteropError>;
 
-    /// Gets the global named `name`.
-    fn get_global(&self, world: &World, name: &str) -> Result<QcValue, InteropError>;
+    /// Gets a global.
+    fn get_global(&self, world: &World, global: QcHandle) -> Result<QcValue, InteropError>;
 
-    /// Sets the global named `name`.
-    fn set_global(&self, world: &mut World, name: &str, value: QcValue)
-    -> Result<(), InteropError>;
+    /// Sets a global.
+    fn set_global(
+        &self,
+        world: &mut World,
+        global: QcHandle,
+        value: QcValue,
+    ) -> Result<(), InteropError>;
 
     /// The edict number of `entity`, if it is allocated.
     fn edict(&self, world: &World, entity: Entity) -> Option<usize>;
@@ -257,17 +276,31 @@ pub(super) fn qc_get(
     key: ScriptValue,
 ) -> Result<ScriptValue, InteropError> {
     let world = ctx.world()?;
-    let Some(resolved) = world.with_world_access(|w| resolve(w, &reference))? else {
-        return MagicFunctions::default_get(ctx, reference, key);
-    };
+    let value = world.with_world_access(|w| {
+        let resolved = resolve(w, &reference)?;
+        let get = || {
+            let name = key_name(&key)?;
+            let storage = &resolved.storage;
+            let value = match resolved.target {
+                Target::Field(entity) => {
+                    let field = storage.field(w, name).ok_or_else(|| no_such_field(name))?;
+                    storage.get_field(w, entity, field)
+                }
+                Target::Global => {
+                    let global = storage.global(w, name).ok_or_else(|| no_such_field(name))?;
+                    storage.get_global(w, global)
+                }
+            }?;
+            Ok(to_script(value, &resolved.ids))
+        };
+        Some(get())
+    })?;
 
-    let name = key_name(&key)?;
-    let value = world.with_world_access(|w| match resolved.target {
-        Target::Field(entity) => resolved.storage.get_field(w, entity, name),
-        Target::Global => resolved.storage.get_global(w, name),
-    })??;
-
-    Ok(to_script(value, &resolved.ids))
+    match value {
+        Some(value) => value,
+        // Not a reference to a QuakeC entity or global.
+        None => MagicFunctions::default_get(ctx, reference, key),
+    }
 }
 
 pub(super) fn qc_set(
@@ -277,23 +310,27 @@ pub(super) fn qc_set(
     value: ScriptValue,
 ) -> Result<(), InteropError> {
     let world = ctx.world()?;
-    let Some(resolved) = world.with_world_access(|w| resolve(w, &reference))? else {
+    let found = world.with_world_access(|w| {
+        let resolved = resolve(w, &reference)?;
+        let handle = key_name(&key).and_then(|name| {
+            match resolved.target {
+                Target::Field(_) => resolved.storage.field(w, name),
+                Target::Global => resolved.storage.global(w, name),
+            }
+            .ok_or_else(|| no_such_field(name))
+        });
+        Some((resolved, handle))
+    })?;
+    let Some((resolved, handle)) = found else {
         return MagicFunctions::default_set(ctx, reference, key, value);
     };
-
-    let name = key_name(&key)?;
-    let kind = world
-        .with_world_access(|w| match resolved.target {
-            Target::Field(_) => resolved.storage.field_kind(w, name),
-            Target::Global => resolved.storage.global_kind(w, name),
-        })?
-        .ok_or_else(|| no_such_field(name))?;
+    let handle = handle?;
 
     // Convert the value before taking exclusive access, as this may need to read allocations.
-    let value = from_script(value, kind, &world, resolved.root)?;
+    let value = from_script(value, handle.kind, &world, resolved.root)?;
 
     world.with_world_mut_access(|w| match resolved.target {
-        Target::Field(entity) => resolved.storage.set_field(w, entity, name, value),
-        Target::Global => resolved.storage.set_global(w, name, value),
+        Target::Field(entity) => resolved.storage.set_field(w, entity, handle, value),
+        Target::Global => resolved.storage.set_global(w, handle, value),
     })?
 }

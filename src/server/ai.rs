@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use crate::{
     common::world::movement::{self, MoveCtx, MoveEntity},
     server::{
-        ServerCtx, ServerVars,
+        ServerCtx,
         error::ServerError,
         world::{EntityFlags, Trace, hull::BspLeafContents, phys::CollideKind},
     },
@@ -120,13 +120,8 @@ impl ServerCtx<'_> {
         movement::close_enough(self, a, b, dist)
     }
 
-    /// `SV_CheckBottom`. `server_vars` is only for the callers' convenience: the step height is
-    /// read from the cvars.
-    pub fn check_bottom(
-        &self,
-        ent_id: Entity,
-        _server_vars: &ServerVars,
-    ) -> Result<bool, ServerError> {
+    /// `SV_CheckBottom`.
+    pub fn check_bottom(&self, ent_id: Entity) -> Result<bool, ServerError> {
         movement::check_bottom(self, ent_id)
     }
 

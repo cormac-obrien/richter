@@ -16,7 +16,7 @@ use hashbrown::HashMap;
 use snafu::Snafu;
 
 use crate::{
-    common::script::ScriptVar,
+    common::{qc::QcHandle, script::ScriptVar},
     server::{
         limit_vec3,
         qc::{edict::Edict, is_storable},
@@ -90,7 +90,7 @@ macro_rules! qc_components {
 
     (@zero F, $world:ident) => { 0. };
     (@zero V, $world:ident) => { Vec3::ZERO };
-    (@zero S, $world:ident) => { QcString::null() };
+    (@zero S, $world:ident) => { QcString::NULL };
     (@zero E, $world:ident) => { $world };
     (@zero Fn, $world:ident) => { $crate::common::script::ScriptFn::NULL };
 
@@ -347,7 +347,10 @@ pub struct FieldInfo {
 /// Accessors for every entity field, by name.
 #[derive(Clone)]
 pub struct QcFieldTable {
-    by_name: HashMap<String, FieldAccess>,
+    /// Indices into `accesses`.
+    by_name: HashMap<String, u32>,
+    /// How to access each field, with its name. [`QcHandle`]s are indices into this.
+    accesses: Vec<(String, FieldAccess)>,
     /// Names of the fields at each offset, used for `find`, which is passed a field offset.
     by_offset: HashMap<u16, String>,
     /// The fields in the `progs.dat` (without the `_x` etc. aliases of vectors), in offset order.
@@ -360,10 +363,15 @@ impl QcFieldTable {
     /// Builds the table for the fields defined by the level's script (see
     /// [`ScriptSchema::fields`](crate::common::script::ScriptSchema::fields)).
     pub fn new(field_defs: &[ScriptVar], world: Entity) -> Self {
-        let mut by_name = PROGDEFS_FIELD_ACCESSORS
-            .iter()
-            .map(|&(name, accessor)| (name.to_owned(), FieldAccess::Component(accessor)))
-            .collect::<HashMap<String, _>>();
+        let mut by_name = HashMap::new();
+        let mut accesses = Vec::new();
+        let mut insert = |name: String, access: FieldAccess| {
+            by_name.insert(name.clone(), accesses.len() as u32);
+            accesses.push((name, access));
+        };
+        for &(name, accessor) in PROGDEFS_FIELD_ACCESSORS.iter() {
+            insert(name.to_owned(), FieldAccess::Component(accessor));
+        }
         let mut by_offset = HashMap::new();
         let mut extra_zero = Vec::new();
         let mut fields = Vec::new();
@@ -413,7 +421,7 @@ impl QcFieldTable {
             if kind == Type::Vector {
                 for (i, axis) in ["x", "y", "z"].iter().enumerate() {
                     extra_zero[slot + i] = QcValue::Float(0.);
-                    by_name.insert(
+                    insert(
                         format!("{name}_{axis}"),
                         FieldAccess::Extra { slot: slot + i, kind: Type::Float },
                     );
@@ -425,10 +433,10 @@ impl QcFieldTable {
                 extra_zero[slot] = zero;
             }
 
-            by_name.insert(name, FieldAccess::Extra { slot, kind });
+            insert(name, FieldAccess::Extra { slot, kind });
         }
 
-        Self { by_name, by_offset, fields, extra_zero }
+        Self { by_name, accesses, by_offset, fields, extra_zero }
     }
 
     /// The fields defined by the `progs.dat`, in offset order (without vector component aliases).
@@ -441,20 +449,40 @@ impl QcFieldTable {
         self.by_offset.get(&offset).map(String::as_str)
     }
 
-    /// The type of the field named `name`.
-    pub fn kind(&self, name: &str) -> Option<Type> {
-        self.by_name.get(name).map(FieldAccess::kind)
+    /// Looks up the field named `name`.
+    pub fn handle(&self, name: &str) -> Option<QcHandle> {
+        let &index = self.by_name.get(name)?;
+        Some(QcHandle { kind: self.accesses[index as usize].1.kind(), index })
     }
 
-    fn access(&self, name: &str) -> Result<FieldAccess, FieldError> {
-        self.by_name
-            .get(name)
-            .copied()
-            .ok_or_else(|| FieldError::NoSuchField { name: name.to_owned() })
+    /// The type of the field named `name`.
+    pub fn kind(&self, name: &str) -> Option<Type> {
+        self.handle(name).map(|handle| handle.kind)
+    }
+
+    fn handle_or_err(&self, name: &str) -> Result<QcHandle, FieldError> {
+        self.handle(name).ok_or_else(|| FieldError::NoSuchField { name: name.to_owned() })
+    }
+
+    fn access(&self, handle: QcHandle) -> Result<(&str, FieldAccess), FieldError> {
+        self.accesses
+            .get(handle.index as usize)
+            .map(|(name, access)| (name.as_str(), *access))
+            .ok_or_else(|| FieldError::NoSuchField { name: format!("#{}", handle.index) })
     }
 
     pub fn get(&self, world: &World, entity: Entity, name: &str) -> Result<QcValue, FieldError> {
-        match self.access(name)? {
+        self.get_by(world, entity, self.handle_or_err(name)?)
+    }
+
+    pub fn get_by(
+        &self,
+        world: &World,
+        entity: Entity,
+        handle: QcHandle,
+    ) -> Result<QcValue, FieldError> {
+        let (name, access) = self.access(handle)?;
+        match access {
             FieldAccess::Component(accessor) => {
                 (accessor.get)(world, entity).ok_or(FieldError::NoEntity { entity })
             }
@@ -492,7 +520,17 @@ impl QcFieldTable {
         name: &str,
         value: QcValue,
     ) -> Result<(), FieldError> {
-        match self.access(name)? {
+        self.set_by(world, entity, self.handle_or_err(name)?, value)
+    }
+
+    pub fn set_by(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        handle: QcHandle,
+        value: QcValue,
+    ) -> Result<(), FieldError> {
+        match self.access(handle)?.1 {
             FieldAccess::Component(accessor) => (accessor.set)(world, entity, value),
             FieldAccess::Extra { slot, kind } => {
                 if value.kind() != kind {
@@ -530,6 +568,8 @@ pub struct QcTables {
     pub fields: Arc<QcFieldTable>,
     pub globals: Arc<super::globals::QcGlobalTable>,
     pub worldspawn: Entity,
+    /// The `.gravity` field, which only some `progs.dat`s have.
+    pub gravity: Option<QcHandle>,
     pub qc_entity_component: bevy::ecs::component::ComponentId,
     pub qc_worldspawn_component: bevy::ecs::component::ComponentId,
 }

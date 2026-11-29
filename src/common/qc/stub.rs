@@ -9,8 +9,8 @@ use bevy_mod_scripting::bindings::{DynamicScriptFunction, ReflectReference, Scri
 use bevy_mod_scripting_qcvm::{QcField, QcString};
 use seismon_utils::QString;
 
-/// A string argument. The null string is `None`.
-pub type S = Option<V<QcString>>;
+/// A string argument.
+pub type S = V<QcString>;
 /// An entity argument.
 pub type Ent = ReflectReference;
 /// A vector argument.
@@ -25,7 +25,7 @@ pub type Any = ScriptValue;
 
 /// The bytes of a string argument (empty for the null string).
 pub fn string(s: &S) -> &[u8] {
-    s.as_ref().map(|s| s.0.as_bytes()).unwrap_or_default()
+    s.as_bytes().unwrap_or_default()
 }
 
 /// Concatenates string arguments.

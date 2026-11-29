@@ -11,6 +11,7 @@
 //! register commands on it with [`RegisterCmdExt`], give it (or a child of it) [`PendingCommands`]
 //! and trigger [`RunCmd`] on that entity to run commands.
 
+mod cache;
 mod cmd;
 mod cvar;
 mod error;
@@ -26,6 +27,7 @@ pub use clap;
 pub use serde_lexpr;
 
 pub use self::{
+    cache::{CvarCache, CvarCacheExt},
     cmd::{CName, Cmd, CmdName, RunCmd, Trigger, UnhandledCmd},
     cvar::Cvar,
     error::ConsoleError,
@@ -124,6 +126,51 @@ mod tests {
 
     fn registry(app: &App, entity: Entity) -> &Registry {
         app.world().get::<Registry>(entity).unwrap()
+    }
+
+    #[derive(serde::Deserialize, Clone, Copy, Debug, PartialEq)]
+    struct TestVars {
+        a: f32,
+        b: f32,
+    }
+
+    #[derive(bevy_ecs::component::Component, Default)]
+    struct Owner;
+
+    #[test]
+    fn cvar_cache_is_never_stale() {
+        let mut app = app();
+        app.cache_cvars::<Owner, TestVars>();
+        let owner = app
+            .world_mut()
+            .spawn((Owner, PendingCommands::new()))
+            .cvar("a", "1", "")
+            .cvar("b", "2", "")
+            .id();
+        app.update();
+
+        let read = |app: &App| {
+            let cache = app.world().get::<CvarCache<TestVars>>(owner).unwrap();
+            (cache.is_stale(registry(app, owner)), cache.read(registry(app, owner)).unwrap())
+        };
+        assert_eq!(read(&app), (false, TestVars { a: 1., b: 2. }));
+
+        // Set and read back before the cache is refreshed, as QuakeC can with `cvar_set`.
+        app.world_mut().get_mut::<Registry>(owner).unwrap().set_cvar("a", "3").unwrap();
+        assert_eq!(read(&app), (true, TestVars { a: 3., b: 2. }));
+        app.update();
+        assert_eq!(read(&app), (false, TestVars { a: 3., b: 2. }));
+
+        // Setting the same value doesn't invalidate it.
+        app.world_mut().get_mut::<Registry>(owner).unwrap().set_cvar("a", "3").unwrap();
+        assert!(!read(&app).0);
+
+        app.world_mut().get_mut::<Registry>(owner).unwrap().reset_cvar("a").unwrap();
+        assert_eq!(read(&app), (true, TestVars { a: 1., b: 2. }));
+
+        // Set from the console.
+        run(&mut app, owner, "b 5");
+        assert_eq!(read(&app), (false, TestVars { a: 1., b: 5. }));
     }
 
     #[derive(Parser)]

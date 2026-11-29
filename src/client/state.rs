@@ -1,5 +1,5 @@
 use snafu::OptionExt as _;
-use std::{iter, mem};
+use std::iter;
 
 use crate::{
     client::{
@@ -25,7 +25,7 @@ use bevy::{
         entity::Entity,
         hierarchy::ChildOf,
         name::Name,
-        query::With,
+        query::{Has, With},
         reflect::ReflectComponent,
         relationship::RelationshipTarget as _,
         system::{Commands, EntityCommands, In, ParallelCommands, Query, Res, ResMut},
@@ -148,6 +148,8 @@ pub struct ClientState {
 
     /// Quake 1 deletes any entities that haven't received new messages on a given frame.
     pub frame_keepalive: BitVec,
+    /// The entities (by server ID) which are disabled as the server stopped sending them.
+    disabled: BitVec,
 
     /// Model precache.
     pub models: Box<[PrecacheModel]>,
@@ -187,6 +189,15 @@ pub struct ClientState {
 #[derive(Component, Default, Debug)]
 pub struct PlayerState {
     pub items: ItemFlags,
+}
+
+/// The inventory state that has been applied to a player's inventory items, so that it is only
+/// applied again when it changes.
+#[derive(Component, Clone, Copy, PartialEq, Debug)]
+pub struct SentInventory {
+    active_weapon_order: Option<usize>,
+    /// Shells, nails, rockets and cells.
+    ammo: [u8; 4],
 }
 
 impl ClientState {
@@ -283,6 +294,7 @@ impl ClientState {
             worldspawn: worldspawn.id(),
             models,
             frame_keepalive: default(),
+            disabled: default(),
             sounds: sounds.collect(),
             server_entity_to_client_entity: Default::default(),
             // A new level clears every style, like `CL_ClearState`. The server resends them.
@@ -295,24 +307,37 @@ impl ClientState {
         })
     }
 
-    pub fn drain_dead_entities(&mut self) -> impl Iterator<Item = Entity> {
-        let keepalive = mem::take(&mut self.frame_keepalive);
-        let view = self.view;
+    /// The model at `id` in the precache list, if there is one and it has loaded.
+    pub fn loaded_model(&self, id: usize) -> Option<&Handle<WorldAsset>> {
+        match self.models.get(id) {
+            Some(PrecacheModel { state: PrecacheModelState::Loaded(model), .. }) => Some(model),
+            _ => None,
+        }
+    }
 
-        // The view entity is never disabled: like `cl_entities[cl.viewentity]` in Quake its state
-        // (and the camera parented to it) must persist even if the server stops sending it.
-        self.server_entity_to_client_entity.iter().filter_map(move |(k, v)| {
-            if Some(*k) == view || *keepalive.get(*k as usize).as_deref().unwrap_or(&false) {
-                None
-            } else {
-                Some(*v)
-            }
-        })
+    /// Calls `disable` for each entity which hasn't been marked alive since the last call and
+    /// isn't disabled already, and starts a new frame.
+    pub fn disable_dead_entities(&mut self, disable: impl FnMut(Entity)) {
+        disable_dead(
+            &self.server_entity_to_client_entity,
+            self.view,
+            &mut self.frame_keepalive,
+            &mut self.disabled,
+            disable,
+        );
+    }
+
+    /// If the entity for `ent_id` was disabled, returns it so that the caller can enable it.
+    pub fn enable_entity(&mut self, ent_id: u16) -> Option<Entity> {
+        if !take_bit(&mut self.disabled, ent_id.into()) {
+            return None;
+        }
+
+        self.server_entity_to_client_entity.get(&ent_id).copied()
     }
 
     pub fn mark_entity_alive(&mut self, ent_id: u16) {
-        self.frame_keepalive.resize(self.frame_keepalive.len().max(ent_id as usize + 1), false);
-        self.frame_keepalive.set(ent_id as usize, true);
+        set_bit(&mut self.frame_keepalive, ent_id.into());
     }
 
     pub fn update_color_shifts(
@@ -363,7 +388,7 @@ impl ClientState {
             trace!("Spawning world: {baseline:?}");
         }
 
-        let model = self.models.get(model_id as usize).cloned();
+        let model = self.loaded_model(model_id.into()).cloned();
         let transform =
             Next { component: entity_state_transform(&baseline), elapsed_secs: msg_time };
         let baseline = Baseline(baseline);
@@ -400,7 +425,7 @@ impl ClientState {
             }
         };
 
-        if let Some(PrecacheModel { state: PrecacheModelState::Loaded(model), .. }) = model {
+        if let Some(model) = model {
             ent.insert((WorldAssetRoot(model), MdlSettings { frame, skin }));
         } else {
             error!("Tried to insert model but it wasn't loaded yet");
@@ -421,6 +446,7 @@ impl ClientState {
             With<ViewModel>,
         >,
         mut view_effects: Query<&mut ViewEffects>,
+        sent_inventory: Query<&SentInventory>,
         intermission: Res<HudIntermission>,
         mut commands: Commands<'_, '_>,
     ) {
@@ -495,14 +521,10 @@ impl ClientState {
         // A missing weapon model (or index 0) means "no viewmodel", and vanilla also doesn't draw
         // the viewmodel while dead (`R_DrawViewModel`) or during intermission
         // (`V_CalcIntermissionRefdef`).
-        let weapon_model = player_data.weapon_model_id.filter(|&id| id != 0).and_then(|id| {
-            match state.models.get(id as usize) {
-                Some(PrecacheModel { state: PrecacheModelState::Loaded(model), .. }) => {
-                    Some(model.clone())
-                }
-                _ => None,
-            }
-        });
+        let weapon_model = player_data
+            .weapon_model_id
+            .filter(|&id| id != 0)
+            .and_then(|id| state.loaded_model(id.into()).cloned());
         let viewmodel_visibility =
             if weapon_model.is_some() && player_data.health > 0 && intermission.0.is_none() {
                 Visibility::Visible
@@ -640,14 +662,47 @@ impl ClientState {
         // HACK: This does correctly get the order but it's not good
         let active_weapon_order =
             player_data.active_weapon.checked_ilog2().map(|order| order as usize);
-        commands.queue(SetActiveWeaponByOrder(ent, active_weapon_order));
 
         // The `IT_SHELLS`/`IT_NAILS`/etc. flags only mark the ammo type of the current weapon
         // (`W_SetCurrentAmmo`), so all counters are always updated, as in `Sbar_DrawInventory`.
-        commands.queue(UpdateAmmoCount::<Shells>::new(ent, player_data.ammo_shells));
-        commands.queue(UpdateAmmoCount::<Nails>::new(ent, player_data.ammo_nails));
-        commands.queue(UpdateAmmoCount::<Rockets>::new(ent, player_data.ammo_rockets));
-        commands.queue(UpdateAmmoCount::<Cells>::new(ent, player_data.ammo_cells));
+        let inventory = SentInventory {
+            active_weapon_order,
+            ammo: [
+                player_data.ammo_shells,
+                player_data.ammo_nails,
+                player_data.ammo_rockets,
+                player_data.ammo_cells,
+            ],
+        };
+
+        // Only send what has changed, unless the inventory itself has.
+        let sent = sent_inventory
+            .get(ent)
+            .ok()
+            .filter(|_| new_flags.is_empty() && removed_flags.is_empty());
+
+        if sent.is_none_or(|sent| sent.active_weapon_order != active_weapon_order) {
+            commands.queue(SetActiveWeaponByOrder(ent, active_weapon_order));
+        }
+
+        let [shells, nails, rockets, cells] = inventory.ammo;
+        let changed = |i: usize| sent.is_none_or(|sent| sent.ammo[i] != inventory.ammo[i]);
+        if changed(0) {
+            commands.queue(UpdateAmmoCount::<Shells>::new(ent, shells));
+        }
+        if changed(1) {
+            commands.queue(UpdateAmmoCount::<Nails>::new(ent, nails));
+        }
+        if changed(2) {
+            commands.queue(UpdateAmmoCount::<Rockets>::new(ent, rockets));
+        }
+        if changed(3) {
+            commands.queue(UpdateAmmoCount::<Cells>::new(ent, cells));
+        }
+
+        if sent != Some(&inventory) {
+            commands.entity(ent).insert(inventory);
+        }
     }
 
     /// Sets the rotation of the view entity's interpolation target, leaving its origin alone. Used
@@ -674,27 +729,33 @@ impl ClientState {
         }
     }
 
-    #[expect(
-        clippy::type_complexity,
-        reason = "Lifetimes make it difficult to extract a type alias"
-    )]
-    pub fn update_entity(
-        In((update, msg_time)): In<(EntityUpdate, f64)>,
+    /// Applies the entity updates from a server message.
+    pub fn apply_entity_updates(
+        In((updates, msg_time)): In<(Vec<EntityUpdate>, f64)>,
         mut commands: Commands<'_, '_>,
         mut conn: ResMut<Connection>,
-        mut existing_entities: Query<(
-            Option<&Baseline>,
-            Option<&mut Next<Transform>>,
-            Option<&mut MdlSettings>,
-            Option<&WorldAssetRoot>,
-        )>,
+        mut existing_entities: Query<ExistingEntity>,
     ) {
         let Some(state) = conn.client_state.as_mut() else {
             return;
         };
 
-        if let Some(entity) = state.server_entity_to_client_entity.get(&update.ent_id).copied() {
-            let Ok((baseline, transform, mdl, scene)) = existing_entities.get_mut(entity) else {
+        for update in updates {
+            state.update_entity(update, msg_time, &mut commands, &mut existing_entities);
+        }
+    }
+
+    fn update_entity(
+        &mut self,
+        update: EntityUpdate,
+        msg_time: f64,
+        commands: &mut Commands<'_, '_>,
+        existing_entities: &mut Query<ExistingEntity>,
+    ) {
+        if let Some(entity) = self.server_entity_to_client_entity.get(&update.ent_id).copied() {
+            let Ok((baseline, transform, mdl, scene, no_interpolation)) =
+                existing_entities.get_mut(entity)
+            else {
                 warn!("Server tried to update non-existent entity {}", update.ent_id);
                 return;
             };
@@ -716,17 +777,19 @@ impl ClientState {
                 (new_transform.translation - prev.component.translation).abs().max_element() > 100.
             });
 
-            if update.no_lerp || teleported {
-                ent.insert(NoInterpolation);
-            } else {
-                ent.remove::<NoInterpolation>();
+            let interpolate = !(update.no_lerp || teleported);
+            if interpolate == no_interpolation {
+                if interpolate {
+                    ent.remove::<NoInterpolation>();
+                } else {
+                    ent.insert(NoInterpolation);
+                }
             }
 
-            if let Some(PrecacheModel { state: PrecacheModelState::Loaded(model), .. }) =
-                state.models.get(full.model_id as usize).cloned()
-                && scene.map(|s| &s.0) != Some(&model)
+            if let Some(model) = self.loaded_model(full.model_id.into())
+                && scene.map(|s| &s.0) != Some(model)
             {
-                ent.insert(WorldAssetRoot(model));
+                ent.insert(WorldAssetRoot(model.clone()));
             }
 
             let new_settings = MdlSettings { frame: full.frame_id, skin: full.skin_id };
@@ -759,22 +822,105 @@ impl ClientState {
                 Next { component: entity_state_transform(&full), elapsed_secs: msg_time },
                 Baseline(EntityState::uninitialized()),
                 Visibility::Inherited,
-                ChildOf(state.worldspawn),
+                ChildOf(self.worldspawn),
             ));
 
-            if let Some(PrecacheModel { state: PrecacheModelState::Loaded(model), .. }) =
-                state.models.get(full.model_id as usize).cloned()
-            {
+            if let Some(model) = self.loaded_model(full.model_id.into()) {
                 ent.insert((
-                    WorldAssetRoot(model),
+                    WorldAssetRoot(model.clone()),
                     MdlSettings { frame: full.frame_id, skin: full.skin_id },
                 ));
             } else {
                 warn!("Model {} not found (TODO)", full.model_id);
             }
 
-            state.server_entity_to_client_entity.insert(update.ent_id, ent.id());
+            self.server_entity_to_client_entity.insert(update.ent_id, ent.id());
         }
+    }
+}
+
+/// The components of an entity that [`ClientState::apply_entity_updates`] updates.
+type ExistingEntity = (
+    Option<&'static Baseline>,
+    Option<&'static mut Next<Transform>>,
+    Option<&'static mut MdlSettings>,
+    Option<&'static WorldAssetRoot>,
+    Has<NoInterpolation>,
+);
+
+fn set_bit(bits: &mut BitVec, index: usize) {
+    bits.resize(bits.len().max(index + 1), false);
+    bits.set(index, true);
+}
+
+fn bit(bits: &BitVec, index: usize) -> bool {
+    bits.get(index).is_some_and(|bit| *bit)
+}
+
+/// Clears the bit at `index`, returning whether it was set.
+fn take_bit(bits: &mut BitVec, index: usize) -> bool {
+    let was_set = bit(bits, index);
+    if was_set {
+        bits.set(index, false);
+    }
+    was_set
+}
+
+/// See [`ClientState::disable_dead_entities`].
+fn disable_dead(
+    entities: &HashMap<u16, Entity>,
+    view: Option<u16>,
+    keepalive: &mut BitVec,
+    disabled: &mut BitVec,
+    mut disable: impl FnMut(Entity),
+) {
+    for (&id, &entity) in entities {
+        // The view entity is never disabled: like `cl_entities[cl.viewentity]` in Quake its state
+        // (and the camera parented to it) must persist even if the server stops sending it.
+        if Some(id) == view || bit(keepalive, id.into()) || bit(disabled, id.into()) {
+            continue;
+        }
+
+        set_bit(disabled, id.into());
+        disable(entity);
+    }
+
+    keepalive.fill(false);
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::world::World;
+
+    use super::*;
+
+    #[test]
+    fn entities_are_only_disabled_and_enabled_on_changes() {
+        let mut world = World::new();
+        let [view, a, b] = [(); 3].map(|()| world.spawn_empty().id());
+        let entities = HashMap::from_iter([(1, view), (2, a), (9, b)]);
+        let (mut keepalive, mut disabled) = (BitVec::new(), BitVec::new());
+        let mut frame = |alive: &[u16], disabled: &mut BitVec| {
+            for &id in alive {
+                set_bit(&mut keepalive, id.into());
+            }
+            let mut newly_dead = Vec::new();
+            disable_dead(&entities, Some(1), &mut keepalive, disabled, |e| newly_dead.push(e));
+            newly_dead.sort();
+            newly_dead
+        };
+
+        assert_eq!(frame(&[9], &mut disabled), [a]);
+        // Already disabled, and `b` was alive in the last frame but not this one.
+        assert_eq!(frame(&[], &mut disabled), [b]);
+        assert_eq!(frame(&[], &mut disabled), []);
+
+        // `a` is sent again.
+        assert!(take_bit(&mut disabled, 2));
+        assert!(!take_bit(&mut disabled, 2));
+        assert!(!take_bit(&mut disabled, 100));
+        assert_eq!(frame(&[2], &mut disabled), []);
+        assert_eq!(frame(&[], &mut disabled), [a]);
     }
 }
 

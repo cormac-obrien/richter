@@ -165,7 +165,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
             with_vm_ctx(|ctx| {
                 Ok(with_buffers(ctx, |b| match b.get(handle) {
                     Some(buffer) => qc_string(buffer.implode(string(&glue))),
-                    None => V(QcString::null()),
+                    None => V(QcString::NULL),
                 }))
             })
         })
@@ -174,7 +174,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
                 Ok(with_buffers(ctx, |b| {
                     match b.get(handle).and_then(|b| b.strings.get(index as usize)?.as_ref()) {
                         Some(s) if index >= 0. => qc_string(s),
-                        _ => V(QcString::null()),
+                        _ => V(QcString::NULL),
                     }
                 }))
             })

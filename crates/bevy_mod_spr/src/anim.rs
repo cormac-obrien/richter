@@ -1,10 +1,11 @@
 use bevy_asset::{Assets, Handle};
 use bevy_ecs::{
+    change_detection::Mut,
     component::Component,
-    hierarchy::ChildOf,
-    query::Changed,
+    hierarchy::{ChildOf, Children},
+    query::{Added, Changed},
     reflect::ReflectComponent,
-    system::{Query, Res},
+    system::{ParamSet, Query, Res},
 };
 use bevy_log::error;
 use bevy_mod_billboard::BillboardTexture;
@@ -27,19 +28,41 @@ impl From<Handle<Sprite>> for CalculatedSprSettings {
     }
 }
 
+/// Sprites which were spawned after their parent's settings last changed.
+type NewlySpawned<'w, 's> = Query<
+    'w,
+    's,
+    (&'static mut CalculatedSprSettings, &'static ChildOf),
+    Added<CalculatedSprSettings>,
+>;
+
 pub(crate) fn propagate_spr_settings(
     // TODO: This will propagate the wrong mdl settings in case multiple exist
-    mdl_settings: Query<&MdlSettings, Changed<MdlSettings>>,
-    calculated_mdl_settings: Query<(&mut CalculatedSprSettings, &ChildOf)>,
+    changed: Query<(&MdlSettings, &Children), Changed<MdlSettings>>,
+    mdl_settings: Query<&MdlSettings>,
+    mut calculated: ParamSet<(NewlySpawned, Query<&mut CalculatedSprSettings>)>,
 ) {
-    for (mut calculated, ChildOf(parent)) in calculated_mdl_settings {
-        let Ok(new_settings) = mdl_settings.get(*parent) else {
-            continue;
-        };
+    // TODO: We should share `MdlSettings` between mdls and sprs without this hack. Probably
+    // separate skin and frame components.
+    fn apply(new: &MdlSettings, mut calculated: Mut<CalculatedSprSettings>) {
+        if calculated.animation != new.frame {
+            calculated.animation = new.frame;
+        }
+    }
 
-        calculated.animation = new_settings.frame;
-        // TODO: We should share `MdlSettings` between mdls and sprs without this hack. Probably
-        // separate skin and frame components.
+    for (calculated, ChildOf(parent)) in &mut calculated.p0() {
+        if let Ok(new_settings) = mdl_settings.get(*parent) {
+            apply(new_settings, calculated);
+        }
+    }
+
+    let mut calculated = calculated.p1();
+    for (new_settings, children) in &changed {
+        for &child in children {
+            if let Ok(calculated) = calculated.get_mut(child) {
+                apply(new_settings, calculated);
+            }
+        }
     }
 }
 

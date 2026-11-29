@@ -25,7 +25,7 @@ use crate::{
         stub::{Ent, S, Vec3Arg, string, var_string},
     },
     server::{
-        MsgDest, ServerCtx, ServerVars,
+        MsgDest, ServerCtx,
         error::ServerError,
         qc::fields::QcTables,
         quake_contents,
@@ -89,10 +89,7 @@ pub fn register(world: &mut World) {
         with_ctx(|ctx| ctx.set_entity_origin(entity(&e)?, origin.into()))
     })
     .register("setmodel", |e: Ent, model: S| {
-        with_ctx(|ctx| {
-            let model = model.map(|m| m.0).unwrap_or_default();
-            ctx.set_entity_model(entity(&e)?, model)
-        })
+        with_ctx(|ctx| ctx.set_entity_model(entity(&e)?, model.0))
     })
     .register("setsize", |e: Ent, min: Vec3Arg, max: Vec3Arg| {
         with_ctx(|ctx| ctx.set_entity_size(entity(&e)?, min.into(), max.into()))
@@ -100,10 +97,10 @@ pub fn register(world: &mut World) {
     .register("sound", |e: Ent, channel: f32, sample: S, volume: f32, attenuation: f32| {
         with_ctx(|ctx| {
             let entity = entity(&e)?;
-            let Some(sample) = sample else {
+            if sample.is_null() {
                 return Err(ServerError::with_msg("invalid sound"));
-            };
-            let sample_name = sample.0.to_string_lossy().into_owned();
+            }
+            let sample_name = sample.0.to_string_lossy().unwrap_or_default().into_owned();
 
             debug!(
                 "Playing sound on {entity}.{channel}: {sample_name} vol {volume} attn {attenuation}"
@@ -172,13 +169,10 @@ pub fn register(world: &mut World) {
         })
     })
     .register("lightstyle", |style: f32, value: S| {
-        with_ctx(|ctx| builtin_lightstyle(ctx, style, value.map(|v| v.0).unwrap_or_default()))
+        with_ctx(|ctx| builtin_lightstyle(ctx, style, value.0))
     })
     .register("checkbottom", |e: Ent| {
-        with_ctx(|ctx| {
-            let server_vars: ServerVars = ctx.registry().read_cvars()?;
-            Ok(if ctx.check_bottom(entity(&e)?, &server_vars)? { 1. } else { 0. })
-        })
+        with_ctx(|ctx| Ok(if ctx.check_bottom(entity(&e)?)? { 1. } else { 0. }))
     })
     .register("pointcontents", |pos: Vec3Arg| {
         with_ctx(|ctx| Ok(quake_contents(ctx.point_contents(pos.into()))))
@@ -276,12 +270,11 @@ pub fn register(world: &mut World) {
     )
     .register("ambientsound", |origin: Vec3Arg, sample: S, volume: f32, attenuation: f32| {
         with_ctx(|ctx| {
-            let sample = sample.map(|s| s.0).unwrap_or_default();
             let volume = (volume * 255.) as _;
             let attenuation = (attenuation * 64.) as _;
 
-            let Some(sound_id) = ctx.level().sound_id(&sample) else {
-                error!("Cannot find sound {} in precache", sample.to_string_lossy());
+            let Some(sound_id) = ctx.level().sound_id(sample.0.clone()) else {
+                error!("Cannot find sound {} in precache", sample.0);
                 return Ok(());
             };
 
@@ -311,8 +304,7 @@ pub fn register(world: &mut World) {
 
 fn precache_sound(s: S) -> Result<S, InteropError> {
     with_ctx(|ctx| {
-        let name = s.as_ref().map(|s| s.0.to_string_lossy().into_owned()).unwrap_or_default();
-        ctx.level_mut().sound_precache.precache(&name)?;
+        ctx.level_mut().sound_precache.precache(s.0.clone())?;
         Ok(())
     })?;
 
@@ -321,10 +313,9 @@ fn precache_sound(s: S) -> Result<S, InteropError> {
 
 fn precache_model(s: S) -> Result<S, InteropError> {
     with_ctx(|ctx| {
-        let name = s.as_ref().map(|s| s.0.clone()).unwrap_or_default();
         // TODO: disable precaching after server is active
-        if ctx.level().model_id(&name).is_none() {
-            ctx.level_mut().model_precache.precache(name.to_string_lossy())?;
+        if ctx.level().model_id(s.0.clone()).is_none() {
+            ctx.level_mut().model_precache.precache(s.0.clone())?;
         }
         Ok(())
     })?;
@@ -409,7 +400,7 @@ fn builtin_lightstyle(
     let id = u8::try_from(index)
         .map_err(|_| ServerError::with_msg(format!("lightstyle {index} out of range")))?;
     let num_styles = level.lightstyles.len();
-    level.lightstyles.resize(num_styles.max(index + 1), QcString::null());
+    level.lightstyles.resize(num_styles.max(index + 1), QcString::NULL);
 
     if level.lightstyles[index] == value {
         return Ok(());
@@ -421,7 +412,7 @@ fn builtin_lightstyle(
     // changes. Anything written before the level is active is cleared by `init_frame`, which
     // matches Quake only sending changes once the server is active.
     // TODO: This should be reliable (Quake sends it to each client's reliable message).
-    ServerCmd::LightStyle { id, value: value.as_bytes().to_vec().into() }
+    ServerCmd::LightStyle { id, value: value.as_bytes().unwrap_or_default().to_vec().into() }
         .serialize(&mut level.broadcast)?;
 
     Ok(())
@@ -523,7 +514,7 @@ fn builtin_make_static(ctx: &mut ServerCtx<'_>, ent: Entity) -> Result<(), Serve
 
     // Even though there is a `ModelId` field, it seems like quake searches for the model in the
     // precache manually
-    let model_id = ctx.level().model_index(&model_name)? as _;
+    let model_id = ctx.level().model_index(model_name)? as _;
 
     // Static entities are part of the sign-on message, so clients get them when they connect.
     ServerCmd::SpawnStatic { model_id, frame_id, colormap, skin_id, origin, angles }

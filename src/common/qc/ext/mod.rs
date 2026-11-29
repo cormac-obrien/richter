@@ -134,7 +134,7 @@ impl AnyArg {
     /// The argument as a string (empty for non-strings).
     pub fn bytes(&self) -> &[u8] {
         match self {
-            Self::String(s) => s.as_bytes(),
+            Self::String(s) => s.as_bytes().unwrap_or_default(),
             _ => &[],
         }
     }

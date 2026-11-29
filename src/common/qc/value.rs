@@ -23,7 +23,7 @@ impl QcValue {
         Some(match ty {
             Type::Float => Self::Float(0.),
             Type::Vector => Self::Vector(Vec3::ZERO),
-            Type::String => Self::String(QcString::null()),
+            Type::String => Self::String(QcString::NULL),
             Type::Entity => Self::Entity(world),
             Type::Function => Self::Function(ScriptFn::NULL),
             Type::AnyScalar | Type::Void | Type::Field => return None,

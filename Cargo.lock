@@ -1875,8 +1875,9 @@ dependencies = [
 
 [[package]]
 name = "bevy_mod_scripting_qcvm"
-version = "0.5.0"
-source = "git+https://github.com/eira-fransham/bevy_mod_scripting_qcvm.git#974dfe6a212d38fdfae5f0f539534edb9c91b328"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d9e02e19b4f44a0535965de4307ea800057a7811e3e0ccac9c06d94addff4aeb"
 dependencies = [
  "bevy_app",
  "bevy_asset",
@@ -3426,7 +3427,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "11247e6c4f83c2b15748f4873805483deaa2bbc855e773817c07a9f987f55c62"
 dependencies = [
  "dispatch2",
- "nix 0.32.0",
+ "nix",
  "windows-sys 0.61.2",
 ]
 
@@ -3469,6 +3470,19 @@ dependencies = [
  "darling_core",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "dashmap"
+version = "5.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "978747c1d849a7d2ee5e8adc0159961c48fb7e5db2f06af6723b80123bb53856"
+dependencies = [
+ "cfg-if",
+ "hashbrown 0.14.5",
+ "lock_api",
+ "once_cell",
+ "parking_lot_core",
 ]
 
 [[package]]
@@ -3538,7 +3552,7 @@ dependencies = [
  "deluxe-core",
  "heck 0.4.1",
  "if_chain",
- "proc-macro-crate 1.3.1",
+ "proc-macro-crate",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -4403,7 +4417,7 @@ dependencies = [
  "libc",
  "libudev-sys",
  "log",
- "nix 0.31.4",
+ "nix",
  "objc2-core-foundation",
  "objc2-io-kit",
  "uuid",
@@ -4973,6 +4987,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c033f80b2c113cdf91ab7a33faa9cbc014726dcad99880c8609af2a370edf37d"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "internment"
+version = "0.8.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "636d4b0f6a39fd684effe2a73f5310df16a3fa7954c26d36833e98f44d1977a2"
+dependencies = [
+ "ahash",
+ "dashmap 5.5.3",
+ "hashbrown 0.15.5",
+ "once_cell",
 ]
 
 [[package]]
@@ -5695,18 +5721,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nix"
-version = "0.32.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
-dependencies = [
- "bitflags 2.13.2",
- "cfg-if",
- "cfg_aliases",
- "libc",
-]
-
-[[package]]
 name = "no_std_io2"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5889,7 +5903,7 @@ version = "0.7.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "680998035259dcfcafe653688bf2aa6d3e2dc05e98be6ab46afb089dc84f1df8"
 dependencies = [
- "proc-macro-crate 3.5.0",
+ "proc-macro-crate",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -6665,15 +6679,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "proc-macro-crate"
-version = "3.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e67ba7e9b2b56446f1d419b1d807906278ffa1a658a8a5d8a39dcb1f5a78614f"
-dependencies = [
- "toml_edit 0.25.21+spec-1.1.0",
-]
-
-[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6749,17 +6754,20 @@ dependencies = [
 
 [[package]]
 name = "qcvm"
-version = "0.5.0"
-source = "git+https://github.com/eira-fransham/bevy_mod_scripting_qcvm.git#974dfe6a212d38fdfae5f0f539534edb9c91b328"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c60ffd002031e5cbc0375c3676e9a55ebaeee6eb90a673b15055b8c334fbcee"
 dependencies = [
  "anyhow",
  "arc-slice",
  "arrayvec",
+ "bevy_reflect",
  "bump-scope",
  "byteorder",
  "glam 0.33.12",
  "hash32 1.0.0",
  "hashbrown 0.16.1",
+ "internment",
  "itertools 0.14.0",
  "num",
  "num-derive",
@@ -6772,8 +6780,9 @@ dependencies = [
 
 [[package]]
 name = "qcvm-defs-quake1"
-version = "0.5.0"
-source = "git+https://github.com/eira-fransham/bevy_mod_scripting_qcvm.git#974dfe6a212d38fdfae5f0f539534edb9c91b328"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "723eaea96ea7fcc11717f8eac6e7f876c5d93e209cefa7b290f55d895a91bc4c"
 dependencies = [
  "num",
  "qcvm",
@@ -7374,7 +7383,7 @@ dependencies = [
  "chrono",
  "clap",
  "crossbeam-channel",
- "dashmap",
+ "dashmap 6.2.1",
  "event-listener",
  "futures",
  "futures-byteorder",

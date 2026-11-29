@@ -91,8 +91,10 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
         };
 
         with_vm_ctx(|ctx| {
-            let name = name.to_string_lossy();
             // FTEQW does nothing for undefined functions.
+            let Some(name) = name.to_string_lossy() else {
+                return Ok(());
+            };
             let Some(function) = ctx.schema()?.function(&name).cloned() else {
                 return Ok(());
             };
@@ -123,7 +125,9 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
                 })
                 .collect::<Vec<_>>();
 
-            script::call_fn_with(ctx.world, &function, args).map(drop)
+            script::call_fn_with(ctx.world, &function, args)?;
+
+            Ok(())
         })
     })
     .register("checkbuiltin", |function: Any| {

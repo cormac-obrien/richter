@@ -11,8 +11,9 @@
 //! Saving:
 //! 1. `save` snapshots the level into a temporary [`SavedEdict`] on every edict, and the
 //!    [`SavedGlobals`] and [`SavedLevel`] resources.
-//! 2. `moonshine-save` extracts only those into a [`DynamicWorld`], which [`on_saved`] serializes.
-//! 3. The temporary state is removed, and the file is written asynchronously.
+//! 2. `moonshine-save` extracts only those into a [`DynamicWorld`], which [`on_saved`] takes.
+//! 3. The temporary state is removed, and the [`DynamicWorld`] is serialized and written in the
+//!    background.
 //!
 //! Loading:
 //! 1. `load` loads the file as a [`SaveGame`] asset.
@@ -25,7 +26,6 @@
 //! Only single-player games can be saved, as in Quake.
 
 use std::{
-    ffi::CString,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -118,8 +118,11 @@ impl SavedString {
         }
     }
 
-    fn new(s: &QcString) -> Self {
-        if s.is_null() { Self::Null } else { Self::from_bytes(s.as_bytes()) }
+    fn new(s: QcString) -> Self {
+        match s.as_bytes() {
+            Some(bytes) => Self::from_bytes(bytes),
+            None => Self::Null,
+        }
     }
 
     fn as_bytes(&self) -> &[u8] {
@@ -132,7 +135,7 @@ impl SavedString {
 
     fn to_qc(&self) -> QcString {
         match self {
-            Self::Null => QcString::null(),
+            Self::Null => QcString::NULL,
             other => QcString::from_bytes(other.as_bytes()),
         }
     }
@@ -221,6 +224,8 @@ pub enum SaveError {
     Unsaveable { what: String, reason: String },
     #[snafu(display("Failed to save: {message}"))]
     Moonshine { message: String },
+    #[snafu(display("{} is still being saved", path.display()))]
+    StillSaving { path: PathBuf },
     #[snafu(display("Failed to serialize the save: {source}"))]
     Serialize { source: ron::Error },
     #[snafu(display("The uppermost game directory can't be written to: {message}"))]
@@ -276,16 +281,30 @@ fn cmd_save(
     }
 }
 
-/// The serialized save, from [`on_saved`].
+/// The snapshot of the level, from [`on_saved`].
 #[derive(Resource)]
-struct Serialized(Result<String, ron::Error>);
+struct SavedWorld(DynamicWorld);
 
-/// The saves that are being written, and the callers of the `save` commands that are writing them.
+/// A save which is being written.
+struct SaveWrite {
+    /// The caller of the `save` command.
+    caller: Entity,
+    path: PathBuf,
+    task: Task<Result<(), SaveError>>,
+}
+
+/// The saves that are being written.
 #[derive(Resource, Default)]
-struct SaveWrites(Vec<(Entity, Task<Result<PathBuf, SaveError>>)>);
+struct SaveWrites(Vec<SaveWrite>);
 
+/// Takes a snapshot of the level, and starts serializing and writing it in the background.
 fn save(world: &mut World, caller: Entity, name: &str) -> Result<PathBuf, SaveError> {
     let path = save_path(name)?;
+
+    // Writing the same file twice at once could leave the older (or a mangled) save behind.
+    if world.resource::<SaveWrites>().0.iter().any(|write| write.path == path) {
+        return StillSavingSnafu { path }.fail();
+    }
 
     let result = snapshot(world).and_then(|()| {
         let mut event = SaveWorld::<SaveFilter>::new(SaveOutput::Drop)
@@ -296,11 +315,9 @@ fn save(world: &mut World, caller: Entity, name: &str) -> Result<PathBuf, SaveEr
         // `moonshine-save` saves in a command, which runs `on_saved`.
         world.flush();
 
-        match world.remove_resource::<Serialized>() {
-            Some(Serialized(Ok(serialized))) => Ok(serialized),
-            Some(Serialized(Err(source))) => Err(SaveError::Serialize { source }),
-            None => Err(SaveError::Moonshine { message: "nothing was saved (see the log)".into() }),
-        }
+        world.remove_resource::<SavedWorld>().ok_or_else(|| SaveError::Moonshine {
+            message: "nothing was saved (see the log)".into(),
+        })
     });
 
     // Remove the snapshot whether or not saving worked.
@@ -312,11 +329,15 @@ fn save(world: &mut World, caller: Entity, name: &str) -> Result<PathBuf, SaveEr
     world.remove_resource::<SavedGlobals>();
     world.remove_resource::<SavedLevel>();
 
-    let serialized = result?;
+    let SavedWorld(saved) = result?;
 
+    let registry = world.resource::<AppTypeRegistry>().clone();
     let asset_server = world.resource::<AssetServer>().clone();
     let task_path = path.clone();
     let task = IoTaskPool::get().spawn(async move {
+        let serialized =
+            saved.serialize(&registry.read()).map_err(|source| SaveError::Serialize { source })?;
+
         let source = asset_server
             .get_source(AssetSourceId::Default)
             .map_err(|e| SaveError::NoWriter { message: e.to_string() })?;
@@ -324,28 +345,27 @@ fn save(world: &mut World, caller: Entity, name: &str) -> Result<PathBuf, SaveEr
         writer
             .write_bytes(&task_path, serialized.as_bytes())
             .await
-            .map_err(|source| SaveError::Write { path: task_path.clone(), source })?;
-        Ok(task_path)
+            .map_err(|source| SaveError::Write { path: task_path, source })
     });
-    world.resource_mut::<SaveWrites>().0.push((caller, task));
+    world.resource_mut::<SaveWrites>().0.push(SaveWrite { caller, path: path.clone(), task });
 
     Ok(path)
 }
 
-fn on_saved(saved: On<Saved>, registry: Res<AppTypeRegistry>, mut commands: Commands) {
-    let serialized = saved.world.serialize(&registry.read());
-    commands.insert_resource(Serialized(serialized));
+/// Takes the snapshot that `moonshine-save` made, to be serialized in the background.
+fn on_saved(mut saved: On<Saved>, mut commands: Commands) {
+    commands.insert_resource(SavedWorld(std::mem::take(&mut saved.world)));
 }
 
 /// Reports the saves that have finished writing.
 fn finish_save_writes(mut writes: ResMut<SaveWrites>, mut prints: MessageWriter<ConsolePrint>) {
-    writes.0.retain_mut(|(caller, task)| {
+    writes.0.retain_mut(|SaveWrite { caller, path, task }| {
         let Some(result) = check_ready(task) else {
             return true;
         };
 
         let message = match result {
-            Ok(path) => {
+            Ok(()) => {
                 info!("Saved game to {}", path.display());
                 format!("Saved game to {}", path.display())
             }
@@ -365,7 +385,7 @@ fn save_value(world: &World, schema: &ScriptSchema, value: &QcValue) -> Result<S
     Ok(match value {
         QcValue::Float(f) => SavedValue::Float(*f),
         QcValue::Vector(v) => SavedValue::Vector(*v),
-        QcValue::String(s) => SavedValue::String(SavedString::new(s)),
+        QcValue::String(s) => SavedValue::String(SavedString::new(s.clone())),
         QcValue::Entity(entity) => SavedValue::Entity(world.get::<Edict>(*entity).map(|e| e.0)),
         QcValue::Function(function) => SavedValue::Function(save_function(schema, function)?),
     })
@@ -473,9 +493,17 @@ fn snapshot(world: &mut World) -> Result<(), SaveError> {
         skill,
         serverflags,
         client,
-        lightstyles: level.lightstyles.iter().map(SavedString::new).collect(),
-        model_precache: level.model_precache.iter().map(ToOwned::to_owned).collect(),
-        sound_precache: level.sound_precache.iter().map(ToOwned::to_owned).collect(),
+        lightstyles: level.lightstyles.iter().cloned().map(SavedString::new).collect(),
+        model_precache: level
+            .model_precache
+            .iter()
+            .map(|s| s.to_string_lossy().unwrap_or_default().into_owned())
+            .collect(),
+        sound_precache: level
+            .sound_precache
+            .iter()
+            .map(|s| s.to_string_lossy().unwrap_or_default().into_owned())
+            .collect(),
         init: level.init.clone(),
         string_buffers: world.get::<QcStringBuffers>(worldspawn).cloned(),
     };
@@ -507,7 +535,7 @@ fn save_globals(
             continue;
         }
 
-        let name = def.name.to_string_lossy().into_owned();
+        let name = def.name.to_string_lossy().unwrap_or_default().into_owned();
         let unsaveable =
             |reason: String| SaveError::Unsaveable { what: format!("global {name}"), reason };
 
@@ -536,7 +564,7 @@ fn save_globals(
 /// Whether `def` is stored in the VM rather than by the engine.
 fn is_vm_global(context: &QcVmContext, def: &GlobalDef) -> bool {
     context
-        .vm_global_def(&def.name.to_string_lossy())
+        .vm_global_def(&*def.name.to_string_lossy().unwrap_or_default())
         .is_some_and(|vm_def| vm_def.offset == def.offset)
 }
 
@@ -563,9 +591,7 @@ fn save_vm_global(
     Ok(Some(match (scalar, value) {
         (VmScalarType::Float, qcvm::Value::Float(f)) => SavedValue::Float(f),
         (VmScalarType::Float, qcvm::Value::Void) => SavedValue::Float(0.),
-        (VmScalarType::String, qcvm::Value::String(s)) => {
-            SavedValue::String(SavedString::new(&QcString(s)))
-        }
+        (VmScalarType::String, qcvm::Value::String(s)) => SavedValue::String(SavedString::new(s)),
         (VmScalarType::String, qcvm::Value::Void) => SavedValue::String(SavedString::Null),
         (VmScalarType::Entity, qcvm::Value::Entity(e)) => {
             SavedValue::Entity(edict(context.value_entity(e)))
@@ -575,7 +601,7 @@ fn save_vm_global(
         | (VmScalarType::Function, qcvm::Value::Void) => SavedValue::Function(None),
         (VmScalarType::Function, qcvm::Value::Function(Function::Index(FunctionIndex(i)))) => {
             let def = vm.functions().get_by_index(i).map_err(|e| e.to_string())?;
-            SavedValue::Function(Some(def.name.to_string_lossy().into_owned()))
+            SavedValue::Function(def.name.to_string_lossy().map(|s| s.into_owned()))
         }
         (VmScalarType::Function, qcvm::Value::Function(Function::Host(_))) => {
             return Err("host functions can't be saved".into());
@@ -830,7 +856,7 @@ pub(super) fn restore(world: &mut World, save: SaveGame) -> anyhow::Result<()> {
 fn restore_precache(names: &[String]) -> Precache {
     let mut precache = Precache::new();
     for name in names {
-        if let Err(e) = precache.precache(name) {
+        if let Err(e) = precache.precache(&name[..]) {
             error!("{e}");
         }
     }
@@ -890,7 +916,7 @@ fn restore_globals(
         let vm_value = match value {
             SavedValue::Float(f) => qcvm::Value::Float(*f),
             SavedValue::Vector(v) => qcvm::Value::Vector(*v),
-            SavedValue::String(s) => qcvm::Value::String(s.to_qc().0),
+            SavedValue::String(s) => qcvm::Value::String(s.to_qc()),
             SavedValue::Entity(edict) => {
                 context.entity_value(restore_entity(world, worldspawn, *edict))
             }
@@ -898,9 +924,12 @@ fn restore_globals(
                 qcvm::Value::Function(Function::Index(FunctionIndex::NULL))
             }
             SavedValue::Function(Some(function)) => {
-                let index = CString::new(function.as_str()).ok().and_then(|function| {
-                    context.vm().functions().get_by_name(function).ok().map(|def| def.index)
-                });
+                let index = context
+                    .vm()
+                    .functions()
+                    .get_by_name(&QcString::from_str(function))
+                    .ok()
+                    .map(|def| def.index);
                 let Some(index) = index else {
                     warn!("Can't restore global {name}: the script doesn't define {function}");
                     continue;
@@ -924,12 +953,12 @@ mod tests {
     #[test]
     fn strings_round_trip() {
         for s in [
-            QcString::null(),
+            QcString::NULL,
             QcString::from(""),
             QcString::from("hello"),
             QcString::from_bytes(&[0xff, b'a']),
         ] {
-            let saved = SavedString::new(&s);
+            let saved = SavedString::new(s.clone());
             let ron = ron::to_string(&saved).unwrap();
             let back: SavedString = ron::from_str(&ron).unwrap();
             assert_eq!(back, saved);
@@ -937,7 +966,7 @@ mod tests {
             assert_eq!(back.is_null(), s.is_null(), "{s:?}");
             assert_eq!(back.as_bytes(), s.as_bytes());
         }
-        assert_eq!(SavedString::new(&QcString::from("hi")), SavedString::Text("hi".into()));
+        assert_eq!(SavedString::new(QcString::from("hi")), SavedString::Text("hi".into()));
     }
 
     #[test]

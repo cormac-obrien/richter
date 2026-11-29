@@ -96,7 +96,7 @@ impl ServerCtx<'_> {
                 }
             }
 
-            if classname.is_null() || classname.as_bytes().is_empty() {
+            if classname.is_null_or_empty() {
                 warn!("No classname for edict {}", self.edict(ent)?);
                 if !is_world {
                     self.free(ent)?;
@@ -104,13 +104,13 @@ impl ServerCtx<'_> {
                 continue;
             }
 
-            let classname_str = classname.to_string_lossy().into_owned();
+            let classname_str = classname.to_string_lossy().unwrap_or_default();
             let has_spawn_fn = self
                 .world
                 .get::<ScriptSchema>(self.worldspawn())
                 .is_some_and(|schema| schema.defines(&classname_str));
             if !has_spawn_fn {
-                warn!("No spawn function for {}", classname.to_string_lossy());
+                warn!("No spawn function for {}", classname);
                 if !is_world {
                     self.free(ent)?;
                 }
@@ -124,11 +124,7 @@ impl ServerCtx<'_> {
             // QuakeC may have linked the entity or stored references to it before failing, so it
             // isn't freed.
             if let Err(e) = qc::call_named(self.world, &classname_str) {
-                error!(
-                    "Failed spawning {}: {}",
-                    classname.to_string_lossy(),
-                    Report::from_error(e)
-                );
+                error!("Failed spawning {}: {}", classname, Report::from_error(e));
             }
         }
 
@@ -193,7 +189,7 @@ impl ServerCtx<'_> {
                     let value = match kind {
                         Type::String => QcValue::String(if val.is_empty() {
                             // The string table had the empty string as string 0, i.e. null.
-                            QcString::null()
+                            QcString::NULL
                         } else {
                             QcString::from(unescape_map_string(val).as_ref())
                         }),

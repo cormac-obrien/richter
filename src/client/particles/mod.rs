@@ -26,6 +26,7 @@ pub mod effects;
 pub mod palette;
 pub mod trails;
 
+use arrayvec::ArrayVec;
 use bevy::prelude::*;
 use bevy_hanabi::prelude::*;
 
@@ -106,39 +107,40 @@ impl ParticleEvent {
     }
 
     /// The effect instances making up this event.
-    fn instances(&self) -> Vec<EffectInstance> {
-        let one_shot = |kind| EffectInstance { kind, count: None, properties: Vec::new() };
+    fn instances(&self) -> ArrayVec<EffectInstance, 2> {
+        fn one_shot(kind: EffectKind) -> EffectInstance {
+            EffectInstance { kind, count: None, properties: ArrayVec::new() }
+        }
+        fn one(instance: EffectInstance) -> ArrayVec<EffectInstance, 2> {
+            [instance].into_iter().collect()
+        }
 
         match *self {
-            ParticleEvent::RunEffect { direction, color, count, .. } => {
-                vec![EffectInstance {
-                    kind: EffectKind::RunEffect,
-                    count: Some(count.into()),
-                    properties: vec![
-                        (PROP_DIRECTION, direction.into()),
-                        (PROP_COLOR_BASE, f32::from(color & !7).into()),
-                    ],
-                }]
-            }
+            ParticleEvent::RunEffect { direction, color, count, .. } => one(EffectInstance {
+                kind: EffectKind::RunEffect,
+                count: Some(count.into()),
+                properties: ArrayVec::from([
+                    (PROP_DIRECTION, direction.into()),
+                    (PROP_COLOR_BASE, f32::from(color & !7).into()),
+                ]),
+            }),
             ParticleEvent::Explosion { .. } => {
-                vec![one_shot(EffectKind::Explode), one_shot(EffectKind::Explode2)]
+                [one_shot(EffectKind::Explode), one_shot(EffectKind::Explode2)].into()
             }
-            ParticleEvent::ColorExplosion { color_start, color_len, .. } => {
-                vec![EffectInstance {
-                    kind: EffectKind::ColorExplosion,
-                    count: None,
-                    properties: vec![
-                        (PROP_COLOR_START, f32::from(color_start).into()),
-                        // Quake takes this modulo, so 0 would crash it.
-                        (PROP_COLOR_LEN, f32::from(color_len.max(1)).into()),
-                    ],
-                }]
-            }
+            ParticleEvent::ColorExplosion { color_start, color_len, .. } => one(EffectInstance {
+                kind: EffectKind::ColorExplosion,
+                count: None,
+                properties: ArrayVec::from([
+                    (PROP_COLOR_START, f32::from(color_start).into()),
+                    // Quake takes this modulo, so 0 would crash it.
+                    (PROP_COLOR_LEN, f32::from(color_len.max(1)).into()),
+                ]),
+            }),
             ParticleEvent::BlobExplosion { .. } => {
-                vec![one_shot(EffectKind::Blob), one_shot(EffectKind::Blob2)]
+                [one_shot(EffectKind::Blob), one_shot(EffectKind::Blob2)].into()
             }
-            ParticleEvent::LavaSplash { .. } => vec![one_shot(EffectKind::LavaSplash)],
-            ParticleEvent::TeleportSplash { .. } => vec![one_shot(EffectKind::TeleportSplash)],
+            ParticleEvent::LavaSplash { .. } => one(one_shot(EffectKind::LavaSplash)),
+            ParticleEvent::TeleportSplash { .. } => one(one_shot(EffectKind::TeleportSplash)),
         }
     }
 }
@@ -175,7 +177,7 @@ struct EffectInstance {
     kind: EffectKind,
     /// Overrides the effect's spawn count.
     count: Option<u32>,
-    properties: Vec<(&'static str, bevy_hanabi::Value)>,
+    properties: ArrayVec<(&'static str, bevy_hanabi::Value), 2>,
 }
 
 /// Handles to the particle effects and their color LUT.
@@ -204,6 +206,24 @@ impl QuakeParticleEffects {
     /// Whether the palette has loaded, so particles can be colored.
     fn is_ready(&self) -> bool {
         self.lut_ready
+    }
+
+    /// Every effect, both one-shot and trail.
+    fn all(&self) -> [&Handle<EffectAsset>; 12] {
+        [
+            &self.run_effect,
+            &self.explode,
+            &self.explode2,
+            &self.color_explosion,
+            &self.blob,
+            &self.blob2,
+            &self.lava_splash,
+            &self.teleport_splash,
+            &self.trail_fire,
+            &self.trail_blood,
+            &self.trail_tracer,
+            &self.trail_voor,
+        ]
     }
 
     fn effect(&self, kind: EffectKind) -> Handle<EffectAsset> {
@@ -254,6 +274,7 @@ impl Plugin for ParticlesPlugin {
                 PostUpdate,
                 (
                     (
+                        prewarm_effects,
                         spawn_particle_effects,
                         trails::spawn_trail_emitters,
                         trails::spawn_one_shot_trails,
@@ -330,6 +351,40 @@ fn update_lut(
     }
 }
 
+/// Spawns an idle instance of every effect for each level, which lasts as long as the level does.
+///
+/// This compiles the effects' shaders and pipelines while the level is loading, rather than when
+/// each effect is first seen. (Their [`SimulationCondition::Always`] means that hidden instances
+/// are compiled too.)
+fn prewarm_effects(
+    mut commands: Commands,
+    conn: Option<Res<Connection>>,
+    effects: Option<Res<QuakeParticleEffects>>,
+    mut prewarmed: Local<Option<Entity>>,
+) {
+    let worldspawn =
+        conn.as_ref().and_then(|conn| conn.client_state.as_ref()).map(|s| s.worldspawn);
+    let (Some(worldspawn), Some(effects)) = (worldspawn, effects) else {
+        return;
+    };
+    if !effects.is_ready() || *prewarmed == Some(worldspawn) {
+        return;
+    }
+    *prewarmed = Some(worldspawn);
+
+    for effect in effects.all() {
+        commands.spawn((
+            Name::new("Prewarmed particles"),
+            ParticleEffect::new(effect.clone()),
+            EffectMaterial { images: vec![effects.lut.clone()] },
+            // Never spawns any particles.
+            EffectSpawner::new(&SpawnerSettings::rate(0.0.into())),
+            Transform::IDENTITY,
+            ChildOf(worldspawn),
+        ));
+    }
+}
+
 fn spawn_particle_effects(
     mut commands: Commands,
     mut events: MessageReader<ParticleEvent>,
@@ -352,7 +407,7 @@ fn spawn_particle_effects(
 
         for EffectInstance { kind, count, properties } in event.instances() {
             let mut instance = commands.spawn((
-                Name::new(format!("{kind:?} particles")),
+                Name::new("Particles"),
                 ParticleEffect::new(effects.effect(kind)),
                 EffectMaterial { images: vec![effects.lut.clone()] },
                 EffectProperties::default().with_properties(
@@ -377,7 +432,8 @@ type WorldCameraFilter =
 /// Tells every effect where the camera is, so it can clamp its particles' on-screen size.
 fn update_view_properties(
     cameras: Query<(&GlobalTransform, &Projection), WorldCameraFilter>,
-    mut effects: Query<(&mut EffectProperties, &GlobalTransform), With<ParticleEffect>>,
+    mut effects: Query<(&mut EffectProperties, Ref<GlobalTransform>), With<ParticleEffect>>,
+    mut last_view: Local<Option<(GlobalTransform, f32)>>,
 ) {
     let Some((camera, projection)) = cameras.iter().next() else {
         return;
@@ -390,8 +446,17 @@ fn update_view_properties(
     // doesn't depend on the space they're measured in.
     let pixel_scale = 2. * (perspective.fov / 2.).tan() / 200.;
 
+    let view = Some((*camera, pixel_scale));
+    let view_changed = *last_view != view;
+    *last_view = view;
+
     for (mut properties, emitter) in &mut effects {
-        let (origin, forward) = view_in_effect_space(emitter, camera);
+        // Effects which are new or have moved need the view even if it hasn't changed.
+        if !view_changed && !emitter.is_changed() {
+            continue;
+        }
+
+        let (origin, forward) = view_in_effect_space(&emitter, camera);
         properties.set(PROP_VIEW_ORIGIN, origin.into());
         properties.set(PROP_VIEW_FORWARD, forward.into());
         properties.set(PROP_PIXEL_SCALE, pixel_scale.into());
@@ -523,15 +588,15 @@ mod tests {
 
     #[test]
     fn run_effect_clears_low_color_bits() {
-        let [instance] = ParticleEvent::RunEffect {
+        let mut instances = ParticleEvent::RunEffect {
             origin: Vec3::ZERO,
             direction: Vec3::Y,
             color: 0x4d,
             count: 7,
         }
-        .instances()
-        .try_into()
-        .unwrap();
+        .instances();
+        assert_eq!(instances.len(), 1);
+        let instance = instances.remove(0);
 
         assert_eq!(instance.count, Some(7));
         assert!(instance.properties.contains(&(PROP_COLOR_BASE, 72f32.into())));

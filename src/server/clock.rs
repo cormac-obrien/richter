@@ -29,8 +29,9 @@ pub const DEFAULT_TICK: Duration = Duration::from_nanos(13_888_889);
 /// The longest real-time step that will be fed into the server clock in a single update.
 ///
 /// If the app stalls (e.g. while loading or when the window is dragged), the server would
-/// otherwise try to catch up by running many ticks at once, which makes the stall worse.
-const MAX_CATCH_UP: Duration = Duration::from_millis(250);
+/// otherwise try to catch up by running many ticks at once, which makes the stall worse. Like
+/// Quake's limit on the length of a frame, this is 100 ms (but never less than a tick).
+const MAX_CATCH_UP: Duration = Duration::from_millis(100);
 
 /// Tracks when the server should next tick, and when it should next send a snapshot.
 #[derive(Resource, Debug, Clone)]
@@ -116,7 +117,7 @@ impl ServerClock {
 
     /// Feeds `delta` of real time into the clock.
     pub fn accumulate(&mut self, delta: Duration) {
-        self.accumulated += delta.min(MAX_CATCH_UP);
+        self.accumulated += delta.min(MAX_CATCH_UP.max(self.tick));
     }
 
     /// Consumes one tick's worth of accumulated time, returning whether a tick is due.
@@ -177,7 +178,14 @@ mod tests {
         while clock.expend() {
             ticks += 1;
         }
-        assert_eq!(ticks, 5);
+        assert_eq!(ticks, 2);
+    }
+
+    #[test]
+    fn ticks_longer_than_the_cap_still_run_on_time() {
+        let mut clock = ServerClock::new(Duration::from_millis(200));
+        clock.accumulate(Duration::from_millis(200));
+        assert!(clock.expend());
     }
 
     /// Runs `ticks` ticks, returning how many of them had a snapshot due.

@@ -117,7 +117,7 @@ pub fn value_string(ctx: &QcVmCtx<'_>, value: &QcValue) -> Result<Vec<u8>, Inter
     Ok(match value {
         QcValue::Float(f) => f.to_string().into_bytes(),
         QcValue::Vector(v) => format!("{} {} {}", v.x, v.y, v.z).into_bytes(),
-        QcValue::String(s) => s.as_bytes().to_vec(),
+        QcValue::String(s) => s.as_bytes().unwrap_or_default().to_vec(),
         QcValue::Entity(e) => edict_of(ctx, *e).to_string().into_bytes(),
         QcValue::Function(f) => f.name().as_bytes().to_vec(),
     })
@@ -159,7 +159,7 @@ fn put_field_string(
     name: &str,
     s: &[u8],
 ) -> Result<bool, InteropError> {
-    let Some(kind) = ctx.storage.field_kind(ctx.world, name) else {
+    let Some(kind) = ctx.storage.field(ctx.world, name).map(|field| field.kind) else {
         return Ok(false);
     };
     match parse_value(ctx, kind, s)? {
@@ -175,7 +175,7 @@ fn put_field_string(
 pub fn copy_fields(ctx: &mut QcVmCtx<'_>, from: Entity, to: Entity) -> Result<(), InteropError> {
     let names = ctx.schema()?.fields.iter().map(|field| field.name.clone()).collect::<Vec<_>>();
     for name in names {
-        if ctx.storage.field_kind(ctx.world, &name).is_none() {
+        if ctx.storage.field(ctx.world, &name).is_none() {
             continue;
         }
         let value = ctx.get_field(from, &name)?;
@@ -269,7 +269,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
             let matching = string(&matching);
             let head = find_chain(ctx, Some(&chain), |ctx, entity| {
                 // Null strings never match, like `PF_findchain`.
-                matches!(ctx.get_field(entity, &name), Ok(QcValue::String(s)) if !s.is_null() && s.as_bytes() == matching)
+                matches!(ctx.get_field(entity, &name), Ok(QcValue::String(s)) if s.as_bytes() == Some(matching))
             })?;
             Ok(ctx.entity_ref(head))
         })
@@ -332,7 +332,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
         with_vm_ctx(|ctx| {
             Ok(match field_def(ctx, index)? {
                 Some((name, ..)) => qc_string(name),
-                None => V(QcString::null()),
+                None => V(QcString::NULL),
             })
         })
     })
@@ -357,15 +357,15 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
         with_vm_ctx(|ctx| {
             let entity = ref_entity(&e)?;
             let Some((name, _, kind)) = field_def(ctx, index)? else {
-                return Ok(V(QcString::null()));
+                return Ok(V(QcString::NULL));
             };
-            if ctx.storage.field_kind(ctx.world, &name).is_none() {
-                return Ok(V(QcString::null()));
+            if ctx.storage.field(ctx.world, &name).is_none() {
+                return Ok(V(QcString::NULL));
             }
             let value = ctx.get_field(entity, &name)?;
             // Like FTEQW, zero vectors are empty.
             if kind == Type::Vector && value == QcValue::Vector(Vec3::ZERO) {
-                return Ok(V(QcString::null()));
+                return Ok(V(QcString::NULL));
             }
             Ok(qc_string(value_string(ctx, &value)?))
         })

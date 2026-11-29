@@ -89,7 +89,7 @@ impl ServerCtx<'_> {
         /// to all alias models (i.e. models loaded from `.mdl` files).
         const ALIAS_MODEL_HALF_SIZE: f32 = 16.;
 
-        let model_id = self.level().model_index(&model_name).unwrap_or_else(|e| {
+        let model_id = self.level().model_index(model_name.clone()).unwrap_or_else(|e| {
             warn!("{e}");
             usize::MAX
         });
@@ -102,16 +102,10 @@ impl ServerCtx<'_> {
         // no size. Likewise for non-precached models.
         // TODO: Quake uses the frame size for sprites, we should actually load those.
         // TODO: Feels brittle, maybe we can clean this up.
-        let no_default_collision =
-            self.world.resource_scope(|world, collision: Mut<world::LevelCollision>| {
-                collision.set_entity_model(&world::ServerEnts, world, ent_id, model_id)
-            })?;
-        if !no_default_collision {
-            self.phys_mut(ent_id)?.set_min_max_size(
-                Vec3::splat(-ALIAS_MODEL_HALF_SIZE),
-                Vec3::splat(ALIAS_MODEL_HALF_SIZE),
-            );
-        }
+        let bounds = self.world.resource::<world::LevelCollision>().model_bounds(model_id);
+        let (mins, maxs) = bounds
+            .unwrap_or((Vec3::splat(-ALIAS_MODEL_HALF_SIZE), Vec3::splat(ALIAS_MODEL_HALF_SIZE)));
+        self.phys_mut(ent_id)?.set_min_max_size(mins, maxs);
 
         self.link_entity(ent_id, false)
     }
@@ -235,11 +229,12 @@ impl ServerCtx<'_> {
         frame_time: Duration,
     ) -> Result<(), ServerError> {
         // Gravity set to 0 means normal gravity rather than no gravity.
-        let tables = self.world.resource::<QcTables>().clone();
-        let ent_gravity = match tables.fields.get(self.world, ent_id, "gravity") {
-            Ok(QcValue::Float(0.)) | Err(_) => 1.0,
-            Ok(QcValue::Float(gravity)) => gravity,
-            Ok(_) => 1.0,
+        let tables = self.world.resource::<QcTables>();
+        let gravity =
+            tables.gravity.and_then(|field| tables.fields.get_by(self.world, ent_id, field).ok());
+        let ent_gravity = match gravity {
+            Some(QcValue::Float(gravity)) if gravity != 0. => gravity,
+            _ => 1.0,
         };
 
         let mut ent = self.phys_mut(ent_id)?;
@@ -434,7 +429,7 @@ impl ServerCtx<'_> {
         /// How fast the view kick (`punchangle`) decays, in degrees per second.
         const PUNCH_ANGLE_DECAY: f32 = 10.;
 
-        let player_vars: PlayerVars = self.registry().read_cvars()?;
+        let player_vars = self.player_vars()?;
         let dt = duration_to_f32(frame_time);
         let time = duration_to_f32(self.time());
 

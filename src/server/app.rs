@@ -6,7 +6,7 @@
 //! its own updates ([`insert_server_app`]), or run on a thread of its own ([`spawn_server_thread`]).
 //! Either way, [`HostLink`] and [`ServerLink`] pass messages between the two worlds.
 
-use std::thread::JoinHandle;
+use std::{thread::JoinHandle, time::Instant};
 
 use bevy::{
     app::{AppLabel, ScheduleRunnerPlugin},
@@ -264,7 +264,8 @@ fn send_to_server_thread(world: &mut World) {
 }
 
 /// The server thread's loop: handles messages from the host, updates the server, sends its
-/// output, and waits for the next tick or message.
+/// output, and waits for the next tick. Messages which arrive while waiting are queued for the
+/// next update, so that the server isn't updated more often than it ticks.
 fn run_server_thread(
     mut sub_app: SubApp,
     from_host: Receiver<Vec<ToServer>>,
@@ -281,6 +282,7 @@ fn run_server_thread(
             }
         }
 
+        let updated_at = Instant::now();
         sub_app.update();
 
         let msgs = link.outgoing(sub_app.world());
@@ -288,11 +290,14 @@ fn run_server_thread(
             return;
         }
 
-        let until_next_tick = sub_app.world().resource::<ServerClock>().until_next_tick();
-        match from_host.recv_timeout(until_next_tick) {
-            Ok(msgs) => ServerLink::incoming(sub_app.world_mut(), msgs),
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
+        // Measured from the start of the update, which is when the clock last read the time.
+        let next_tick = updated_at + sub_app.world().resource::<ServerClock>().until_next_tick();
+        while Instant::now() < next_tick {
+            match from_host.recv_deadline(next_tick) {
+                Ok(msgs) => ServerLink::incoming(sub_app.world_mut(), msgs),
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
         }
     }
 }

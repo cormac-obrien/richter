@@ -8,7 +8,7 @@ use bevy_ecs::{
     hierarchy::ChildOf,
     message::{Message, Messages},
     observer::On,
-    query::{Has, With},
+    query::{Has, QueryState, With},
     system::{Commands, In, IntoSystem, Local, Query, SystemId, SystemParam},
     world::World,
 };
@@ -298,17 +298,27 @@ impl CmdRegistry<'_, '_> {
 
 pub(crate) fn execute_console(
     world: &mut World,
+    caller_query: &mut QueryState<Entity, With<PendingCommands>>,
     mut running: Local<EntityHashMap<ErasedCommandIncomplete>>,
+    // Only kept to reuse the allocation.
+    mut callers: Local<Vec<Entity>>,
 ) {
     let mut outputs = Vec::<CommandOutput>::new();
     let mut unhandled =
         world.contains_resource::<Messages<UnhandledCmd>>().then_some(Vec::<UnhandledCmd>::new());
 
-    let callers =
-        world.query_filtered::<Entity, With<PendingCommands>>().iter(world).collect::<Vec<_>>();
+    callers.clear();
+    callers.extend(caller_query.iter(world));
     running.retain(|caller, _| callers.contains(caller));
 
-    for caller in callers {
+    for &caller in callers.iter() {
+        // Checked here, as an earlier caller's commands can queue commands for later callers.
+        let idle = !running.contains_key(&caller)
+            && world.get::<PendingCommands>(caller).is_none_or(|pending| pending.is_empty());
+        if idle {
+            continue;
+        }
+
         let Some(registry) = registry_entity(world, caller) else {
             let mut pending = world.get_mut::<PendingCommands>(caller).expect("Queried above");
             while let Some(cmd) = pending.pop_front() {
@@ -328,7 +338,10 @@ pub(crate) fn execute_console(
             unhandled.as_mut(),
         );
 
-        if let Some(mut registry) = world.get_mut::<Registry>(registry) {
+        // Don't mark the registry as changed if there's nothing to add.
+        if !changed_cvars.is_empty()
+            && let Some(mut registry) = world.get_mut::<Registry>(registry)
+        {
             registry.changed_cvars.extend(changed_cvars);
         }
     }
@@ -397,7 +410,7 @@ fn execute_queue(
                     break 'execute;
                 };
 
-                break match registry.get_mut(&*name) {
+                break match registry.get_mut_untracked(&*name) {
                     Some(CommandImpl { kind, .. }) => {
                         match (trigger, kind) {
                             (None, CmdKind::Cvar { cvar, on_set }) => match args.split_first() {
@@ -409,9 +422,11 @@ fn execute_queue(
 
                                     if cvar.value() != &new_value {
                                         cvar.value = Some(new_value.clone());
+                                        let on_set = *on_set;
+                                        registry.mark_cvars_changed();
 
                                         if let Some(on_set) = on_set {
-                                            changed_cvars.push((EqHack(*on_set), new_value));
+                                            changed_cvars.push((EqHack(on_set), new_value));
                                             // Let the handler run before the next command.
                                             break 'execute;
                                         }

@@ -61,7 +61,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
     .register("argv", |index: f32| {
         with_token(index, |token| match token {
             Some(token) => qc_string(&token.text),
-            None => V(QcString::null()),
+            None => V(QcString::NULL),
         })
     })
     .register("argv_start_index", |index: f32| {

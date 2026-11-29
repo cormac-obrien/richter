@@ -1,6 +1,5 @@
-use std::ops::Range;
-
-use arrayvec::{ArrayString, ArrayVec};
+use arrayvec::ArrayVec;
+use bevy_mod_scripting_qcvm::QcString;
 use hashbrown::HashMap;
 use snafu::Snafu;
 
@@ -11,6 +10,8 @@ const MAX_PRECACHE_ENTRIES: usize = 256;
 
 #[derive(Snafu, Debug)]
 pub enum PrecacheError {
+    #[snafu(display("Tried to precache the null string"))]
+    NullString,
     #[snafu(display("precache name (\"{name}\") too long: max length is {MAX_PRECACHE_PATH}"))]
     NameTooLong { name: String },
     #[snafu(display(
@@ -30,9 +31,8 @@ pub enum PrecacheError {
 // value of 256.
 #[derive(Debug, Default)]
 pub struct Precache {
-    str_data: ArrayString<{ MAX_PRECACHE_PATH * MAX_PRECACHE_ENTRIES }>,
-    items: ArrayVec<Range<usize>, MAX_PRECACHE_ENTRIES>,
-    name_to_index: HashMap<String, usize>,
+    items: ArrayVec<QcString, MAX_PRECACHE_ENTRIES>,
+    name_to_index: HashMap<QcString, usize>,
 }
 
 /// Offset the index in order to allow `0` to represent null.
@@ -47,17 +47,17 @@ impl Precache {
     /// Retrieves an item from the precache if the item exists.
     ///
     /// `index` is 1-based, as returned by [`Precache::find`]: index 0 means "none".
-    pub fn get(&self, index: usize) -> Option<&str> {
-        let range = index.checked_sub(OFFSET).and_then(|i| self.items.get(i))?;
-        Some(&self.str_data[range.clone()])
+    pub fn get(&self, index: usize) -> QcString {
+        index.checked_sub(OFFSET).and_then(|i| self.items.get(i).cloned()).unwrap_or_default()
     }
 
     /// Returns the index of the target value if it exists.
     pub fn find<S>(&self, target: S) -> Option<usize>
     where
-        S: AsRef<str>,
+        S: Into<QcString>,
     {
-        self.name_to_index.get(target.as_ref()).copied()
+        let target = target.into();
+        self.name_to_index.get(&target).copied()
     }
 
     /// Adds an item to the precache.
@@ -65,42 +65,24 @@ impl Precache {
     /// If the item already exists in the precache, this has no effect.
     pub fn precache<S>(&mut self, item: S) -> Result<(), PrecacheError>
     where
-        S: AsRef<str>,
+        S: Into<QcString>,
     {
-        let item = item.as_ref();
-
-        if item.is_empty() || item == "*0" {
-            return Ok(());
+        let item = item.into();
+        match self.name_to_index.entry(item.clone()) {
+            hashbrown::hash_map::Entry::Occupied(_) => {}
+            hashbrown::hash_map::Entry::Vacant(vacant_entry) => {
+                self.items.push(item);
+                let new_idx = self.items.len();
+                vacant_entry.insert(new_idx);
+            }
         }
-
-        if item.len() > MAX_PRECACHE_PATH {
-            return Err(PrecacheError::NameTooLong { name: item.to_owned() });
-        }
-
-        if self.find(item).is_some() {
-            // Already precached.
-            return Ok(());
-        }
-
-        if self.items.is_full() {
-            return Err(PrecacheError::Full { name: item.to_owned() });
-        }
-
-        let start = self.str_data.len();
-        self.str_data.push_str(item);
-        let end = self.str_data.len();
-
-        let index = self.items.len();
-
-        self.items.push(start..end);
-        self.name_to_index.insert(item.to_owned(), index + OFFSET);
 
         Ok(())
     }
 
     /// Returns an iterator over the values in the precache.
-    pub fn iter(&self) -> impl Iterator<Item = &str> {
-        self.items.iter().cloned().map(move |range| &self.str_data[range])
+    pub fn iter(&self) -> impl Iterator<Item = QcString> {
+        self.items.iter().cloned()
     }
 }
 
@@ -111,8 +93,8 @@ mod tests {
     #[test]
     fn test_precache_empty() {
         let p = Precache::new();
-        assert_eq!(None, p.get(0));
-        assert_eq!(None, p.get(1));
+        assert_eq!(QcString::NULL, p.get(0));
+        assert_eq!(QcString::NULL, p.get(1));
     }
 
     #[test]
@@ -120,10 +102,10 @@ mod tests {
         let mut p = Precache::new();
 
         p.precache("hello").unwrap();
-        assert_eq!(None, p.get(0));
-        assert_eq!(Some("hello"), p.get(1));
+        assert_eq!(QcString::NULL, p.get(0));
+        assert_eq!(QcString::from("hello"), p.get(1));
         assert_eq!(Some(1), p.find("hello"));
-        assert_eq!(None, p.get(2));
+        assert_eq!(QcString::NULL, p.get(2));
     }
 
     #[test]
@@ -132,24 +114,24 @@ mod tests {
 
         let items = &["Quake", "is", "a", "1996", "first-person", "shooter"];
 
-        for item in items {
+        for &item in items {
             p.precache(item).unwrap();
         }
 
         // Pick an element in the middle
-        assert_eq!(Some("first-person"), p.get(5));
+        assert_eq!(QcString::from("first-person"), p.get(5));
         // The last element is reachable.
-        assert_eq!(Some("shooter"), p.get(items.len()));
-        assert_eq!(None, p.get(items.len() + 1));
+        assert_eq!(QcString::from("shooter"), p.get(items.len()));
+        assert_eq!(QcString::NULL, p.get(items.len() + 1));
 
         // `find` and `get` agree on indices.
         for &item in items {
-            assert_eq!(Some(item), p.get(p.find(item).unwrap()));
+            assert_eq!(QcString::from(item), p.get(p.find(item).unwrap()));
         }
 
         // Check all the elements
         for (precached, &original) in p.iter().zip(items.iter()) {
-            assert_eq!(precached, original);
+            assert_eq!(precached, QcString::from(original));
         }
     }
 
@@ -158,12 +140,12 @@ mod tests {
         let mut p = Precache::new();
 
         assert!(matches!(
-            p.precache("x".repeat(MAX_PRECACHE_PATH + 1)),
+            p.precache(QcString::from("x".repeat(MAX_PRECACHE_PATH + 1).as_str())),
             Err(PrecacheError::NameTooLong { .. })
         ));
 
         for i in 0..MAX_PRECACHE_ENTRIES {
-            p.precache(format!("{i}")).unwrap();
+            p.precache(format!("{i}").as_str()).unwrap();
         }
 
         // Even if the precache is full, we should be able to call `precache` for

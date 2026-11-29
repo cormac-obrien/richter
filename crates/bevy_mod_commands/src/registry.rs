@@ -74,6 +74,8 @@ pub struct Registry {
     // TODO: Implement a compression pass (e.g. after a removal)
     commands: HashMap<CName, (CommandImpl, Vec<CommandImpl>)>,
     pub(crate) changed_cvars: HashMap<EqHack<OnSetCvarSystem>, Value>,
+    /// See [`Registry::cvar_generation`].
+    cvar_generation: u64,
     names: BTreeSet<CName>,
     /// See [`RegisterCmdExt::on_unhandled`](crate::RegisterCmdExt::on_unhandled).
     pub(crate) on_unhandled: Option<UnhandledSystem>,
@@ -82,6 +84,16 @@ pub struct Registry {
 impl Registry {
     pub fn new() -> Registry {
         Self::default()
+    }
+
+    /// A number that changes whenever the value of any cvar might have, e.g. to tell whether a
+    /// value read from the cvars is still current (see [`CvarCache`](crate::CvarCache)).
+    pub fn cvar_generation(&self) -> u64 {
+        self.cvar_generation
+    }
+
+    pub(crate) fn mark_cvars_changed(&mut self) {
+        self.cvar_generation += 1;
     }
 
     pub fn alias<S, C>(&mut self, name: S, command: C)
@@ -133,6 +145,8 @@ impl Registry {
 
     pub(crate) fn insert<N: Into<CName>>(&mut self, name: N, value: CommandImpl) {
         let name = name.into();
+        // A new entry can add, replace or hide a cvar.
+        self.mark_cvars_changed();
 
         match self.commands.entry(name.clone()) {
             Entry::Occupied(mut commands) => commands.get_mut().1.push(value),
@@ -164,6 +178,7 @@ impl Registry {
         S: AsRef<str>,
     {
         let name = name.as_ref();
+        self.mark_cvars_changed();
         // TODO: Use `HashMap::extract_if` when stabilised
         match self.commands.get_mut(name) {
             Some((_, overlays)) => {
@@ -241,6 +256,17 @@ impl Registry {
     where
         S: AsRef<str>,
     {
+        // The caller can change a cvar through this.
+        self.mark_cvars_changed();
+        self.get_mut_untracked(name)
+    }
+
+    /// [`Registry::get_mut`] for callers which call [`Registry::mark_cvars_changed`] themselves if
+    /// they change a cvar.
+    pub(crate) fn get_mut_untracked<S>(&mut self, name: S) -> Option<&mut CommandImpl>
+    where
+        S: AsRef<str>,
+    {
         self.commands.get_mut(name.as_ref()).map(|(first, rest)| rest.last_mut().unwrap_or(first))
     }
 
@@ -262,7 +288,7 @@ impl Registry {
         &mut self,
         name: S,
     ) -> Option<(&mut Cvar, Option<OnSetCvarSystem>)> {
-        self.get_mut(name).and_then(|info| match &mut info.kind {
+        self.get_mut_untracked(name).and_then(|info| match &mut info.kind {
             CmdKind::Cvar { cvar, on_set } => Some((cvar, *on_set)),
             _ => None,
         })
@@ -289,7 +315,12 @@ impl Registry {
             None
         };
 
+        let changed = cvar.value.as_ref().is_some_and(|value| *value != cvar.default);
         let out = Ok(cvar.value.take().unwrap_or(cvar.default.clone()));
+
+        if changed {
+            self.mark_cvars_changed();
+        }
 
         if let Some((sys, val)) = to_insert {
             self.changed_cvars.insert(sys, val);
@@ -320,18 +351,14 @@ impl Registry {
             .get_cvar_mut(name.as_ref())
             .ok_or_else(|| ConsoleError::NoSuchCvar { name: name.as_ref().to_owned().into() })?;
 
-        let to_insert = if let Some(sys) = on_set {
-            if cvar.value.as_ref().unwrap_or(&cvar.default) != &value {
-                let value = value.clone();
-                Some((EqHack(sys), value))
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        let changed = cvar.value() != &value;
+        let to_insert = on_set.filter(|_| changed).map(|sys| (EqHack(sys), value.clone()));
 
         let out = Ok(cvar.value.replace(value).unwrap_or(cvar.default.clone()));
+
+        if changed {
+            self.mark_cvars_changed();
+        }
 
         if let Some((sys, val)) = to_insert {
             self.changed_cvars.insert(sys, val);
@@ -668,7 +695,6 @@ impl Registry {
         }
 
         V::deserialize(CvarDeserializer { inner: self })
-            .or_else(|_| V::deserialize(CvarDeserializer { inner: self }))
     }
 
     pub fn cmd_names(&self) -> impl Iterator<Item = &str> + Clone + '_ {

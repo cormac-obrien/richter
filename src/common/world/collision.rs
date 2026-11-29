@@ -5,8 +5,6 @@
 //! CSQC) gives it access to its own entities through [`CollisionEntities`], so the same code
 //! traces against the server's entities on the server and CSQC's entities on the client.
 
-use std::collections::BTreeSet;
-
 use arrayvec::ArrayVec;
 use bevy::prelude::*;
 use num::FromPrimitive as _;
@@ -70,10 +68,7 @@ pub struct CollisionEntity {
 
 impl CollisionEntity {
     pub fn solid(&self) -> Result<EntitySolid, EntityError> {
-        let solid = self.solid as i32;
-        EntitySolid::from_i32(solid).ok_or_else(|| {
-            EntityError::with_msg(format!("Invalid value for entity.solid ({solid})"))
-        })
+        parse_solid(self.solid)
     }
 
     pub fn move_kind(&self) -> Result<MoveKind, EntityError> {
@@ -81,6 +76,22 @@ impl CollisionEntity {
             EntityError::with_msg(format!("Invalid value for entity.move_kind ({})", self.movetype))
         })
     }
+}
+
+/// Interprets the value of `.solid`.
+fn parse_solid(solid: f32) -> Result<EntitySolid, EntityError> {
+    let solid = solid as i32;
+    EntitySolid::from_i32(solid)
+        .ok_or_else(|| EntityError::with_msg(format!("Invalid value for entity.solid ({solid})")))
+}
+
+/// The fields which decide whether a move needs to be tested against an entity at all.
+#[derive(Debug, Clone, Copy)]
+pub struct CollisionBounds {
+    /// `.solid`, which is an [`EntitySolid`].
+    pub solid: f32,
+    pub absmin: Vec3,
+    pub absmax: Vec3,
 }
 
 /// Access to the entities of a QuakeC VM, for [`Collision`]. Entities are linked into the area
@@ -97,6 +108,10 @@ pub trait CollisionEntities {
 
     /// The collision fields of `entity`.
     fn get(&self, world: &World, entity: Entity) -> Result<CollisionEntity, CollisionError>;
+
+    /// `.solid`, `.absmin` and `.absmax` of `entity`. This is read for every candidate of every
+    /// move, so should be cheaper than [`CollisionEntities::get`].
+    fn bounds(&self, world: &World, entity: Entity) -> Result<CollisionBounds, CollisionError>;
 
     /// Sets `.absmin` and `.absmax`.
     fn set_abs_bounds(
@@ -138,14 +153,18 @@ enum AreaNodeKind {
 #[derive(Debug)]
 struct AreaNode {
     kind: AreaNodeKind,
-    /// Edict numbers of the triggers linked into this node, kept ordered so that collision and
-    /// trigger order is deterministic.
-    triggers: BTreeSet<u16>,
+    /// Edict numbers of the triggers linked into this node, sorted so that collision and trigger
+    /// order is deterministic.
+    triggers: Vec<u16>,
     /// Edict numbers of the solid entities linked into this node, ordered as `triggers` is.
-    solids: BTreeSet<u16>,
+    solids: Vec<u16>,
 }
 
 impl AreaNode {
+    fn list(&self, triggers: bool) -> &[u16] {
+        if triggers { &self.triggers } else { &self.solids }
+    }
+
     /// Generate a breadth-first 2-D binary space partitioning tree with the given extents.
     fn generate(mins: Vec3, maxs: Vec3) -> ArrayVec<AreaNode, NUM_AREA_NODES> {
         let mut nodes: ArrayVec<AreaNode, NUM_AREA_NODES> = ArrayVec::new();
@@ -161,8 +180,8 @@ impl AreaNode {
                         front: 2 * len + 1,
                         back: 2 * len + 2,
                     }),
-                    triggers: BTreeSet::new(),
-                    solids: BTreeSet::new(),
+                    triggers: Vec::new(),
+                    solids: Vec::new(),
                 });
             }
         }
@@ -171,8 +190,8 @@ impl AreaNode {
         for _ in 0..2usize.pow(AREA_DEPTH as u32) {
             nodes.push(AreaNode {
                 kind: AreaNodeKind::Leaf,
-                triggers: BTreeSet::new(),
-                solids: BTreeSet::new(),
+                triggers: Vec::new(),
+                solids: Vec::new(),
             });
         }
 
@@ -207,6 +226,22 @@ impl AreaNode {
         AreaNode::setup(nodes, front, front_mins, maxs);
         AreaNode::setup(nodes, back, mins, back_maxs);
     }
+}
+
+/// Adds `edict` to a sorted list, if it isn't already in it.
+fn insert_sorted(list: &mut Vec<u16>, edict: u16) {
+    if let Err(index) = list.binary_search(&edict) {
+        list.insert(index, edict);
+    }
+}
+
+/// Removes `edict` from a sorted list, returning whether it was in it.
+fn remove_sorted(list: &mut Vec<u16>, edict: u16) -> bool {
+    let found = list.binary_search(&edict);
+    if let Ok(index) = found {
+        list.remove(index);
+    }
+    found.is_ok()
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -338,9 +373,9 @@ impl Collision {
             None => return Ok(()),
         };
 
-        if self.area_nodes[area_id].triggers.remove(&edict) {
+        if remove_sorted(&mut self.area_nodes[area_id].triggers, edict) {
             debug!("Unlinking entity {e_id} from area triggers");
-        } else if self.area_nodes[area_id].solids.remove(&edict) {
+        } else if remove_sorted(&mut self.area_nodes[area_id].solids, edict) {
             debug!("Unlinking entity {e_id} from area solids");
         }
 
@@ -363,47 +398,81 @@ impl Collision {
             return Ok(());
         }
 
+        let target = match self.update_abs_bounds(ents, world, e_id) {
+            Ok(target) => target,
+            Err(e) => {
+                self.unlink_entity(ents, world, e_id)?;
+                return Err(e);
+            }
+        };
+
+        // Most relinks don't move the entity to a different list, so leave it where it is.
+        if let Some((node_id, is_trigger)) = target
+            && ents.area_link(world, e_id) == Some(Some(node_id))
+            && self.area_nodes[node_id].list(is_trigger).binary_search(&edict).is_ok()
+        {
+            return Ok(());
+        }
+
         self.unlink_entity(ents, world, e_id)?;
 
-        let (solid, abs_min, abs_max) = {
-            const BOUNDS_OFFSET_MAGNITUDE: f32 = 15.;
-
-            let ent = ents.get(world, e_id)?;
-
-            let origin = ent.origin;
-            let mins = ent.mins;
-            let maxs = ent.maxs;
-            debug!("origin = {:?} mins = {:?} maxs = {:?}", origin, mins, maxs);
-            let mut abs_min = origin + mins;
-            let mut abs_max = origin + maxs;
-
-            let bounds_offset = if ent.flags.contains(EntityFlags::ITEM) {
-                (Vec3::X + Vec3::Y) * BOUNDS_OFFSET_MAGNITUDE
-            } else {
-                Vec3::splat(1.)
-            };
-
-            abs_min -= bounds_offset;
-            abs_max += bounds_offset;
-
-            ents.set_abs_bounds(world, e_id, abs_min, abs_max)?;
-
-            let solid = ent.solid()?;
-
-            // Mark leaves containing entity for PVS.
-            let model_index = ent.modelindex.ok_or_else(|| CollisionError::no_such_entity(e_id))?;
-            if model_index != 0.0 {
-                // TODO: SV_FindTouchedLeafs
-                debug!("TODO: SV_FindTouchedLeafs");
-            }
-
-            if solid == EntitySolid::Not {
-                // this entity has no touch interaction, we're done
-                return Ok(());
-            }
-
-            (solid, abs_min, abs_max)
+        let Some((node_id, is_trigger)) = target else {
+            return Ok(());
         };
+
+        if is_trigger {
+            debug!("Linking entity {e_id} into area {node_id} triggers");
+            insert_sorted(&mut self.area_nodes[node_id].triggers, edict);
+        } else {
+            debug!("Linking entity {e_id} into area {node_id} solids");
+            insert_sorted(&mut self.area_nodes[node_id].solids, edict);
+        }
+        ents.set_area_link(world, e_id, Some(node_id))
+    }
+
+    /// Sets an entity's `.absmin` and `.absmax`, and returns the area node it belongs in and
+    /// whether it is a trigger. Returns `None` if it shouldn't be linked.
+    fn update_abs_bounds<C: CollisionEntities>(
+        &self,
+        ents: &C,
+        world: &mut World,
+        e_id: Entity,
+    ) -> Result<Option<(usize, bool)>, CollisionError> {
+        const BOUNDS_OFFSET_MAGNITUDE: f32 = 15.;
+
+        let ent = ents.get(world, e_id)?;
+
+        let origin = ent.origin;
+        let mins = ent.mins;
+        let maxs = ent.maxs;
+        debug!("origin = {:?} mins = {:?} maxs = {:?}", origin, mins, maxs);
+        let mut abs_min = origin + mins;
+        let mut abs_max = origin + maxs;
+
+        let bounds_offset = if ent.flags.contains(EntityFlags::ITEM) {
+            (Vec3::X + Vec3::Y) * BOUNDS_OFFSET_MAGNITUDE
+        } else {
+            Vec3::splat(1.)
+        };
+
+        abs_min -= bounds_offset;
+        abs_max += bounds_offset;
+
+        ents.set_abs_bounds(world, e_id, abs_min, abs_max)?;
+
+        let solid = ent.solid()?;
+
+        // Mark leaves containing entity for PVS.
+        let model_index = ent.modelindex.ok_or_else(|| CollisionError::no_such_entity(e_id))?;
+        if model_index != 0.0 {
+            // TODO: SV_FindTouchedLeafs
+            debug!("TODO: SV_FindTouchedLeafs");
+        }
+
+        if solid == EntitySolid::Not {
+            // this entity has no touch interaction
+            return Ok(None);
+        }
 
         let mut node_id = 0;
         while let AreaNodeKind::Branch(b) = &self.area_nodes[node_id].kind {
@@ -419,36 +488,16 @@ impl Collision {
             }
         }
 
-        if solid == EntitySolid::Trigger {
-            debug!("Linking entity {e_id} into area {node_id} triggers");
-            self.area_nodes[node_id].triggers.insert(edict);
-        } else {
-            debug!("Linking entity {e_id} into area {node_id} solids");
-            self.area_nodes[node_id].solids.insert(edict);
-        }
-        ents.set_area_link(world, e_id, Some(node_id))
+        Ok(Some((node_id, solid == EntitySolid::Trigger)))
     }
 
-    /// Sets an entity's size to that of the model with index `model_id`.
+    /// The size of an entity using the model with index `model_id`.
     ///
-    /// The null model (index 0) has no size. Returns `false` (and does nothing) if the model isn't
-    /// one the world has loaded, i.e. it isn't a brush model.
-    pub fn set_entity_model<C: CollisionEntities>(
-        &self,
-        ents: &C,
-        world: &mut World,
-        e_id: Entity,
-        model_id: usize,
-    ) -> Result<bool, CollisionError> {
-        let Some(model) = self.models.get(model_id) else {
-            return Ok(false);
-        };
-
-        let (min, max) =
-            if model_id == 0 { (Vec3::ZERO, Vec3::ZERO) } else { (model.min(), model.max()) };
-        ents.set_bounds(world, e_id, min, max)?;
-
-        Ok(true)
+    /// The null model (index 0) has no size. Returns `None` if the model isn't one the world has
+    /// loaded, i.e. it isn't a brush model.
+    pub fn model_bounds(&self, model_id: usize) -> Option<(Vec3, Vec3)> {
+        let model = self.models.get(model_id)?;
+        Some(if model_id == 0 { (Vec3::ZERO, Vec3::ZERO) } else { (model.min(), model.max()) })
     }
 
     // TODO: handle the offset return value internally
@@ -459,8 +508,18 @@ impl Collision {
         e_id: Entity,
         min: Vec3,
         max: Vec3,
-    ) -> Result<(BspCollisionHull, Vec3), CollisionError> {
-        let ent = ents.get(world, e_id)?;
+    ) -> Result<(BspCollisionHull<'_>, Vec3), CollisionError> {
+        self.hull_for(&ents.get(world, e_id)?, e_id, min, max)
+    }
+
+    /// [`Collision::hull_for_entity`], for an entity whose fields have already been read.
+    fn hull_for(
+        &self,
+        ent: &CollisionEntity,
+        e_id: Entity,
+        min: Vec3,
+        max: Vec3,
+    ) -> Result<(BspCollisionHull<'_>, Vec3), CollisionError> {
         let solid = ent.solid()?;
         debug!("Entity solid type: {:?}", solid);
 
@@ -625,7 +684,9 @@ impl Collision {
         collide: &Collide,
     ) -> Result<(Trace, Option<Entity>), CollisionError> {
         let mut best = (Trace::uninitialized(collide.start, collide.end), None);
-        self.collide_area(ents, world, 0, collide, &mut best)?;
+        // A missing entity is only an error if there's something it might collide with.
+        let mover = collide.e_id.and_then(|e| ents.get(world, e).ok());
+        self.collide_area(ents, world, 0, collide, mover.as_ref(), &mut best)?;
         Ok(best)
     }
 
@@ -639,6 +700,7 @@ impl Collision {
         world: &World,
         area_id: usize,
         collide: &Collide,
+        mover: Option<&CollisionEntity>,
         best: &mut (Trace, Option<Entity>),
     ) -> Result<(), CollisionError> {
         let area = &self.area_nodes[area_id];
@@ -653,9 +715,9 @@ impl Collision {
                 return Ok(());
             }
 
-            let touch_ent = ents.get(world, touch)?;
+            let bounds = ents.bounds(world, touch)?;
 
-            match touch_ent.solid()? {
+            match parse_solid(bounds.solid)? {
                 // if the other entity has no collision, skip it
                 EntitySolid::Not => continue,
 
@@ -675,54 +737,40 @@ impl Collision {
             }
 
             // if bounding boxes never intersect, skip this entity
-            {
-                let abs_max = touch_ent.absmax;
-                let abs_min = touch_ent.absmin;
-                for i in 0..3 {
-                    if collide.move_min[i] > abs_max[i] || collide.move_max[i] < abs_min[i] {
-                        continue 'collide_entity;
-                    }
+            for i in 0..3 {
+                if collide.move_min[i] > bounds.absmax[i] || collide.move_max[i] < bounds.absmin[i]
+                {
+                    continue 'collide_entity;
                 }
             }
 
-            if let Some(e) = collide.e_id
-                && ents.get(world, e)?.size[0] != 0.0
-                && touch_ent.size[0] == 0.0
-            {
-                continue;
-            }
+            let touch_ent = ents.get(world, touch)?;
 
             if let Some(e) = collide.e_id {
+                let mover = mover.ok_or_else(|| CollisionError::no_such_entity(e))?;
+
+                if mover.size[0] != 0.0 && touch_ent.size[0] == 0.0 {
+                    continue;
+                }
+
                 // don't collide against owner or owned entities
-                let owner = |e: Entity| -> Result<Entity, CollisionError> {
-                    ents.get(world, e)?.owner.ok_or_else(|| CollisionError::no_such_entity(e))
+                let owner = |ent: &CollisionEntity, id: Entity| {
+                    ent.owner.ok_or_else(|| CollisionError::no_such_entity(id))
                 };
-                if owner(touch)? == e || owner(e)? == touch {
+                if owner(&touch_ent, touch)? == e || owner(mover, e)? == touch {
                     continue;
                 }
             }
 
             // select bounding boxes based on whether or not candidate is a monster
-            let tmp_trace = if touch_ent.flags.contains(EntityFlags::MONSTER) {
-                self.collide_move_with_entity(
-                    ents,
-                    world,
-                    touch,
-                    collide.start,
-                    collide.monster_min,
-                    collide.monster_max,
-                    collide.end,
-                )?
+            let (min, max) = if touch_ent.flags.contains(EntityFlags::MONSTER) {
+                (collide.monster_min, collide.monster_max)
             } else {
-                self.collide_move_with_entity(
-                    ents,
-                    world,
-                    touch,
-                    collide.start,
-                    collide.min,
-                    collide.max,
-                    collide.end,
-                )?
+                (collide.min, collide.max)
+            };
+            let tmp_trace = {
+                let (hull, offset) = self.hull_for(&touch_ent, touch, min, max)?;
+                hull.trace(collide.start - offset, collide.end - offset)?.adjust(offset)
             };
 
             let (trace, collide_entity) = best;
@@ -739,11 +787,11 @@ impl Collision {
 
         if let AreaNodeKind::Branch(ref b) = area.kind {
             if collide.move_max[b.axis as usize] > b.dist {
-                self.collide_area(ents, world, b.front, collide, best)?;
+                self.collide_area(ents, world, b.front, collide, mover, best)?;
             }
 
             if collide.move_min[b.axis as usize] < b.dist {
-                self.collide_area(ents, world, b.back, collide, best)?;
+                self.collide_area(ents, world, b.back, collide, mover, best)?;
             }
         }
 
@@ -779,5 +827,129 @@ impl Collision {
     ) -> Result<Trace, CollisionError> {
         let worldspawn = ents.worldspawn(world);
         self.collide_move_with_entity(ents, world, worldspawn, start, min, max, end)
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::common::world::hull::BrushModel;
+
+    #[derive(Component)]
+    struct TestEnt {
+        edict: u16,
+        fields: CollisionEntity,
+        link: Option<usize>,
+    }
+
+    struct TestEnts;
+
+    impl CollisionEntities for TestEnts {
+        fn worldspawn(&self, _: &World) -> Entity {
+            unimplemented!()
+        }
+
+        fn edict_entity(&self, _: &World, _: u16) -> Option<Entity> {
+            unimplemented!()
+        }
+
+        fn edict(&self, world: &World, entity: Entity) -> Option<u16> {
+            world.get::<TestEnt>(entity).map(|e| e.edict)
+        }
+
+        fn get(&self, world: &World, entity: Entity) -> Result<CollisionEntity, CollisionError> {
+            Ok(world.get::<TestEnt>(entity).unwrap().fields)
+        }
+
+        fn bounds(&self, _: &World, _: Entity) -> Result<CollisionBounds, CollisionError> {
+            unimplemented!()
+        }
+
+        fn set_abs_bounds(
+            &self,
+            world: &mut World,
+            entity: Entity,
+            absmin: Vec3,
+            absmax: Vec3,
+        ) -> Result<(), CollisionError> {
+            let fields = &mut world.get_mut::<TestEnt>(entity).unwrap().fields;
+            (fields.absmin, fields.absmax) = (absmin, absmax);
+            Ok(())
+        }
+
+        fn set_bounds(
+            &self,
+            _: &mut World,
+            _: Entity,
+            _: Vec3,
+            _: Vec3,
+        ) -> Result<(), CollisionError> {
+            unimplemented!()
+        }
+
+        fn area_link(&self, world: &World, entity: Entity) -> Option<Option<usize>> {
+            world.get::<TestEnt>(entity).map(|e| e.link)
+        }
+
+        fn set_area_link(
+            &self,
+            world: &mut World,
+            entity: Entity,
+            link: Option<usize>,
+        ) -> Result<(), CollisionError> {
+            world.get_mut::<TestEnt>(entity).unwrap().link = link;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn relinking_keeps_area_lists_sorted() {
+        let half = Vec3::splat(1024.);
+        let model = BrushModel::solid_box(-half, half).unwrap();
+        let mut collision = Collision::new(vec![Model::from_brush_model("world", model)]);
+        let mut world = World::new();
+
+        let mut spawn = |world: &mut World, edict, solid: EntitySolid| {
+            let fields = CollisionEntity {
+                solid: solid as i32 as f32,
+                movetype: 0.,
+                origin: Vec3::ZERO,
+                mins: Vec3::splat(-8.),
+                maxs: Vec3::splat(8.),
+                absmin: Vec3::ZERO,
+                absmax: Vec3::ZERO,
+                size: Vec3::splat(16.),
+                flags: EntityFlags::empty(),
+                owner: None,
+                modelindex: Some(0.),
+                has_touch: Some(false),
+            };
+            let entity = world.spawn(TestEnt { edict, fields, link: None }).id();
+            collision.link_entity(&TestEnts, world, entity).unwrap();
+            entity
+        };
+        let entities = [3, 1, 2].map(|edict| spawn(&mut world, edict, EntitySolid::BBox));
+
+        // Straddling the first split plane keeps them all at the root.
+        assert_eq!(collision.area_nodes[0].solids, [1, 2, 3]);
+
+        // Relinking in place changes nothing.
+        collision.link_entity(&TestEnts, &mut world, entities[1]).unwrap();
+        assert_eq!(collision.area_nodes[0].solids, [1, 2, 3]);
+
+        // Becoming a trigger moves it between lists, and moving moves it between nodes.
+        world.get_mut::<TestEnt>(entities[2]).unwrap().fields.solid =
+            EntitySolid::Trigger as i32 as f32;
+        collision.link_entity(&TestEnts, &mut world, entities[2]).unwrap();
+        assert_eq!(collision.area_nodes[0].solids, [1, 3]);
+        assert_eq!(collision.area_nodes[0].triggers, [2]);
+
+        world.get_mut::<TestEnt>(entities[0]).unwrap().fields.origin = Vec3::splat(900.);
+        collision.link_entity(&TestEnts, &mut world, entities[0]).unwrap();
+        assert_eq!(collision.area_nodes[0].solids, [1]);
+        let node = world.get::<TestEnt>(entities[0]).unwrap().link.unwrap();
+        assert_ne!(node, 0);
+        assert_eq!(collision.area_nodes[node].solids, [3]);
+        assert_eq!(world.get::<TestEnt>(entities[0]).unwrap().fields.absmin, Vec3::splat(891.));
     }
 }

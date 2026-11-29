@@ -171,7 +171,9 @@ fn debug_globals(world: &World, tables: &QcTables) -> Vec<(String, String)> {
     let vm = context.vm();
     let mut out = vec![];
     for def in vm.global_defs() {
-        let name = def.name.to_string_lossy();
+        let Some(name) = def.name.to_string_lossy() else {
+            continue;
+        };
         if name == "IMMEDIATE" {
             continue;
         }
@@ -188,8 +190,8 @@ fn debug_globals(world: &World, tables: &QcTables) -> Vec<(String, String)> {
             (None, VmType::Scalar(ty)) => match (vm.global(def.offset), ty) {
                 (Ok(Value::Float(f)), VmScalarType::Float) => QcValue::Float(f),
                 (Ok(Value::Void), VmScalarType::Float) => QcValue::Float(0.),
-                (Ok(Value::String(s)), VmScalarType::String) => QcValue::String(QcString(s)),
-                (Ok(Value::Void), VmScalarType::String) => QcValue::String(QcString::null()),
+                (Ok(Value::String(s)), VmScalarType::String) => QcValue::String(s),
+                (Ok(Value::Void), VmScalarType::String) => QcValue::String(QcString::NULL),
                 (Ok(Value::Entity(e)), VmScalarType::Entity) => QcValue::Entity(
                     e.map(|e| Entity::from_bits(e.get())).unwrap_or(tables.worldspawn),
                 ),

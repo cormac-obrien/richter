@@ -120,5 +120,6 @@ pub fn register_cvars(client: &mut EntityWorldMut) {
         "0.5",
         "sets the duration that the pitch and roll are adjusted when player takes damage",
     );
+    client.cvar("con_scrollback", "1024", "the number of lines of console output to keep");
     client.cvar("scr_centertime", "2", "sets the duration that center text remains on the screen");
 }
