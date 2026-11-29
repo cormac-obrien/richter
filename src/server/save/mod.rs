@@ -564,7 +564,7 @@ fn save_globals(
 /// Whether `def` is stored in the VM rather than by the engine.
 fn is_vm_global(context: &QcVmContext, def: &GlobalDef) -> bool {
     context
-        .vm_global_def(&*def.name.to_string_lossy().unwrap_or_default())
+        .vm_global_def(&def.name.to_string_lossy().unwrap_or_default())
         .is_some_and(|vm_def| vm_def.offset == def.offset)
 }
 

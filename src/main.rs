@@ -2,10 +2,9 @@
 mod dev;
 mod menu;
 
-use std::{path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
+use std::{path::PathBuf, process::ExitCode, sync::Arc};
 
 use bevy::{
-    app::ScheduleRunnerPlugin,
     audio::AudioPlugin,
     camera::{Exposure, Hdr},
     core_pipeline::tonemapping::Tonemapping,
@@ -34,22 +33,22 @@ use serde_lexpr::Value;
 
 #[derive(Parser, Debug)]
 struct Opt {
+    /// The path to the directory that contains `id1` (the base game).
     #[arg(long, short = 'd')]
     base_dir: Option<PathBuf>,
 
+    /// If specified, which mod to run.
     #[arg(long)]
     game: Option<String>,
-
-    /// Run the game in headless mode - i.e. do not spawn a window.
-    ///
-    /// Will run for the number of seconds specified and then quit.
-    #[arg(long)]
-    headless: Option<f32>,
 
     /// How to run the listen server.
     #[arg(long, value_enum, default_value_t)]
     listen_server_mode: ListenServerKind,
 
+    /// Supply extra commands to run by passing, for example, `+somecmd arg1 arg2 arg3`.
+    ///
+    /// Each `+` starts a new command, so you can run multiple commands at startup if
+    /// desired.
     commands: Vec<String>,
 }
 
@@ -296,7 +295,7 @@ fn main() -> ExitCode {
     }
 
     let mut app = App::new();
-    let mut default_plugins = DefaultPlugins
+    let default_plugins = DefaultPlugins
         .set(WindowPlugin {
             primary_window: Some(bevy::window::Window {
                 title: "Seismon".into(),
@@ -310,11 +309,6 @@ fn main() -> ExitCode {
             ..default()
         })
         .set(ImagePlugin::default_nearest());
-
-    if let Some(secs) = &opt.headless {
-        default_plugins =
-            default_plugins.set(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f32(*secs)));
-    }
 
     let default_plugins =
         default_plugins.disable::<AudioPlugin>().add_group(bevy_seedling::SeedlingPlugins);

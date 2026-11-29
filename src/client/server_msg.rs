@@ -328,9 +328,9 @@ impl ServerMsgCtx<'_, '_> {
     pub fn stuff_text(&mut self, text: QString) {
         let text = text.to_str();
         // TODO: This unnecessarily allocates for single commands.
-        let commands = bevy_mod_commands::parse::commands(&*text);
+        let commands = bevy_mod_commands::parse::commands(&text);
         match commands {
-            Ok((rest, parsed)) if rest.is_empty() => {
+            Ok(("", parsed)) => {
                 for command in parsed {
                     self.commands.trigger(RunCmd::new(*self.client, command.into_owned()));
                 }

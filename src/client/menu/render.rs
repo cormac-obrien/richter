@@ -37,7 +37,7 @@ use crate::client::{
     input::InputFocus,
     menu::{Item, Menu, MenuBodyView},
     sound::MixerMessage,
-    text::{AtlasText, Conchars},
+    text::{AtlasText, Conchars, gold_text},
     ui::{GLYPH_SIZE, NativeSize, abs_node, abs_rect, fill_node, px, ui_image, ui_text},
 };
 
@@ -203,11 +203,6 @@ impl FromWorld for MenuSounds {
             adjust: assets.load("sound/misc/menu3.wav"),
         }
     }
-}
-
-/// Text drawn with the alternate (gold) half of conchars, like `M_Print`.
-fn gold_text(text: &str) -> QString {
-    QStr::from(&text.bytes().map(|b| b | 0x80).collect::<Vec<_>>()[..]).into_owned()
 }
 
 fn glyphs(bytes: &[u8]) -> QString {
@@ -569,10 +564,5 @@ mod tests {
         assert_eq!(blink_glyph(CURSOR_GLYPH, 0.), 12);
         assert_eq!(blink_glyph(CURSOR_GLYPH, 0.3), 13);
         assert_eq!(blink_glyph(CURSOR_GLYPH, 0.5), 12);
-    }
-
-    #[test]
-    fn gold_text_sets_high_bit() {
-        assert_eq!(&*gold_text("Ab").raw, &[b'A' | 0x80, b'b' | 0x80]);
     }
 }

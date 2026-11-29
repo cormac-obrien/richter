@@ -3,6 +3,7 @@ pub mod console;
 // TODO: Put this behind a feature flag
 mod cvars;
 pub mod demo;
+mod diagnostics;
 mod hud;
 pub mod input;
 mod interpolation;
@@ -454,6 +455,7 @@ where
             .add_plugins(menu::render::MenuRenderPlugin)
             .add_plugins(ColorShiftPlugin::default())
             .add_plugins(SeismonConsoleRenderPlugin)
+            .add_plugins(diagnostics::DiagnosticsDisplayPlugin)
             .add_plugins(SeismonSoundPlugin)
             .add_plugins(SeismonInputPlugin)
             .add_plugins(InventoryPlugin::default())

@@ -4,7 +4,7 @@ use bevy::{
     image::TextureAtlasLayout,
     ui::{JustifyContent, UiRect, Val, widget::ImageNode},
 };
-use seismon_utils::QString;
+use seismon_utils::{QStr, QString};
 
 use bevy::prelude::*;
 
@@ -36,6 +36,11 @@ impl FromWorld for Conchars {
             glyph_size: [Val::Px(GLYPH_WIDTH as _) * SCALE, Val::Px(GLYPH_HEIGHT as _) * SCALE],
         }
     }
+}
+
+/// Text drawn with the alternate (gold) half of conchars, like `M_Print`.
+pub fn gold_text(text: &str) -> QString {
+    QStr::from(&text.bytes().map(|b| b | 0x80).collect::<Vec<_>>()[..]).into_owned()
 }
 
 #[derive(Component, Debug)]
@@ -202,5 +207,15 @@ pub mod systems {
         for (_, line) in spawned.drain(count..) {
             commands.entity(line).despawn();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gold_text_sets_high_bit() {
+        assert_eq!(&*gold_text("Ab").raw, &[b'A' | 0x80, b'b' | 0x80]);
     }
 }
