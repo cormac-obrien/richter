@@ -63,13 +63,14 @@ use crate::{
 use beef::Cow;
 use bevy::{
     asset::{AssetServer, LoadState},
-    camera::visibility::{Layer, RenderLayers},
+    camera::visibility::{Layer, RenderLayers, VisibilitySystems},
     ecs::{
         message::MessageCursor,
         system::{Res, ResMut},
     },
     prelude::*,
     time::{Time, Virtual},
+    ui::UiSystems,
     window::PrimaryWindow,
 };
 use bevy_mod_billboard::plugin::BillboardPlugin;
@@ -421,7 +422,20 @@ where
                     >| { !changed.is_empty() },
                 )),
             )
-            .add_systems(PostUpdate, text::systems::update_atlas_text)
+            .add_systems(
+                PostUpdate,
+                // Changed lines get new glyph entities, which must exist before UI layout and
+                // visibility propagation or the line is blank for a frame. Every set is listed
+                // as Bevy only orders most of them weakly with respect to each other.
+                text::systems::update_atlas_text
+                    .before(UiSystems::Prepare)
+                    .before(UiSystems::Propagate)
+                    .before(UiSystems::Content)
+                    .before(UiSystems::Layout)
+                    .before(UiSystems::PostLayout)
+                    .before(UiSystems::Stack)
+                    .before(VisibilitySystems::VisibilityPropagate),
+            )
             .add_systems(
                 PostUpdate,
                 systems::apply_local_view_angles
