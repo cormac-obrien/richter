@@ -98,35 +98,46 @@ pub enum BspLeafContents {
     CurrentDown = 14,
 }
 
-#[derive(Debug)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub enum BspCollisionNodeChild {
     Node(usize),
     Contents(BspLeafContents),
 }
 
-#[derive(Debug)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub struct BspCollisionNode {
     plane_id: usize,
     children: [BspCollisionNodeChild; 2],
 }
 
-#[derive(Debug)]
-pub struct BspCollisionHull {
-    planes: Arc<[Hyperplane]>,
-    nodes: Arc<[BspCollisionNode]>,
+/// The number of planes (and nodes) in a box hull: one for each face.
+const BOX_FACES: usize = 6;
+
+/// Where a hull's tree comes from.
+#[derive(Copy, Clone, Debug)]
+enum NodesAndPlanes<'a> {
+    /// The tree of a brush model.
+    Borrowed { planes: &'a [Hyperplane], nodes: &'a [BspCollisionNode] },
+    /// A box from the hull's `mins` to its `maxs`, with `contents` inside it and nothing outside.
+    /// Its six nodes and planes are derived as they're needed, so nothing is stored or allocated.
+    Bounds { contents: BspLeafContents },
+}
+
+#[derive(Copy, Clone, Debug)]
+pub struct BspCollisionHull<'a> {
+    nodes_and_planes: NodesAndPlanes<'a>,
     node_id: usize,
     mins: Vec3,
     maxs: Vec3,
 }
 
-impl BspCollisionHull {
-    // TODO: see if we can't make this a little less baffling
+impl<'a> BspCollisionHull<'a> {
     /// Constructs a collision hull with the given minimum and maximum bounds.
     ///
-    /// This generates six planes which intersect to form a rectangular prism. The interior of the
-    /// prism is `BspLeafContents::Solid`; the exterior is `BspLeafContents::Empty`.
-    pub fn for_bounds(mins: Vec3, maxs: Vec3) -> Result<BspCollisionHull, HullError> {
-        Self::for_bounds_with_contents(mins, maxs, BspLeafContents::Solid)
+    /// This is six planes which intersect to form a rectangular prism. The interior of the prism
+    /// is `BspLeafContents::Solid`; the exterior is `BspLeafContents::Empty`.
+    pub fn for_bounds(mins: Vec3, maxs: Vec3) -> Result<BspCollisionHull<'static>, HullError> {
+        BspCollisionHull::for_bounds_with_contents(mins, maxs, BspLeafContents::Solid)
     }
 
     /// Like [`BspCollisionHull::for_bounds`], but with the given `contents` inside the prism.
@@ -134,83 +145,77 @@ impl BspCollisionHull {
         mins: Vec3,
         maxs: Vec3,
         contents: BspLeafContents,
-    ) -> Result<BspCollisionHull, HullError> {
+    ) -> Result<BspCollisionHull<'static>, HullError> {
         debug!("Generating collision hull for min = {:?} max = {:?}", mins, maxs);
 
         if mins.x > maxs.x || mins.y > maxs.y || mins.z > maxs.z {
             return InvalidBoundsSnafu { mins, maxs }.fail();
         }
 
-        let mut nodes = Vec::new();
-        let mut planes = Vec::new();
-
-        // front plane (positive x)
-        planes.push(Hyperplane::axis_x(maxs.x));
-        nodes.push(BspCollisionNode {
-            plane_id: 0,
-            children: [
-                BspCollisionNodeChild::Contents(BspLeafContents::Empty),
-                BspCollisionNodeChild::Node(1),
-            ],
-        });
-
-        // back plane (negative x)
-        planes.push(Hyperplane::axis_x(mins.x));
-        nodes.push(BspCollisionNode {
-            plane_id: 1,
-            children: [
-                BspCollisionNodeChild::Node(2),
-                BspCollisionNodeChild::Contents(BspLeafContents::Empty),
-            ],
-        });
-
-        // left plane (positive y)
-        planes.push(Hyperplane::axis_y(maxs.y));
-        nodes.push(BspCollisionNode {
-            plane_id: 2,
-            children: [
-                BspCollisionNodeChild::Contents(BspLeafContents::Empty),
-                BspCollisionNodeChild::Node(3),
-            ],
-        });
-
-        // right plane (negative y)
-        planes.push(Hyperplane::axis_y(mins.y));
-        nodes.push(BspCollisionNode {
-            plane_id: 3,
-            children: [
-                BspCollisionNodeChild::Node(4),
-                BspCollisionNodeChild::Contents(BspLeafContents::Empty),
-            ],
-        });
-
-        // top plane (positive z)
-        planes.push(Hyperplane::axis_z(maxs.z));
-        nodes.push(BspCollisionNode {
-            plane_id: 4,
-            children: [
-                BspCollisionNodeChild::Contents(BspLeafContents::Empty),
-                BspCollisionNodeChild::Node(5),
-            ],
-        });
-
-        // bottom plane (negative z)
-        planes.push(Hyperplane::axis_z(mins.z));
-        nodes.push(BspCollisionNode {
-            plane_id: 5,
-            children: [
-                BspCollisionNodeChild::Contents(contents),
-                BspCollisionNodeChild::Contents(BspLeafContents::Empty),
-            ],
-        });
-
         Ok(BspCollisionHull {
-            planes: planes.into_boxed_slice().into(),
-            nodes: nodes.into_boxed_slice().into(),
+            nodes_and_planes: NodesAndPlanes::Bounds { contents },
             node_id: 0,
             mins,
             maxs,
         })
+    }
+
+    /// The plane with index `id`.
+    fn plane(&self, id: usize) -> Hyperplane {
+        match self.nodes_and_planes {
+            NodesAndPlanes::Borrowed { planes, .. } => planes[id],
+            NodesAndPlanes::Bounds { .. } => {
+                assert!(id < BOX_FACES, "box hulls have no plane {id}");
+                // A pair of planes for each axis: the maximum face, then the minimum face.
+                let bound = if id.is_multiple_of(2) { self.maxs } else { self.mins };
+                match id / 2 {
+                    0 => Hyperplane::axis_x(bound.x),
+                    1 => Hyperplane::axis_y(bound.y),
+                    _ => Hyperplane::axis_z(bound.z),
+                }
+            }
+        }
+    }
+
+    /// The node with index `id`.
+    fn node(&self, id: usize) -> BspCollisionNode {
+        match self.nodes_and_planes {
+            NodesAndPlanes::Borrowed { nodes, .. } => nodes[id],
+            NodesAndPlanes::Bounds { contents } => {
+                assert!(id < BOX_FACES, "box hulls have no node {id}");
+                // Each face's node has nothing outside that face, and otherwise goes on to test
+                // the next face. Points inside all of them are inside the box.
+                let inward = if id + 1 < BOX_FACES {
+                    BspCollisionNodeChild::Node(id + 1)
+                } else {
+                    BspCollisionNodeChild::Contents(contents)
+                };
+                let outward = BspCollisionNodeChild::Contents(BspLeafContents::Empty);
+                // Outside is in front of a maximum face, but behind a minimum face.
+                let children =
+                    if id.is_multiple_of(2) { [outward, inward] } else { [inward, outward] };
+
+                BspCollisionNode { plane_id: id, children }
+            }
+        }
+    }
+
+    /// All of the planes which this hull's nodes index into.
+    fn planes(&self) -> impl ExactSizeIterator<Item = Hyperplane> + use<'_, 'a> {
+        let len = match self.nodes_and_planes {
+            NodesAndPlanes::Borrowed { planes, .. } => planes.len(),
+            NodesAndPlanes::Bounds { .. } => BOX_FACES,
+        };
+        (0..len).map(|id| self.plane(id))
+    }
+
+    /// All of the nodes of this hull's tree (and, for brush models, of the trees that share it).
+    fn nodes(&self) -> impl ExactSizeIterator<Item = BspCollisionNode> + use<'_, 'a> {
+        let len = match self.nodes_and_planes {
+            NodesAndPlanes::Borrowed { nodes, .. } => nodes.len(),
+            NodesAndPlanes::Bounds { .. } => BOX_FACES,
+        };
+        (0..len).map(|id| self.node(id))
     }
 
     pub fn mins(&self) -> Vec3 {
@@ -231,14 +236,14 @@ impl BspCollisionHull {
         node: usize,
         point: Vec3,
     ) -> Result<BspLeafContents, HullError> {
-        let mut current_node = &self.nodes[node];
+        let mut current_node = self.node(node);
 
         loop {
-            let plane = &self.planes[current_node.plane_id];
+            let plane = self.plane(current_node.plane_id);
 
             match current_node.children[plane.point_side(point) as usize] {
                 BspCollisionNodeChild::Contents(c) => return Ok(c),
-                BspCollisionNodeChild::Node(n) => current_node = &self.nodes[n],
+                BspCollisionNodeChild::Node(n) => current_node = self.node(n),
             }
         }
     }
@@ -274,8 +279,8 @@ impl BspCollisionHull {
         let (node, plane) = match node {
             // this is an internal node, keep searching for a leaf
             BspCollisionNodeChild::Node(n) => {
-                let node = &self.nodes[*n];
-                let plane = &self.planes[node.plane_id];
+                let node = self.node(*n);
+                let plane = self.plane(node.plane_id);
 
                 (node, plane)
             }
@@ -358,8 +363,8 @@ impl BspCollisionHull {
                 }
 
                 let hit_plane = match far_side {
-                    HyperplaneSide::Positive => plane.to_owned(),
-                    HyperplaneSide::Negative => -plane.to_owned(),
+                    HyperplaneSide::Positive => plane,
+                    HyperplaneSide::Negative => -plane,
                 };
 
                 // Float rounding can still leave `mid` inside the solid, so back up until it
@@ -438,7 +443,7 @@ impl BspCollisionHull {
 
         rank_lists[rank].insert(node_id);
 
-        for child in self.nodes[node_id].children.iter() {
+        for child in self.node(node_id).children.iter() {
             match child {
                 BspCollisionNodeChild::Node(n) => {
                     result += &format!("    n{node_id} -> n{n}\n");
@@ -616,19 +621,19 @@ impl BrushModel {
         };
 
         let hull_0 = hull_for((Vec3::ZERO, Vec3::ZERO))?;
-        let mut planes = hull_0.planes.to_vec();
+        let mut planes: Vec<_> = hull_0.planes().collect();
         let mut clip_nodes = Vec::new();
         let mut head_nodes = [0; MAX_HULLS];
         for (head_node, bounds) in head_nodes[1..].iter_mut().zip([HULL_1_BOUNDS, HULL_2_BOUNDS]) {
             let hull = hull_for(bounds)?;
             let (plane_offset, node_offset) = (planes.len(), clip_nodes.len());
             *head_node = node_offset + hull.node_id;
-            planes.extend(hull.planes.iter().cloned());
-            clip_nodes.extend(hull.nodes.iter().map(|node| BspCollisionNode {
+            planes.extend(hull.planes());
+            clip_nodes.extend(hull.nodes().map(|node| BspCollisionNode {
                 plane_id: node.plane_id + plane_offset,
-                children: [&node.children[0], &node.children[1]].map(|child| match child {
+                children: node.children.map(|child| match child {
                     BspCollisionNodeChild::Node(n) => BspCollisionNodeChild::Node(n + node_offset),
-                    BspCollisionNodeChild::Contents(c) => BspCollisionNodeChild::Contents(*c),
+                    contents => contents,
                 }),
             }));
         }
@@ -636,7 +641,7 @@ impl BrushModel {
         Ok(BrushModel {
             hulls: Arc::new(BspHulls {
                 planes: planes.into(),
-                render_nodes: hull_0.nodes,
+                render_nodes: hull_0.nodes().collect(),
                 clip_nodes: clip_nodes.into(),
             }),
             min: mins - Vec3::ONE,
@@ -672,7 +677,7 @@ impl BrushModel {
     }
 
     /// Returns collision hull `index` (0 for points, 1 for player-sized and 2 for large entities).
-    pub fn hull(&self, index: usize) -> Result<BspCollisionHull, HullError> {
+    pub fn hull(&self, index: usize) -> Result<BspCollisionHull<'_>, HullError> {
         let (nodes, (mins, maxs)) = match index {
             0 => (&self.hulls.render_nodes, (Vec3::ZERO, Vec3::ZERO)),
             1 => (&self.hulls.clip_nodes, HULL_1_BOUNDS),
@@ -681,8 +686,7 @@ impl BrushModel {
         };
 
         Ok(BspCollisionHull {
-            planes: self.hulls.planes.clone(),
-            nodes: nodes.clone(),
+            nodes_and_planes: NodesAndPlanes::Borrowed { planes: &self.hulls.planes, nodes },
             node_id: self.head_nodes[index],
             mins,
             maxs,
@@ -758,7 +762,43 @@ mod test {
         );
     }
 
-    fn unit_box(contents: BspLeafContents) -> BspCollisionHull {
+    #[test]
+    fn test_box_hull_layout() {
+        use BspCollisionNodeChild::{Contents, Node};
+
+        let (mins, maxs) = (Vec3::new(-1., -2., -3.), Vec3::new(4., 5., 6.));
+        let hull = BspCollisionHull::for_bounds(mins, maxs).unwrap();
+
+        let planes: Vec<_> = hull.planes().map(|p| (p.normal(), p.dist())).collect();
+        assert_eq!(
+            planes,
+            [
+                (Vec3::X, maxs.x),
+                (Vec3::X, mins.x),
+                (Vec3::Y, maxs.y),
+                (Vec3::Y, mins.y),
+                (Vec3::Z, maxs.z),
+                (Vec3::Z, mins.z),
+            ]
+        );
+
+        let empty = Contents(BspLeafContents::Empty);
+        let solid = Contents(BspLeafContents::Solid);
+        let expected = [
+            [empty, Node(1)],
+            [Node(2), empty],
+            [empty, Node(3)],
+            [Node(4), empty],
+            [empty, Node(5)],
+            [solid, empty],
+        ];
+        assert_eq!(hull.nodes().len(), expected.len());
+        for (i, (node, children)) in hull.nodes().zip(expected).enumerate() {
+            assert_eq!(node, BspCollisionNode { plane_id: i, children }, "node {i}");
+        }
+    }
+
+    fn unit_box(contents: BspLeafContents) -> BspCollisionHull<'static> {
         BspCollisionHull::for_bounds_with_contents(Vec3::splat(-1.), Vec3::splat(1.), contents)
             .unwrap()
     }
@@ -804,18 +844,18 @@ mod test {
         assert_eq!(trace.plane().unwrap().normal(), Vec3::X);
     }
 
-    /// A hull which is solid behind a single (non-axial) plane.
-    fn half_space(normal: Vec3, dist: f32) -> BspCollisionHull {
+    /// A hull which is solid behind the single (non-axial) plane in `planes`.
+    fn half_space(planes: &[Hyperplane; 1]) -> BspCollisionHull<'_> {
+        const NODES: [BspCollisionNode; 1] = [BspCollisionNode {
+            plane_id: 0,
+            children: [
+                BspCollisionNodeChild::Contents(BspLeafContents::Empty),
+                BspCollisionNodeChild::Contents(BspLeafContents::Solid),
+            ],
+        }];
+
         BspCollisionHull {
-            planes: vec![Hyperplane::new(normal, dist)].into(),
-            nodes: vec![BspCollisionNode {
-                plane_id: 0,
-                children: [
-                    BspCollisionNodeChild::Contents(BspLeafContents::Empty),
-                    BspCollisionNodeChild::Contents(BspLeafContents::Solid),
-                ],
-            }]
-            .into(),
+            nodes_and_planes: NodesAndPlanes::Borrowed { planes, nodes: &NODES },
             node_id: 0,
             mins: Vec3::ZERO,
             maxs: Vec3::ZERO,
@@ -829,7 +869,8 @@ mod test {
         // 1/32 of a unit plus a backup loop (`SV_RecursiveHullCheck`).
         let normal = Vec3::new(0.6, 0.8, 0.1).normalize();
         let base = Vec3::new(3517.3, -3901.7, 2911.1);
-        let hull = half_space(normal, base.dot(normal));
+        let planes = [Hyperplane::new(normal, base.dot(normal))];
+        let hull = half_space(&planes);
 
         // Deterministic xorshift, so failures are reproducible.
         let mut state = 0x2545_f491_4f6c_dd1d_u64;

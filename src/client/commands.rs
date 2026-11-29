@@ -43,8 +43,7 @@ pub fn register_commands(client: &mut EntityWorldMut) {
         .action("right")
         .action("attack")
         .action("use")
-        .action("showscores")
-        .cvar("mousedelta", "(0 0)", "Mouse delta amount for this frame.");
+        .action("showscores");
 
     #[derive(Parser)]
     #[command(name = "toggleconsole", about = "Open or close the console")]

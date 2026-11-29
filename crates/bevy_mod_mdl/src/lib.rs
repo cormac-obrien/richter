@@ -1,12 +1,13 @@
 use bevy_app::{Plugin, PostUpdate};
 use bevy_asset::{Asset, AssetApp, AssetLoader, Assets, Handle, RenderAssetUsages};
 use bevy_ecs::{
+    change_detection::Mut,
     component::Component,
-    hierarchy::ChildOf,
-    query::Changed,
+    hierarchy::{ChildOf, Children},
+    query::{Added, Changed},
     reflect::ReflectComponent,
     schedule::IntoScheduleConfigs as _,
-    system::{EntityCommand, Query, Res},
+    system::{EntityCommand, ParamSet, Query, Res},
     world::{EntityWorldMut, World},
 };
 use bevy_image::Image;
@@ -637,18 +638,40 @@ struct CalculatedMdlSettings {
     cur_skin: u8,
 }
 
+/// Models which were spawned after their parent's settings last changed.
+type NewlySpawned<'w, 's> = Query<
+    'w,
+    's,
+    (&'static mut CalculatedMdlSettings, &'static ChildOf),
+    Added<CalculatedMdlSettings>,
+>;
+
 pub(crate) fn propagate_mdl_settings(
     // TODO: This will propagate the wrong mdl settings in case multiple exist
-    mdl_settings: Query<&MdlSettings, Changed<MdlSettings>>,
-    calculated_mdl_settings: Query<(&mut CalculatedMdlSettings, &ChildOf)>,
+    changed: Query<(&MdlSettings, &Children), Changed<MdlSettings>>,
+    mdl_settings: Query<&MdlSettings>,
+    mut calculated: ParamSet<(NewlySpawned, Query<&mut CalculatedMdlSettings>)>,
 ) {
-    for (mut calculated, ChildOf(parent)) in calculated_mdl_settings {
-        let Ok(new_settings) = mdl_settings.get(*parent) else {
-            continue;
-        };
+    fn apply(new: &MdlSettings, mut calculated: Mut<CalculatedMdlSettings>) {
+        if calculated.frame != new.frame || calculated.skin != new.skin {
+            calculated.frame = new.frame;
+            calculated.skin = new.skin;
+        }
+    }
 
-        calculated.frame = new_settings.frame;
-        calculated.skin = new_settings.skin;
+    for (calculated, ChildOf(parent)) in &mut calculated.p0() {
+        if let Ok(new_settings) = mdl_settings.get(*parent) {
+            apply(new_settings, calculated);
+        }
+    }
+
+    let mut calculated = calculated.p1();
+    for (new_settings, children) in &changed {
+        for &child in children {
+            if let Ok(calculated) = calculated.get_mut(child) {
+                apply(new_settings, calculated);
+            }
+        }
     }
 }
 

@@ -8,7 +8,6 @@ use crate::client::{
     ClientRoot,
     hud::MakeHud,
     particles::ParticleEvent,
-    state::{PrecacheModel, PrecacheModelState},
     systems::frame::{ViewEntities, ViewFor},
 };
 
@@ -31,6 +30,8 @@ pub struct ServerMsgCtx<'w, 's> {
     /// The client that this connection belongs to.
     // TODO: Get this from the connection once `Connection` is on the client entity.
     pub client: Single<'w, 's, Entity, With<ClientRoot>>,
+    /// The entity updates waiting to be applied by [`ServerMsgCtx::flush_entity_updates`].
+    pub entity_updates: Local<'s, Vec<EntityUpdate>>,
 }
 
 impl ServerMsgCtx<'_, '_> {
@@ -93,12 +94,25 @@ impl ServerMsgCtx<'_, '_> {
     }
 
     pub fn fast_update(&mut self, ent_update: EntityUpdate) {
+        self.entity_updates.push(ent_update);
+    }
+
+    /// Queues the updates from [`ServerMsgCtx::fast_update`], all of which must be from the same
+    /// server message time.
+    pub fn flush_entity_updates(&mut self) {
+        if self.entity_updates.is_empty() {
+            return;
+        }
+
         // first update signals the last sign-on stage
         self.commands.set_state_if_different(SignOn(SignOnStage::Done));
 
+        // The next batch is likely to be the same size.
+        let capacity = self.entity_updates.len();
+        let updates = std::mem::replace(&mut *self.entity_updates, Vec::with_capacity(capacity));
         self.commands.run_system_cached_with(
-            ClientState::update_entity,
-            (ent_update, self.conn.last_msg_time.as_secs_f64()),
+            ClientState::apply_entity_updates,
+            (updates, self.conn.last_msg_time.as_secs_f64()),
         );
     }
 
@@ -273,10 +287,8 @@ impl ServerMsgCtx<'_, '_> {
             ChildOf(state.worldspawn),
         ));
 
-        if let Some(PrecacheModel { state: PrecacheModelState::Loaded(model), .. }) =
-            state.models.get(model_id as usize).cloned()
-        {
-            ent.insert(WorldAssetRoot(model));
+        if let Some(model) = state.loaded_model(model_id.into()) {
+            ent.insert(WorldAssetRoot(model.clone()));
         }
     }
 
@@ -328,9 +340,9 @@ impl ServerMsgCtx<'_, '_> {
             && let Some(state) = &mut self.conn.client_state
             && !last_msg_time.is_zero()
         {
-            for entity in state.drain_dead_entities() {
+            state.disable_dead_entities(|entity| {
                 self.commands.entity(entity).insert_recursive::<Children>(Disabled);
-            }
+            });
         }
 
         self.conn.prev_msg_time = last_msg_time;

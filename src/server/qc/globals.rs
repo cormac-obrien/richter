@@ -8,7 +8,7 @@ use bevy_mod_scripting_qcvm::{QcString, qcvm::Type};
 use hashbrown::HashMap;
 
 use crate::{
-    common::script::ScriptSchema,
+    common::{qc::QcHandle, script::ScriptSchema},
     server::{
         limit_vec3,
         qc::fields::{Accessor, FieldError, QcValue, qc_components, type_mismatch},
@@ -124,25 +124,42 @@ impl QcGlobals {
 
 /// Accessors for the globals in [`QcGlobals`], by name.
 pub struct QcGlobalTable {
-    by_name: HashMap<&'static str, Accessor>,
+    /// Indices into [`PROGDEFS_GLOBAL_ACCESSORS`], which [`QcHandle`]s also are.
+    by_name: HashMap<&'static str, u32>,
 }
 
 impl Default for QcGlobalTable {
     fn default() -> Self {
-        Self { by_name: PROGDEFS_GLOBAL_ACCESSORS.iter().copied().collect() }
+        let by_name = PROGDEFS_GLOBAL_ACCESSORS
+            .iter()
+            .enumerate()
+            .map(|(index, &(name, _))| (name, index as u32))
+            .collect();
+        Self { by_name }
     }
 }
 
 impl QcGlobalTable {
-    fn accessor(&self, name: &str) -> Result<Accessor, FieldError> {
-        self.by_name
-            .get(name)
-            .copied()
-            .ok_or_else(|| FieldError::NoSuchField { name: name.to_owned() })
+    /// Looks up the global named `name`.
+    pub fn handle(&self, name: &str) -> Option<QcHandle> {
+        let &index = self.by_name.get(name)?;
+        Some(QcHandle { kind: PROGDEFS_GLOBAL_ACCESSORS[index as usize].1.kind, index })
     }
 
+    /// The type of the global named `name`.
     pub fn kind(&self, name: &str) -> Option<Type> {
-        self.by_name.get(name).map(|accessor| accessor.kind)
+        self.handle(name).map(|handle| handle.kind)
+    }
+
+    fn handle_or_err(&self, name: &str) -> Result<QcHandle, FieldError> {
+        self.handle(name).ok_or_else(|| FieldError::NoSuchField { name: name.to_owned() })
+    }
+
+    fn accessor(&self, handle: QcHandle) -> Result<Accessor, FieldError> {
+        PROGDEFS_GLOBAL_ACCESSORS
+            .get(handle.index as usize)
+            .map(|&(_, accessor)| accessor)
+            .ok_or_else(|| FieldError::NoSuchField { name: format!("#{}", handle.index) })
     }
 
     pub fn get(
@@ -151,7 +168,16 @@ impl QcGlobalTable {
         worldspawn: Entity,
         name: &str,
     ) -> Result<QcValue, FieldError> {
-        (self.accessor(name)?.get)(world, worldspawn)
+        self.get_by(world, worldspawn, self.handle_or_err(name)?)
+    }
+
+    pub fn get_by(
+        &self,
+        world: &World,
+        worldspawn: Entity,
+        handle: QcHandle,
+    ) -> Result<QcValue, FieldError> {
+        (self.accessor(handle)?.get)(world, worldspawn)
             .ok_or(FieldError::NoEntity { entity: worldspawn })
     }
 
@@ -162,7 +188,17 @@ impl QcGlobalTable {
         name: &str,
         value: QcValue,
     ) -> Result<(), FieldError> {
-        (self.accessor(name)?.set)(world, worldspawn, value)
+        self.set_by(world, worldspawn, self.handle_or_err(name)?, value)
+    }
+
+    pub fn set_by(
+        &self,
+        world: &mut World,
+        worldspawn: Entity,
+        handle: QcHandle,
+        value: QcValue,
+    ) -> Result<(), FieldError> {
+        (self.accessor(handle)?.set)(world, worldspawn, value)
     }
 }
 
@@ -176,7 +212,7 @@ pub fn init_globals(
 ) {
     for (name, value) in &schema.initial_globals {
         // The script's own globals aren't stored by the engine.
-        if table.kind(name).is_none() {
+        if table.handle(name).is_none() {
             continue;
         }
         if let Err(e) = table.set(world, worldspawn, name, value.clone()) {
@@ -196,7 +232,7 @@ mod tests {
     fn every_progdefs_global_has_an_accessor() {
         let table = QcGlobalTable::default();
         for addr in GlobalAddr::VARIANTS {
-            assert!(table.kind(addr.name()).is_some(), "No accessor for {}", addr.name());
+            assert!(table.handle(addr.name()).is_some(), "No accessor for {}", addr.name());
         }
         assert_eq!(table.by_name.len(), GlobalAddr::VARIANTS.len());
     }

@@ -4,7 +4,7 @@
 use std::{f32::consts::PI, time::Duration};
 
 use bevy::{ecs::relationship::RelationshipTarget as _, log::error, prelude::*};
-use bevy_mod_commands::Registry;
+use bevy_mod_commands::{CvarCache, Registry};
 use seismon_utils::{QAngles, duration_to_f32, write_if_neq};
 use serde::Deserialize;
 
@@ -70,11 +70,12 @@ pub fn handle_damage(
     In((armor, blood, source)): In<(u8, u8, Vec3)>,
     mut commands: Commands,
     conn: Res<Connection>,
-    registry: Single<&Registry, With<ClientRoot>>,
+    client: Single<(&Registry, &CvarCache<KickVars>), With<ClientRoot>>,
     time: Res<Time<Virtual>>,
     mut views: Query<(&Transform, &mut ViewEffects)>,
 ) {
-    let kick_vars: KickVars = match registry.read_cvars() {
+    let (registry, kick_vars) = *client;
+    let kick_vars = match kick_vars.read(registry) {
         Ok(vars) => vars,
         Err(e) => {
             error!("Could not read kick cvars: {e}");
@@ -137,7 +138,16 @@ pub fn kick_factor(dmg_time: f32, kick_time: f32) -> f32 {
 #[expect(clippy::type_complexity)]
 pub fn apply_view_effects(
     time: Res<Time<Virtual>>,
-    registry: Single<&Registry, With<ClientRoot>>,
+    client: Single<
+        (
+            &Registry,
+            &CvarCache<IdleVars>,
+            &CvarCache<BobVars>,
+            &CvarCache<RollVars>,
+            &CvarCache<KickVars>,
+        ),
+        With<ClientRoot>,
+    >,
     intermission: Res<HudIntermission>,
     mut views: Query<(&Transform, &mut ViewEffects, &ViewEntities)>,
     mut cameras: Query<
@@ -150,11 +160,13 @@ pub fn apply_view_effects(
         return;
     }
 
+    let (registry, idle_vars, bob_vars, roll_vars, kick_vars) = *client;
+
     // Port of `V_CalcIntermissionRefdef`: the view is exactly at the view entity's origin and
     // angles, with only the idle sway (at `v_idlescale 1`) applied. The viewmodel is hidden by
     // `ClientState::update_player`.
     if intermission.0.is_some() {
-        let idle_vars = match registry.read_cvars::<IdleVars>() {
+        let idle_vars = match idle_vars.read(registry) {
             Ok(vars) => vars,
             Err(e) => {
                 error!("Could not read idle cvars: {e}");
@@ -181,19 +193,16 @@ pub fn apply_view_effects(
         return;
     }
 
-    let (bob_vars, roll_vars, kick_vars) = match (
-        registry.read_cvars::<BobVars>(),
-        registry.read_cvars::<RollVars>(),
-        registry.read_cvars::<KickVars>(),
-    ) {
-        (Ok(bob), Ok(roll), Ok(kick)) => (bob, roll, kick),
-        (bob, roll, kick) => {
-            for e in [bob.err(), roll.err(), kick.err()].into_iter().flatten() {
-                error!("Could not read view cvars: {e}");
+    let (bob_vars, roll_vars, kick_vars) =
+        match (bob_vars.read(registry), roll_vars.read(registry), kick_vars.read(registry)) {
+            (Ok(bob), Ok(roll), Ok(kick)) => (bob, roll, kick),
+            (bob, roll, kick) => {
+                for e in [bob.err(), roll.err(), kick.err()].into_iter().flatten() {
+                    error!("Could not read view cvars: {e}");
+                }
+                return;
             }
-            return;
-        }
-    };
+        };
 
     let dt = time.delta_secs();
 

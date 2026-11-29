@@ -25,7 +25,7 @@ use crate::{
         stub::{Ent, S, Vec3Arg, string, var_string},
     },
     server::{
-        MsgDest, ServerCtx, ServerVars,
+        MsgDest, ServerCtx,
         error::ServerError,
         qc::fields::QcTables,
         quake_contents,
@@ -175,10 +175,7 @@ pub fn register(world: &mut World) {
         with_ctx(|ctx| builtin_lightstyle(ctx, style, value.map(|v| v.0).unwrap_or_default()))
     })
     .register("checkbottom", |e: Ent| {
-        with_ctx(|ctx| {
-            let server_vars: ServerVars = ctx.registry().read_cvars()?;
-            Ok(if ctx.check_bottom(entity(&e)?, &server_vars)? { 1. } else { 0. })
-        })
+        with_ctx(|ctx| Ok(if ctx.check_bottom(entity(&e)?)? { 1. } else { 0. }))
     })
     .register("pointcontents", |pos: Vec3Arg| {
         with_ctx(|ctx| Ok(quake_contents(ctx.point_contents(pos.into()))))

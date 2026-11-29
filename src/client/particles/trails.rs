@@ -204,7 +204,7 @@ pub fn spawn_one_shot_trails(
             properties.set(PROP_TRAIL_SIDE, tracer_side(end - start).into());
         }
         commands.spawn((
-            Name::new(format!("{kind:?} trail")),
+            Name::new("Particle trail"),
             ParticleEffect::new(kind.effect(&effects)),
             EffectMaterial { images: vec![effects.lut.clone()] },
             properties,
@@ -241,7 +241,7 @@ pub fn spawn_trail_emitters(
         };
 
         commands.spawn((
-            Name::new(format!("{kind:?} trail")),
+            Name::new("Particle trail"),
             ParticleEffect::new(kind.effect(&effects)),
             EffectMaterial { images: vec![effects.lut.clone()] },
             kind.properties(),

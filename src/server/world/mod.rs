@@ -9,7 +9,8 @@ pub use crate::common::world::{hull, model, phys};
 use bevy::prelude::*;
 
 pub use crate::common::world::collision::{
-    Collision as LevelCollision, CollisionEntities, CollisionEntity, CollisionError,
+    Collision as LevelCollision, CollisionBounds, CollisionEntities, CollisionEntity,
+    CollisionError,
 };
 use crate::server::{
     error::ServerError,
@@ -68,6 +69,13 @@ impl CollisionEntities for ServerEnts {
                 .get::<EntCallbacks>(entity)
                 .map(|callbacks| !callbacks.touch.is_null()),
         })
+    }
+
+    fn bounds(&self, world: &World, entity: Entity) -> Result<CollisionBounds, CollisionError> {
+        let phys = world
+            .get::<EntPhysics>(entity)
+            .ok_or_else(|| CollisionError::no_such_entity(entity))?;
+        Ok(CollisionBounds { solid: phys.solid, absmin: phys.absmin, absmax: phys.absmax })
     }
 
     fn set_abs_bounds(

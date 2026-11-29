@@ -11,8 +11,9 @@
 //! Saving:
 //! 1. `save` snapshots the level into a temporary [`SavedEdict`] on every edict, and the
 //!    [`SavedGlobals`] and [`SavedLevel`] resources.
-//! 2. `moonshine-save` extracts only those into a [`DynamicWorld`], which [`on_saved`] serializes.
-//! 3. The temporary state is removed, and the file is written asynchronously.
+//! 2. `moonshine-save` extracts only those into a [`DynamicWorld`], which [`on_saved`] takes.
+//! 3. The temporary state is removed, and the [`DynamicWorld`] is serialized and written in the
+//!    background.
 //!
 //! Loading:
 //! 1. `load` loads the file as a [`SaveGame`] asset.
@@ -221,6 +222,8 @@ pub enum SaveError {
     Unsaveable { what: String, reason: String },
     #[snafu(display("Failed to save: {message}"))]
     Moonshine { message: String },
+    #[snafu(display("{} is still being saved", path.display()))]
+    StillSaving { path: PathBuf },
     #[snafu(display("Failed to serialize the save: {source}"))]
     Serialize { source: ron::Error },
     #[snafu(display("The uppermost game directory can't be written to: {message}"))]
@@ -276,16 +279,30 @@ fn cmd_save(
     }
 }
 
-/// The serialized save, from [`on_saved`].
+/// The snapshot of the level, from [`on_saved`].
 #[derive(Resource)]
-struct Serialized(Result<String, ron::Error>);
+struct SavedWorld(DynamicWorld);
 
-/// The saves that are being written, and the callers of the `save` commands that are writing them.
+/// A save which is being written.
+struct SaveWrite {
+    /// The caller of the `save` command.
+    caller: Entity,
+    path: PathBuf,
+    task: Task<Result<(), SaveError>>,
+}
+
+/// The saves that are being written.
 #[derive(Resource, Default)]
-struct SaveWrites(Vec<(Entity, Task<Result<PathBuf, SaveError>>)>);
+struct SaveWrites(Vec<SaveWrite>);
 
+/// Takes a snapshot of the level, and starts serializing and writing it in the background.
 fn save(world: &mut World, caller: Entity, name: &str) -> Result<PathBuf, SaveError> {
     let path = save_path(name)?;
+
+    // Writing the same file twice at once could leave the older (or a mangled) save behind.
+    if world.resource::<SaveWrites>().0.iter().any(|write| write.path == path) {
+        return StillSavingSnafu { path }.fail();
+    }
 
     let result = snapshot(world).and_then(|()| {
         let mut event = SaveWorld::<SaveFilter>::new(SaveOutput::Drop)
@@ -296,11 +313,9 @@ fn save(world: &mut World, caller: Entity, name: &str) -> Result<PathBuf, SaveEr
         // `moonshine-save` saves in a command, which runs `on_saved`.
         world.flush();
 
-        match world.remove_resource::<Serialized>() {
-            Some(Serialized(Ok(serialized))) => Ok(serialized),
-            Some(Serialized(Err(source))) => Err(SaveError::Serialize { source }),
-            None => Err(SaveError::Moonshine { message: "nothing was saved (see the log)".into() }),
-        }
+        world.remove_resource::<SavedWorld>().ok_or_else(|| SaveError::Moonshine {
+            message: "nothing was saved (see the log)".into(),
+        })
     });
 
     // Remove the snapshot whether or not saving worked.
@@ -312,11 +327,15 @@ fn save(world: &mut World, caller: Entity, name: &str) -> Result<PathBuf, SaveEr
     world.remove_resource::<SavedGlobals>();
     world.remove_resource::<SavedLevel>();
 
-    let serialized = result?;
+    let SavedWorld(saved) = result?;
 
+    let registry = world.resource::<AppTypeRegistry>().clone();
     let asset_server = world.resource::<AssetServer>().clone();
     let task_path = path.clone();
     let task = IoTaskPool::get().spawn(async move {
+        let serialized =
+            saved.serialize(&registry.read()).map_err(|source| SaveError::Serialize { source })?;
+
         let source = asset_server
             .get_source(AssetSourceId::Default)
             .map_err(|e| SaveError::NoWriter { message: e.to_string() })?;
@@ -324,28 +343,27 @@ fn save(world: &mut World, caller: Entity, name: &str) -> Result<PathBuf, SaveEr
         writer
             .write_bytes(&task_path, serialized.as_bytes())
             .await
-            .map_err(|source| SaveError::Write { path: task_path.clone(), source })?;
-        Ok(task_path)
+            .map_err(|source| SaveError::Write { path: task_path, source })
     });
-    world.resource_mut::<SaveWrites>().0.push((caller, task));
+    world.resource_mut::<SaveWrites>().0.push(SaveWrite { caller, path: path.clone(), task });
 
     Ok(path)
 }
 
-fn on_saved(saved: On<Saved>, registry: Res<AppTypeRegistry>, mut commands: Commands) {
-    let serialized = saved.world.serialize(&registry.read());
-    commands.insert_resource(Serialized(serialized));
+/// Takes the snapshot that `moonshine-save` made, to be serialized in the background.
+fn on_saved(mut saved: On<Saved>, mut commands: Commands) {
+    commands.insert_resource(SavedWorld(std::mem::take(&mut saved.world)));
 }
 
 /// Reports the saves that have finished writing.
 fn finish_save_writes(mut writes: ResMut<SaveWrites>, mut prints: MessageWriter<ConsolePrint>) {
-    writes.0.retain_mut(|(caller, task)| {
+    writes.0.retain_mut(|SaveWrite { caller, path, task }| {
         let Some(result) = check_ready(task) else {
             return true;
         };
 
         let message = match result {
-            Ok(path) => {
+            Ok(()) => {
                 info!("Saved game to {}", path.display());
                 format!("Saved game to {}", path.display())
             }

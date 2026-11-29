@@ -3,15 +3,23 @@
 //! The console core (command execution, line editing, output buffering) lives in
 //! [`crate::common::console`].
 
-use std::{collections::BTreeMap, ops::Range, time::Duration};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    ops::Range,
+    time::Duration,
+};
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use bevy_mod_commands::{Cmd, CmdRegistry, CommandOutput, OutputType};
+use bevy_mod_commands::{Cmd, CommandOutput, CvarCache, CvarCacheExt as _, OutputType, Registry};
 use seismon_utils::{QStr, QString};
+use serde::Deserialize;
 
 use crate::{
-    client::{ClientRoot, Connection, Disconnect, LocalServer, NewConnection, input::InputFocus},
+    client::{
+        ClientRoot, Connection, Disconnect, LocalServer, NewConnection, input::InputFocus,
+        text::AtlasText,
+    },
     common::{
         console::{
             ConsoleInput, ConsoleOutput, ConsolePrint, ConsoleText, SeismonConsoleCorePlugin,
@@ -40,6 +48,7 @@ impl Plugin for SeismonConsoleRenderPlugin {
         }
 
         app.add_plugins(SeismonConsoleCorePlugin::new())
+            .cache_cvars::<ClientRoot, ConsoleVars>()
             .add_message::<ForwardToServer>()
             .init_resource::<ConsoleOutput>()
             .insert_resource(ConsoleInput::new(Default::default()).unwrap())
@@ -62,16 +71,14 @@ impl Plugin for SeismonConsoleRenderPlugin {
                 (
                     systems::update_render_console,
                     systems::write_alert,
-                    (systems::write_console_out, systems::write_center_print)
-                        .run_if(resource_changed::<RenderConsoleOutput>),
+                    // Every frame, as the console may have been opened or resized.
+                    systems::write_console_out.after(systems::update_render_console),
+                    systems::write_center_print.run_if(resource_changed::<RenderConsoleOutput>),
                     systems::write_console_in.run_if(resource_changed::<RenderConsoleInput>),
                     systems::update_console_visibility.run_if(state_changed::<InputFocus>),
                 ),
             )
-            .add_systems(
-                PostUpdate,
-                (systems::write_command_output, systems::forward_to_server),
-            );
+            .add_systems(PostUpdate, (systems::write_command_output, systems::forward_to_server));
     }
 }
 
@@ -133,8 +140,56 @@ pub struct RenderConsoleInput {
 
 #[derive(Resource, Default)]
 pub struct RenderConsoleOutput {
+    /// The most recent prints, for alerts.
     text_chunks: BTreeMap<Timestamp, ConsoleText>,
+    /// The lines shown in the console.
+    scrollback: Scrollback,
     center_print: (Timestamp, QString),
+}
+
+/// The most recent lines printed to the console.
+#[derive(Default)]
+struct Scrollback {
+    lines: VecDeque<Vec<u8>>,
+    /// The ID of the first line in `lines`. Lines are numbered in the order they were started.
+    first_id: u64,
+    /// Whether the last line is still to be ended, so the next print continues it.
+    open: bool,
+}
+
+impl Scrollback {
+    fn push(&mut self, text: &[u8]) {
+        for part in text.split_inclusive(|&b| b == b'\n') {
+            let (part, ended) = match part.strip_suffix(b"\n") {
+                Some(part) => (part, true),
+                None => (part, false),
+            };
+
+            match self.lines.back_mut() {
+                Some(line) if self.open => line.extend_from_slice(part),
+                _ => self.lines.push_back(part.to_vec()),
+            }
+            self.open = !ended;
+        }
+    }
+
+    /// Drops the oldest lines until there are at most `max_lines`.
+    fn truncate(&mut self, max_lines: usize) {
+        while self.lines.len() > max_lines {
+            self.lines.pop_front();
+            self.first_id += 1;
+        }
+    }
+
+    /// One more than the ID of the last line.
+    fn end_id(&self) -> u64 {
+        self.first_id + self.lines.len() as u64
+    }
+
+    fn get(&self, id: u64) -> Option<&[u8]> {
+        let index = usize::try_from(id.checked_sub(self.first_id)?).ok()?;
+        self.lines.get(index).map(Vec::as_slice)
+    }
 }
 
 impl RenderConsoleOutput {
@@ -165,6 +220,15 @@ impl RenderConsoleOutput {
     }
 }
 
+/// The cvars that control the console and center prints.
+#[derive(Deserialize, Clone, Copy)]
+struct ConsoleVars {
+    scr_centertime: f32,
+    con_scrollback: usize,
+}
+
+const DEFAULT_SCROLLBACK: usize = 1024;
+
 #[derive(Component, Default)]
 struct AlertOutput {
     // Semantically this is an inclusive range, but `RangeInclusive` does not implement `Default`
@@ -189,6 +253,21 @@ struct ConsoleUi;
 #[derive(Component)]
 struct ConsoleTextOutputUi;
 
+/// The scrollback lines that have UI entities, which are only those that can be seen.
+#[derive(Component)]
+struct ConsoleLines {
+    /// How the lines look. Its text is unused.
+    style: AtlasText,
+    lines: VecDeque<ConsoleLine>,
+}
+
+struct ConsoleLine {
+    id: u64,
+    /// The length of the line's text. Lines are only ever appended to.
+    len: usize,
+    entity: Entity,
+}
+
 #[derive(Component)]
 struct ConsoleTextCenterPrintUi;
 
@@ -196,12 +275,14 @@ struct ConsoleTextCenterPrintUi;
 struct ConsoleTextInputUi;
 
 mod systems {
-    use crate::client::text::AtlasText;
+    use bevy::ui::ComputedNode;
+
+    use crate::client::text::{fill_line, spawn_line};
 
     use super::*;
 
     pub mod startup {
-        use crate::client::text::{AtlasText, Conchars};
+        use crate::client::text::Conchars;
 
         use super::*;
 
@@ -289,14 +370,22 @@ mod systems {
                         },
                         children![
                             (
-                                Node { flex_direction: FlexDirection::Column, ..default() },
-                                AtlasText {
-                                    text: "".into(),
-                                    image: conchars.image.clone().into(),
-                                    layout: conchars.layout.clone(),
-                                    glyph_size: conchars.glyph_size.into(),
-                                    line_padding: UiRect { top: Val::Px(4.), ..default() },
-                                    justify: JustifyContent::FlexStart,
+                                // The margin leaves a blank line above the input line.
+                                Node {
+                                    flex_direction: FlexDirection::Column,
+                                    margin: UiRect::bottom(conchars.glyph_size[1]),
+                                    ..default()
+                                },
+                                ConsoleLines {
+                                    style: AtlasText {
+                                        text: "".into(),
+                                        image: conchars.image.clone().into(),
+                                        layout: conchars.layout.clone(),
+                                        glyph_size: conchars.glyph_size.into(),
+                                        line_padding: UiRect { top: Val::Px(4.), ..default() },
+                                        justify: JustifyContent::FlexStart,
+                                    },
+                                    lines: default(),
                                 },
                                 ConsoleTextOutputUi,
                             ),
@@ -387,17 +476,16 @@ mod systems {
         console_in: Res<ConsoleInput>,
         mut render_in: ResMut<RenderConsoleInput>,
         time: Res<Time<Real>>,
-        client: Single<Entity, With<ClientRoot>>,
-        registries: CmdRegistry,
+        client: Single<(&Registry, &CvarCache<ConsoleVars>), With<ClientRoot>>,
     ) {
         if let Some(center) = console_out.drain_center_print() {
             render_out.center_print = center;
         }
 
-        let center_time = registries
-            .get(*client)
-            .and_then(|registry| registry.read_cvar::<f32>("scr_centertime").ok())
-            .unwrap_or(2.);
+        let (registry, vars) = *client;
+        let (center_time, max_lines) = vars
+            .read(registry)
+            .map_or((2., DEFAULT_SCROLLBACK), |vars| (vars.scr_centertime, vars.con_scrollback));
         if !render_out.center_print.1.is_empty()
             && millis_i64(time.elapsed())
                 > (render_out.center_print.0.timestamp + (center_time * 1000.) as i64)
@@ -407,7 +495,16 @@ mod systems {
 
         let new_text = console_out.drain_unwritten();
         if new_text.len() > 0 {
-            render_out.text_chunks.extend(new_text);
+            let render_out = &mut *render_out;
+            for (timestamp, chunk) in new_text {
+                render_out.scrollback.push(&chunk.text.raw);
+                render_out.text_chunks.insert(timestamp, chunk);
+            }
+
+            render_out.scrollback.truncate(max_lines);
+            while render_out.text_chunks.len() > max_lines {
+                render_out.text_chunks.pop_first();
+            }
         }
 
         if !itertools::equal(render_in.cur_text.chars(), console_in.get_text()) {
@@ -416,18 +513,71 @@ mod systems {
         }
     }
 
+    /// Keeps UI entities for the lines of scrollback that fit on screen, while the console is
+    /// shown.
     pub fn write_console_out(
+        mut commands: Commands,
         console_out: Res<RenderConsoleOutput>,
-        mut out_ui: Query<&mut AtlasText, With<ConsoleTextOutputUi>>,
+        console_ui: Query<(&Visibility, &ComputedNode), With<ConsoleUi>>,
+        mut out_ui: Query<(Entity, &mut ConsoleLines), With<ConsoleTextOutputUi>>,
     ) {
-        for mut text in out_ui.iter_mut() {
-            // TODO: Write only extra lines
-            if !text.text.is_empty() {
-                text.text.clear();
+        let Ok((visibility, console_node)) = console_ui.single() else {
+            return;
+        };
+        if *visibility == Visibility::Hidden {
+            return;
+        }
+
+        let height = console_node.size().y * console_node.inverse_scale_factor();
+        let scrollback = &console_out.scrollback;
+        let end = scrollback.end_id();
+
+        for (entity, mut out) in &mut out_ui {
+            let (Val::Px(glyph_height), Val::Px(padding)) =
+                (out.style.glyph_size.1, out.style.line_padding.top)
+            else {
+                continue;
+            };
+            // Plus one for the partially visible line at the top.
+            let max_visible = (height / (glyph_height + padding)).ceil() as u64 + 1;
+            let first = end.saturating_sub(max_visible).max(scrollback.first_id);
+
+            // Don't mark the component as changed unless the lines are.
+            let first_shown = out.lines.front().map_or(end, |line| line.id);
+            let last_up_to_date = out.lines.back().is_none_or(|line| {
+                line.id + 1 == end
+                    && scrollback.get(line.id).is_some_and(|text| text.len() == line.len)
+            });
+            if first_shown == first && last_up_to_date {
+                continue;
             }
 
-            for line in console_out.text_chunks.values() {
-                text.text.push_bytes(&*line.text);
+            let out = &mut *out;
+
+            // If the console grew, earlier lines are needed, so start again.
+            let restart = first_shown > first;
+            while out.lines.front().is_some_and(|line| restart || line.id < first) {
+                let line = out.lines.pop_front().expect("Checked above");
+                commands.entity(line.entity).despawn();
+            }
+
+            // The last line may have been appended to.
+            if let Some(back) = out.lines.back_mut()
+                && let Some(text) = scrollback.get(back.id)
+                && text.len() != back.len
+            {
+                fill_line(&mut commands, back.entity, &out.style, text);
+                back.len = text.len();
+            }
+
+            let next = out.lines.back().map_or(first, |line| line.id + 1);
+            for id in next..end {
+                let Some(text) = scrollback.get(id) else {
+                    continue;
+                };
+                let line = spawn_line(&mut commands, entity, &out.style);
+                fill_line(&mut commands, line, &out.style, text);
+                out.lines.push_back(ConsoleLine { id, len: text.len(), entity: line });
             }
         }
     }
@@ -525,4 +675,47 @@ pub fn string_cmd_message(cmd: &str) -> ClientMessage {
     let _ = ClientCmd::StringCmd { cmd: cmd.to_owned().into() }.serialize(&mut bytes);
 
     ClientMessage { client_id: 0, packet: bytes.into(), kind: MessageKind::Reliable }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(scrollback: &Scrollback) -> Vec<&str> {
+        (scrollback.first_id..scrollback.end_id())
+            .map(|id| str::from_utf8(scrollback.get(id).unwrap()).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn scrollback_joins_partial_lines() {
+        let mut scrollback = Scrollback::default();
+        scrollback.push(b"one\ntw");
+        assert_eq!(lines(&scrollback), ["one", "tw"]);
+        scrollback.push(b"o\n\n");
+        assert_eq!(lines(&scrollback), ["one", "two", ""]);
+        scrollback.push(b"");
+        scrollback.push(b"three\n");
+        assert_eq!(lines(&scrollback), ["one", "two", "", "three"]);
+    }
+
+    #[test]
+    fn scrollback_is_capped_and_keeps_line_ids() {
+        let mut scrollback = Scrollback::default();
+        scrollback.push(b"a\nb\nc\nd");
+        scrollback.truncate(2);
+        assert_eq!(lines(&scrollback), ["c", "d"]);
+        assert_eq!((scrollback.first_id, scrollback.end_id()), (2, 4));
+        assert_eq!(scrollback.get(1), None);
+
+        // The last line is still open.
+        scrollback.push(b"!\ne\n");
+        scrollback.truncate(2);
+        assert_eq!(lines(&scrollback), ["d!", "e"]);
+        assert_eq!((scrollback.first_id, scrollback.end_id()), (3, 5));
+
+        scrollback.truncate(0);
+        assert_eq!(lines(&scrollback), [] as [&str; 0]);
+        assert_eq!(scrollback.first_id, 5);
+    }
 }

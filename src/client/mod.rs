@@ -72,7 +72,9 @@ use bevy::{
     window::PrimaryWindow,
 };
 use bevy_mod_billboard::plugin::BillboardPlugin;
-use bevy_mod_commands::{Cmd, CommandsSystems, ConsoleError, PendingCommands, RunCmd};
+use bevy_mod_commands::{
+    Cmd, CommandsSystems, ConsoleError, CvarCache, CvarCacheExt as _, PendingCommands, RunCmd,
+};
 use bevy_trenchbroom::{TrenchBroomPlugins, config::WriteTrenchBroomConfigOnStartPlugin};
 use input::InputFocus;
 use menu::Menu;
@@ -105,6 +107,7 @@ pub struct SeismonClientPlugin<
 /// The local client's state. Holds the client's [`Registry`](bevy_mod_commands::Registry) and
 /// the [`PendingCommands`] queue that its console, key bindings and menus run commands on.
 #[derive(Component, Debug, Default)]
+#[require(input::MouseDelta)]
 pub struct ClientRoot;
 
 /// A server that the client hosts, e.g. a listen server.
@@ -339,6 +342,7 @@ where
             .add_message::<Impulse>()
             // TODO: Extract to HUD plugin
             .add_observer(observers::apply_render_layers_to_children)
+            .add_observer(observers::disable_late_instances)
             .add_systems(Startup, self::loading_screen::init_loading_screen)
             .add_systems(
                 Last,
@@ -460,6 +464,14 @@ where
                     .disable::<WriteTrenchBroomConfigOnStartPlugin>(),
             )
             .add_plugins(BillboardPlugin);
+
+        // Before the client is spawned below.
+        app.cache_cvars::<ClientRoot, MoveVars>()
+            .cache_cvars::<ClientRoot, view::MouseVars>()
+            .cache_cvars::<ClientRoot, view::BobVars>()
+            .cache_cvars::<ClientRoot, view::RollVars>()
+            .cache_cvars::<ClientRoot, view::KickVars>()
+            .cache_cvars::<ClientRoot, view::IdleVars>();
 
         // `cfg!(..)` instead of `#[cfg(..)]` so that it's not marked unused.
         if cfg!(feature = "color-shift") {
@@ -991,9 +1003,10 @@ mod observers {
     use bevy::{
         camera::visibility::RenderLayers,
         ecs::{
+            entity_disabling::Disabled,
             hierarchy::Children,
             observer::On,
-            query::Without,
+            query::{With, Without},
             system::{Commands, Query},
         },
         transform::components::Transform,
@@ -1017,6 +1030,18 @@ mod observers {
             }
         });
     }
+
+    /// Disables a scene that only became ready after its entity was disabled, which only disabled
+    /// the children that it had then.
+    pub fn disable_late_instances(
+        trigger: On<WorldInstanceReady>,
+        mut commands: Commands,
+        disabled: Query<(), With<Disabled>>,
+    ) {
+        if disabled.contains(trigger.entity) {
+            commands.entity(trigger.entity).insert_recursive::<Children>(Disabled);
+        }
+    }
 }
 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -1034,7 +1059,7 @@ mod systems {
     use common::net::MessageKind;
 
     use crate::{
-        client::{state::Worldspawn, view::MouseVars},
+        client::{input::MouseDelta, state::Worldspawn, view::MouseVars},
         common::net::ButtonFlags,
     };
 
@@ -1142,17 +1167,27 @@ mod systems {
         registry: Single<&Registry, With<ClientRoot>>,
         focus: Res<State<InputFocus>>,
     ) {
-        if *focus == InputFocus::Game && registry.is_pressed("mlook") {
-            cursor_options.grab_mode = CursorGrabMode::Locked;
-            cursor_options.visible = false;
+        let (grab_mode, visible) = if *focus == InputFocus::Game && registry.is_pressed("mlook") {
+            (CursorGrabMode::Locked, false)
         } else {
-            cursor_options.grab_mode = CursorGrabMode::None;
-            cursor_options.visible = true;
+            (CursorGrabMode::None, true)
+        };
+
+        // This runs often, so only mark the options as changed when they are.
+        if cursor_options.grab_mode != grab_mode {
+            cursor_options.grab_mode = grab_mode;
+        }
+        if cursor_options.visible != visible {
+            cursor_options.visible = visible;
         }
     }
 
+    #[expect(clippy::type_complexity)]
     pub fn send_input_to_server(
-        registry: Single<&Registry, With<ClientRoot>>,
+        client: Single<
+            (&Registry, &CvarCache<MoveVars>, &CvarCache<MouseVars>, &MouseDelta),
+            With<ClientRoot>,
+        >,
         mut conn: ResMut<Connection>,
         frame_time: Res<Time<Virtual>>,
         mut client_events: MessageWriter<ClientMessage>,
@@ -1165,6 +1200,7 @@ mod systems {
             look_angles: &mut QAngles,
             move_vars: MoveVars,
             mouse_vars: MouseVars,
+            mouse_delta: Vec2,
             impulse: Option<u8>,
         ) -> Option<ClientCmd> {
             let mlook = registry.is_pressed("mlook");
@@ -1211,19 +1247,12 @@ mod systems {
             if mlook {
                 let pitch_factor = mouse_vars.pitch_factor * mouse_vars.sensitivity;
                 let yaw_factor = mouse_vars.yaw_factor * mouse_vars.sensitivity;
-                match registry.read_cvar::<Vec2>("mousedelta") {
-                    Ok(mouse_move) => {
-                        let mouse_move = mouse_move * Vec2::new(yaw_factor, pitch_factor);
-                        look_angles.yaw_deg -= mouse_move.x;
-                        look_angles.pitch_deg += mouse_move.y;
+                let mouse_move = mouse_delta * Vec2::new(yaw_factor, pitch_factor);
+                look_angles.yaw_deg -= mouse_move.x;
+                look_angles.pitch_deg += mouse_move.y;
 
-                        look_angles.yaw_deg %= 360.;
-                        look_angles.pitch_deg = look_angles.pitch_deg.clamp(-90., 90.);
-                    }
-                    Err(e) => {
-                        error!("Could not read mouse delta: {e}");
-                    }
-                }
+                look_angles.yaw_deg %= 360.;
+                look_angles.pitch_deg = look_angles.pitch_deg.clamp(-90., 90.);
             }
 
             Some(ClientCmd::Move {
@@ -1248,8 +1277,9 @@ mod systems {
         };
 
         // TODO: Error handling
-        let move_vars: MoveVars = registry.read_cvars().unwrap();
-        let mouse_vars: MouseVars = registry.read_cvars().unwrap();
+        let (registry, move_vars, mouse_vars, &MouseDelta(mouse_delta)) = *client;
+        let move_vars = move_vars.read(registry).unwrap();
+        let mouse_vars = mouse_vars.read(registry).unwrap();
 
         let impulse = impulses.read().map(|i| i.0).reduce(|a, b| a | b);
 
@@ -1264,11 +1294,12 @@ mod systems {
         };
 
         let Some(move_cmd) = handle_input(
-            &registry,
+            registry,
             frame_time.delta(),
             look_angles,
             move_vars,
             mouse_vars,
+            mouse_delta,
             impulse,
         ) else {
             return Ok(());
@@ -1309,7 +1340,10 @@ mod systems {
             let QAngles { pitch_deg, yaw_deg, roll_deg } = state.look_angles;
             let angles: QAngles = [-pitch_deg, yaw_deg, roll_deg].into();
 
-            transform.rotation = angles.into();
+            let rotation = angles.into();
+            if transform.rotation != rotation {
+                transform.rotation = rotation;
+            }
         }
     }
 
@@ -1520,6 +1554,12 @@ mod systems {
                     break S::Maintain;
                 };
 
+                // Entity updates are applied in batches, which must be applied before any command
+                // that comes after them.
+                if !matches!(cmd, ServerCmd::FastUpdate(..)) {
+                    ctx.flush_entity_updates();
+                }
+
                 if !matches!(
                     cmd,
                     ServerCmd::FastUpdate(..) | ServerCmd::Time { .. } | ServerCmd::PlayerData(..)
@@ -1534,8 +1574,8 @@ mod systems {
                 {
                     state.mark_entity_alive(ent_id);
                     // TODO: This seems wrong.
-                    if let Some(entity) = state.server_entity_to_client_entity.get(&ent_id) {
-                        ctx.commands.entity(*entity).remove_recursive::<Children, Disabled>();
+                    if let Some(entity) = state.enable_entity(ent_id) {
+                        ctx.commands.entity(entity).remove_recursive::<Children, Disabled>();
                     }
                 }
 
@@ -1677,6 +1717,7 @@ mod systems {
                 }
             };
 
+            ctx.flush_entity_updates();
             pending_messages.extend(server_cmds);
 
             Ok(status)

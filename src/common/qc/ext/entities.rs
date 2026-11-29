@@ -159,7 +159,7 @@ fn put_field_string(
     name: &str,
     s: &[u8],
 ) -> Result<bool, InteropError> {
-    let Some(kind) = ctx.storage.field_kind(ctx.world, name) else {
+    let Some(kind) = ctx.storage.field(ctx.world, name).map(|field| field.kind) else {
         return Ok(false);
     };
     match parse_value(ctx, kind, s)? {
@@ -175,7 +175,7 @@ fn put_field_string(
 pub fn copy_fields(ctx: &mut QcVmCtx<'_>, from: Entity, to: Entity) -> Result<(), InteropError> {
     let names = ctx.schema()?.fields.iter().map(|field| field.name.clone()).collect::<Vec<_>>();
     for name in names {
-        if ctx.storage.field_kind(ctx.world, &name).is_none() {
+        if ctx.storage.field(ctx.world, &name).is_none() {
             continue;
         }
         let value = ctx.get_field(from, &name)?;
@@ -359,7 +359,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
             let Some((name, _, kind)) = field_def(ctx, index)? else {
                 return Ok(V(QcString::null()));
             };
-            if ctx.storage.field_kind(ctx.world, &name).is_none() {
+            if ctx.storage.field(ctx.world, &name).is_none() {
                 return Ok(V(QcString::null()));
             }
             let value = ctx.get_field(entity, &name)?;

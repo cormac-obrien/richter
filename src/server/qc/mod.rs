@@ -17,13 +17,16 @@ use bevy_mod_scripting::bindings::InteropError;
 pub use bevy_mod_scripting_qcvm::QcScriptingPlugin;
 use bevy_mod_scripting_qcvm::{
     QcVmConfig,
-    qcvm::{MissingArguments, Type, VmOptions},
+    qcvm::{MissingArguments, VmOptions},
 };
 use qcvm_defs_quake1::Quake1;
 
 pub use crate::common::qc::is_storable;
 use crate::common::{
-    qc::{QcStorage, QcStorageImpl, SsqcBuiltins, add_core_plugin, storage},
+    qc::{
+        QcStorage, QcStorageImpl, SsqcBuiltins, add_core_plugin,
+        storage::{self, QcHandle},
+    },
     script::{self, ScriptFn},
 };
 
@@ -108,12 +111,12 @@ fn server_error(error: ServerError) -> InteropError {
 pub struct ServerQcStorage;
 
 impl QcStorageImpl for ServerQcStorage {
-    fn field_kind(&self, world: &World, name: &str) -> Option<Type> {
-        world.get_resource::<QcTables>()?.fields.kind(name)
+    fn field(&self, world: &World, name: &str) -> Option<QcHandle> {
+        world.get_resource::<QcTables>()?.fields.handle(name)
     }
 
-    fn global_kind(&self, world: &World, name: &str) -> Option<Type> {
-        world.get_resource::<QcTables>()?.globals.kind(name)
+    fn global(&self, world: &World, name: &str) -> Option<QcHandle> {
+        world.get_resource::<QcTables>()?.globals.handle(name)
     }
 
     fn field_name(&self, world: &World, offset: u16) -> Option<String> {
@@ -124,36 +127,36 @@ impl QcStorageImpl for ServerQcStorage {
         &self,
         world: &World,
         entity: Entity,
-        name: &str,
+        field: QcHandle,
     ) -> Result<QcValue, InteropError> {
-        tables(world)?.fields.get(world, entity, name).map_err(field_error)
+        tables(world)?.fields.get_by(world, entity, field).map_err(field_error)
     }
 
     fn set_field(
         &self,
         world: &mut World,
         entity: Entity,
-        name: &str,
+        field: QcHandle,
         value: QcValue,
     ) -> Result<(), InteropError> {
         let fields = tables(world)?.fields.clone();
-        fields.set(world, entity, name, value).map_err(field_error)
+        fields.set_by(world, entity, field, value).map_err(field_error)
     }
 
-    fn get_global(&self, world: &World, name: &str) -> Result<QcValue, InteropError> {
+    fn get_global(&self, world: &World, global: QcHandle) -> Result<QcValue, InteropError> {
         let tables = tables(world)?;
-        tables.globals.get(world, tables.worldspawn, name).map_err(field_error)
+        tables.globals.get_by(world, tables.worldspawn, global).map_err(field_error)
     }
 
     fn set_global(
         &self,
         world: &mut World,
-        name: &str,
+        global: QcHandle,
         value: QcValue,
     ) -> Result<(), InteropError> {
         let tables = tables(world)?;
         let (globals, worldspawn) = (tables.globals.clone(), tables.worldspawn);
-        globals.set(world, worldspawn, name, value).map_err(field_error)
+        globals.set_by(world, worldspawn, global, value).map_err(field_error)
     }
 
     fn edict(&self, world: &World, entity: Entity) -> Option<usize> {

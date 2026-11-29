@@ -21,8 +21,8 @@ pub use self::host::HostRequest;
 use std::time::Duration;
 
 use bevy_mod_commands::{
-    Cmd, CmdName, CommandOutput, OutputType, PendingCommands, Registry, RunCmd, UnhandledCmd,
-    registry_entity,
+    Cmd, CmdName, CommandOutput, ConsoleError, CvarCache, CvarCacheExt as _, OutputType,
+    PendingCommands, Registry, RunCmd, UnhandledCmd, registry_entity,
 };
 use bevy_mod_scripting::asset::ScriptAsset;
 use bevy_mod_scripting_qcvm::{QcOwnedBy, QcString};
@@ -62,7 +62,7 @@ use bevy_trenchbroom::bsp::Bsp;
 use crate::common::shared_asset::{Shared, SharedAssetPlugin};
 use hashbrown::HashMap;
 use seismon_utils::{QAngles, QString, duration_to_f32};
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use snafu::{Backtrace, Report};
 
 use crate::common::net::SignOnStage;
@@ -178,6 +178,10 @@ impl Plugin for SeismonServerPlugin {
         qc::build(app);
 
         clock::build(app);
+
+        app.cache_cvars::<Server, ServerVars>()
+            .cache_cvars::<Server, PlayerVars>()
+            .cache_cvars::<Server, PauseVars>();
 
         app.init_resource::<ClientMessageQueue>()
             .add_systems(
@@ -651,6 +655,25 @@ pub struct PlayerVars {
     pub edge_friction: f32,
 }
 
+/// Whether the server is paused.
+#[derive(Copy, Clone, Deserialize)]
+struct PauseVars {
+    #[serde(rename(deserialize = "sv_paused"))]
+    paused: u8,
+}
+
+/// Reads `T` from the cvars of `server`, from its [`CvarCache`] if it has one.
+fn cached_cvars<T>(world: &World, server: Entity) -> Result<T, ConsoleError>
+where
+    T: DeserializeOwned + Clone + Send + Sync + 'static,
+{
+    let registry = server_registry(world, server);
+    match world.get::<CvarCache<T>>(server) {
+        Some(cache) => cache.read(registry),
+        None => registry.read_cvars(),
+    }
+}
+
 /// Returns the factor to scale a player's velocity by after applying `friction` for `dt` seconds
 /// at horizontal speed `speed`, as in Quake's `SV_UserFriction`.
 ///
@@ -930,7 +953,11 @@ impl<'w> ServerCtx<'w> {
     }
 
     pub fn server_vars(&self) -> Result<ServerVars, ServerError> {
-        Ok(self.registry().read_cvars()?)
+        Ok(cached_cvars(self.world, self.server())?)
+    }
+
+    pub fn player_vars(&self) -> Result<PlayerVars, ServerError> {
+        Ok(cached_cvars(self.world, self.server())?)
     }
 
     pub fn point_contents_raw(&self, point: Vec3) -> BspLeafContents {
@@ -1657,8 +1684,10 @@ pub mod systems {
         init_globals(world, &schema, worldspawn, &globals);
         let qc_entity_component = world.register_component::<QcEntity>();
         let qc_worldspawn_component = world.register_component::<QcWorldspawn>();
+        let fields = QcFieldTable::new(&schema.fields, worldspawn);
         world.insert_resource(QcTables {
-            fields: Arc::new(QcFieldTable::new(&schema.fields, worldspawn)),
+            gravity: fields.handle("gravity"),
+            fields: Arc::new(fields),
             globals: Arc::new(globals),
             worldspawn,
             qc_entity_component,
@@ -1790,11 +1819,17 @@ pub mod systems {
         Ok(())
     }
 
-    pub fn server_update(world: &mut World, mut unsent_entity_cache: Local<Vec<(u16, Entity)>>) {
+    pub fn server_update(
+        world: &mut World,
+        // Kept between updates so that their allocations are reused.
+        mut entity_cache: Local<Vec<(u16, Entity)>>,
+        mut packet: Local<Vec<u8>>,
+        mut spare_baseline: Local<Box<BitSet>>,
+    ) {
         {
             let session = world.resource::<Session>();
             if session.loading()
-                || server_registry(world, session.server).read_cvar::<u8>("sv_paused").unwrap() != 0
+                || cached_cvars::<PauseVars>(world, session.server).unwrap().paused != 0
             {
                 return;
             }
@@ -1849,17 +1884,21 @@ pub mod systems {
         }
 
         for (client_id, client) in clients {
-            let mut packet = Vec::new();
+            packet.clear();
 
-            let (client_entity, mut sent_baseline) = {
+            // The set is swapped with the spare one while it's updated, and swapped back once
+            // the client has been written to.
+            let client_entity = {
                 let Some(mut client) = world.get_mut::<Client>(client) else {
                     continue;
                 };
                 let ClientSlotState::Active(active) = &mut client.state else {
                     continue;
                 };
-                (active.entity, std::mem::take(&mut active.sent_baseline))
+                std::mem::swap(&mut active.sent_baseline, &mut *spare_baseline);
+                active.entity
             };
+            let sent_baseline = &mut *spare_baseline;
 
             let mut ctx = ServerCtx::new(world);
 
@@ -1868,20 +1907,21 @@ pub mod systems {
                 packet.extend_from_slice(&messages);
             }
 
-            ServerCmd::Time { time: duration_to_f32(ctx.time()) }.serialize(&mut packet).unwrap();
+            ServerCmd::Time { time: duration_to_f32(ctx.time()) }.serialize(&mut *packet).unwrap();
 
-            unsent_entity_cache.extend(
+            entity_cache.clear();
+            entity_cache.extend(
                 ctx.edicts().iter().filter(|(edict, _)| !sent_baseline.contains(*edict as usize)),
             );
 
             // Only mark a baseline as sent once it has actually been written, so entities
             // which aren't networked yet (no model) get one when they become
             // networked.
-            for (edict, entity) in unsent_entity_cache.drain(..) {
+            for (edict, entity) in entity_cache.drain(..) {
                 if ctx.is_networked(entity)
                     && let Some(state) = ctx.entity_state(entity)
                 {
-                    state.spawn_baseline(edict as _).serialize(&mut packet).unwrap();
+                    state.spawn_baseline(edict as _).serialize(&mut *packet).unwrap();
                     // TODO: This is leftover from when we had `new_entities`, we need to
                     // reimplement it properly since this will break if we have multiple clients.
                     if let Some(mut baseline) = ctx.world.get_mut::<qc::fields::Baseline>(entity) {
@@ -1892,7 +1932,8 @@ pub mod systems {
             }
 
             // Skip world entity
-            for (edict, entity) in ctx.edicts().range(1..).collect::<Vec<_>>() {
+            entity_cache.extend(ctx.edicts().range(1..));
+            for (edict, entity) in entity_cache.drain(..) {
                 // Never send an update for an entity the client has no baseline for.
                 if !sent_baseline.contains(edict as usize) {
                     continue;
@@ -1917,7 +1958,7 @@ pub mod systems {
 
                 // We send a `FastUpdate` even if the update is empty, as the client
                 // will delete entities if it doesn't receive an update.
-                ServerCmd::FastUpdate(update).serialize(&mut packet).unwrap();
+                ServerCmd::FastUpdate(update).serialize(&mut *packet).unwrap();
             }
 
             if ctx.exists(client_entity)
@@ -1933,10 +1974,10 @@ pub mod systems {
             if let Some(mut client) = world.get_mut::<Client>(client)
                 && let ClientSlotState::Active(active) = &mut client.state
             {
-                active.sent_baseline = sent_baseline;
+                std::mem::swap(&mut active.sent_baseline, &mut *spare_baseline);
             }
 
-            world.write_message(ServerMessage { client_id, packet: packet.into() });
+            world.write_message(ServerMessage { client_id, packet: packet.as_slice().into() });
         }
 
         // Every client has been sent these now.

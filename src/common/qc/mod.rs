@@ -32,7 +32,7 @@ use bevy_mod_scripting_qcvm::{QcField, QcString, qcvm::Type};
 use crate::common::script::{self, ScriptSchema};
 
 pub use self::{
-    storage::{QcComponentIds, QcStorage, QcStorageImpl},
+    storage::{QcComponentIds, QcHandle, QcStorage, QcStorageImpl},
     value::QcValue,
 };
 
@@ -96,16 +96,26 @@ impl QcVmCtx<'_> {
         storage::entity_ref(self.world.resource::<QcComponentIds>(), entity)
     }
 
+    /// Looks up the entity field named `name`.
+    pub fn field(&self, name: &str) -> Result<QcHandle, InteropError> {
+        self.storage.field(self.world, name).ok_or_else(|| storage::no_such_field(name))
+    }
+
+    fn global(&self, name: &str) -> Result<QcHandle, InteropError> {
+        self.storage.global(self.world, name).ok_or_else(|| storage::no_such_field(name))
+    }
+
     pub fn get_global(&self, name: &str) -> Result<QcValue, InteropError> {
-        self.storage.get_global(self.world, name)
+        self.storage.get_global(self.world, self.global(name)?)
     }
 
     pub fn set_global(&mut self, name: &str, value: QcValue) -> Result<(), InteropError> {
-        self.storage.set_global(self.world, name, value)
+        let global = self.global(name)?;
+        self.storage.set_global(self.world, global, value)
     }
 
     pub fn get_field(&self, entity: Entity, name: &str) -> Result<QcValue, InteropError> {
-        self.storage.get_field(self.world, entity, name)
+        self.storage.get_field(self.world, entity, self.field(name)?)
     }
 
     pub fn set_field(
@@ -114,7 +124,8 @@ impl QcVmCtx<'_> {
         name: &str,
         value: QcValue,
     ) -> Result<(), InteropError> {
-        self.storage.set_field(self.world, entity, name, value)
+        let field = self.field(name)?;
+        self.storage.set_field(self.world, entity, field, value)
     }
 
     /// The entity whose console this VM belongs to: the parent of its root (e.g. the server, for

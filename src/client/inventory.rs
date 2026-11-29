@@ -13,7 +13,7 @@ use bevy::{
         query::With,
         reflect::ReflectComponent,
         relationship::RelationshipTarget as _,
-        system::{Command, In, Query},
+        system::{Command, Commands, In, Query},
     },
     image::Image,
     log::error,
@@ -218,32 +218,45 @@ impl Command for SetActiveWeaponByOrder {
     type Out = ();
 
     fn apply(self, world: &mut bevy::ecs::world::World) {
-        let mut weapons = world.query_filtered::<&Item, With<Weapon>>();
-        let maybe_active_weapon = world.get::<ActiveWeapon>(self.0);
+        fn set_active_weapon(
+            In(SetActiveWeaponByOrder(owner, order)): In<SetActiveWeaponByOrder>,
+            weapons: Query<&Item, With<Weapon>>,
+            owners: Query<(Option<&ActiveWeapon>, Option<&Inventory>)>,
+            mut commands: Commands,
+        ) {
+            let Ok((active, inventory)) = owners.get(owner) else {
+                return;
+            };
 
-        if let Some(ActiveWeapon(active)) = maybe_active_weapon
-            && let Ok(weapon) = weapons.get(world, *active)
-            && Some(weapon.order) == self.1
-        {
-            return;
-        }
+            if let Some(ActiveWeapon(active)) = active
+                && let Ok(weapon) = weapons.get(*active)
+                && Some(weapon.order) == order
+            {
+                return;
+            }
 
-        let new_active_weapon =
-            self.1.and_then(|order| {
-                world.get::<Inventory>(self.0)?.0.iter().copied().find(|item| {
-                    weapons.get(world, *item).is_ok_and(|weapon| weapon.order == order)
-                })
+            let new_active_weapon = order.and_then(|order| {
+                inventory?
+                    .0
+                    .iter()
+                    .copied()
+                    .find(|item| weapons.get(*item).is_ok_and(|weapon| weapon.order == order))
             });
 
-        match new_active_weapon {
-            Some(new_active_weapon) => {
-                world.entity_mut(self.0).insert(ActiveWeapon(new_active_weapon));
-            }
-            None => {
-                if world.get::<ActiveWeapon>(self.0).is_some() {
-                    world.entity_mut(self.0).remove::<ActiveWeapon>();
+            match new_active_weapon {
+                Some(new_active_weapon) => {
+                    commands.entity(owner).insert(ActiveWeapon(new_active_weapon));
+                }
+                None => {
+                    if active.is_some() {
+                        commands.entity(owner).remove::<ActiveWeapon>();
+                    }
                 }
             }
+        }
+
+        if let Err(e) = world.run_system_cached_with(set_active_weapon, self) {
+            error!("Could not set the active weapon: {e}");
         }
     }
 }

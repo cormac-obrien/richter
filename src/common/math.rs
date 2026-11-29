@@ -251,13 +251,13 @@ pub enum Axis {
     Z = 2,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Copy, Clone, Debug)]
 enum Alignment {
     Axis(Axis),
     Normal(Vec3),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Hyperplane {
     alignment: Alignment,
     dist: f32,

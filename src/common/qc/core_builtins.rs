@@ -231,10 +231,14 @@ fn find(
 
     debug!("Finding {} for field {name}", String::from_utf8_lossy(matching));
 
+    let Some(field) = ctx.storage.field(ctx.world, &name) else {
+        return Ok(ctx.root);
+    };
+
     let mut edict = ctx.storage.edict(ctx.world, start).unwrap_or_default();
     while let Some((next, ent)) = ctx.storage.next_edict(ctx.world, edict) {
         edict = next;
-        let Ok(QcValue::String(s)) = ctx.get_field(ent, &name) else {
+        let Ok(QcValue::String(s)) = ctx.storage.get_field(ctx.world, ent, field) else {
             debug!("No string field {} on {:?}", name, ent);
             continue;
         };
@@ -256,10 +260,15 @@ fn find_radius(
     // `SOLID_NOT`
     const SOLID_NOT: f32 = 0.;
 
-    let vector = |ctx: &QcVmCtx<'_>, ent, name| match ctx.get_field(ent, name)? {
-        QcValue::Vector(v) => Ok(v),
-        other => Err(qc_error(format!("findradius: {name} is not a vector: {other:?}"))),
-    };
+    let solid = ctx.field("solid")?;
+    let chain = ctx.field("chain")?;
+    let (origin, mins, maxs) = (ctx.field("origin")?, ctx.field("mins")?, ctx.field("maxs")?);
+
+    let vector =
+        |ctx: &QcVmCtx<'_>, ent, field| match ctx.storage.get_field(ctx.world, ent, field)? {
+            QcValue::Vector(v) => Ok(v),
+            other => Err(qc_error(format!("findradius: expected a vector, found {other:?}"))),
+        };
 
     let find_radius_sqr = find_radius.powi(2);
 
@@ -269,19 +278,18 @@ fn find_radius(
     while let Some((next, ent)) = ctx.storage.next_edict(ctx.world, edict) {
         edict = next;
 
-        if ctx.get_field(ent, "solid")? == QcValue::Float(SOLID_NOT) {
+        if ctx.storage.get_field(ctx.world, ent, solid)? == QcValue::Float(SOLID_NOT) {
             continue;
         }
 
-        let (origin, mins, maxs) =
-            (vector(ctx, ent, "origin")?, vector(ctx, ent, "mins")?, vector(ctx, ent, "maxs")?);
-        let ent_center = origin + (mins + maxs) / 2.;
+        let ent_center =
+            vector(ctx, ent, origin)? + (vector(ctx, ent, mins)? + vector(ctx, ent, maxs)?) / 2.;
         let diff = find_origin - ent_center;
         if diff.length_squared() > find_radius_sqr {
             continue;
         }
 
-        ctx.set_field(ent, "chain", QcValue::Entity(chain_end))?;
+        ctx.storage.set_field(ctx.world, ent, chain, QcValue::Entity(chain_end))?;
         chain_end = ent;
     }
 

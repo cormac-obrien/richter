@@ -33,6 +33,10 @@ impl Plugin for SeismonInputPlugin {
     }
 }
 
+/// How far the mouse moved this frame, on the client entity.
+#[derive(Component, Default, Debug, Clone, Copy, PartialEq)]
+pub struct MouseDelta(pub Vec2);
+
 // TODO: Turn this into a state instead of a resource
 #[derive(States, Default, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum InputFocus {
@@ -43,6 +47,8 @@ pub enum InputFocus {
 }
 
 pub mod systems {
+    use super::MouseDelta;
+
     use bevy::{
         ecs::message::MessageCursor,
         input::{
@@ -87,8 +93,8 @@ pub mod systems {
         }
     }
 
-    pub fn reset_mouse_delta(mut run_cmds: ClientCommands) {
-        run_cmds.write(Cmd("mousedelta".into(), Box::new(["#(0 0)".into()])));
+    pub fn reset_mouse_delta(mut mouse_delta: Single<&mut MouseDelta, With<ClientRoot>>) {
+        mouse_delta.0 = Vec2::ZERO;
     }
 
     /// The commands to run for `binding` when its input changes to `state`: the commands
@@ -132,6 +138,7 @@ pub mod systems {
         mut mouse_events: MessageReader<MouseMotion>,
         mut run_cmds: ClientCommands,
         input: Res<GameInput>,
+        mut mouse_delta: Single<&mut MouseDelta, With<ClientRoot>>,
     ) {
         for key in reader.reader.read(&keyboard_events) {
             // Ignore key-repeat events.
@@ -157,17 +164,7 @@ pub mod systems {
             }
         }
 
-        let mouse_total: Vec2 = mouse_events.read().map(|motion| motion.delta).sum();
-
-        let mouse_x = mouse_total.x;
-        let mouse_y = mouse_total.y;
-
-        match format!("mousedelta ({mouse_x} {mouse_y})").parse() {
-            Ok(cmd) => {
-                run_cmds.write(cmd);
-            }
-            Err(e) => error!("Invalid mouse movement: {mouse_total} ({e})"),
-        }
+        mouse_delta.0 = mouse_events.read().map(|motion| motion.delta).sum();
     }
 
     // TODO: Should use a proper input manager
