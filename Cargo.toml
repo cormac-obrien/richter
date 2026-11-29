@@ -1,6 +1,6 @@
 [package]
 name = "seismon"
-version = "0.3.0"
+version = "0.3.1"
 authors = [
     "Eira Fransham <eira.fransham@gmail.com>",
     "Cormac O'Brien <cormac@c-obrien.org>",
