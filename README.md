@@ -117,7 +117,7 @@ See [issues](https://github.com/eira-fransham/seismon/issues) for a reasonably-u
     - [x] Level intermissions
     - [x] On-screen messages
     - [x] Menus
-    - [ ] CSQC (client-side QuakeC)
+    - [ ] CSQC (client-side QuakeC) - implemented on the `csqc` branch, but needs to be cleaned up
 - Use Bevy libraries instead of hand-rolling code
   - [x] Use `bevy_seedling` for audio
   - [x] Use `bevy_hanabi` for particles
