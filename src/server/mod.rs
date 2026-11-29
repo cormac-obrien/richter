@@ -1719,7 +1719,7 @@ pub mod systems {
         world.insert_resource(LevelState::new(&pending.map_name, MAX_CLIENTS, &models));
 
         // generate world entity
-        let world_model_name = QcString::from(models[0].name());
+        let world_model_name = QcString::from(pending.map_name.as_str());
         world.insert_resource(LevelCollision::new(models));
         {
             let mut ctx = ServerCtx::new(world);
