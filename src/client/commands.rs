@@ -16,6 +16,7 @@ use super::{
     Connection, ConnectionStage, ConnectionTarget, DemoQueue, LocalServer, connect,
     console::ForwardCmds,
     input::InputFocus,
+    post_process::{Bonus, ColorShift, EmptyContentsShift},
     sound::{MixerMessage, MusicSource},
 };
 
@@ -456,57 +457,50 @@ pub fn register_commands(client: &mut EntityWorldMut) {
         }
     });
 
-    // #[derive(Parser)]
-    // #[command(name = "bf", about = "Flash the screen")]
-    // struct Bf;
+    #[derive(Parser)]
+    #[command(name = "bf", about = "Flash the screen")]
+    struct Bf;
 
-    // app.command(
-    //     move |In((_, Bf)): In<(Entity, Bf)>, conn: Option<ResMut<Connection>>| -> ExecResult {
-    //         const BF_DECAY: f32 = 100.;
+    client.command(
+        |In((_, Bf)): In<(Entity, Bf)>,
+         conn: Option<Res<Connection>>,
+         mut shifts: Query<&mut ColorShift<Bonus>>| {
+            let view = conn.and_then(|conn| conn.client_state.as_ref()?.view_entity());
 
-    //         if let Some(mut conn) = conn {
-    //             conn.client_state.color_shifts[ColorShiftCode::Bonus as usize] = ColorShift {
-    //                 dest_color: [215, 186, 69],
-    //                 density: 0.5,
-    //                 decay: BF_DECAY,
-    //             };
-    //         }
-    //         default()
-    //     },
-    // );
+            if let Some(mut shift) = view.and_then(|view| shifts.get_mut(view).ok()) {
+                *shift = ColorShift::new([215, 186, 69], 50.).with_decay(100.);
+            }
 
-    // #[derive(Parser, Debug, Copy, Clone)]
-    // #[command(name = "v_cshift", about = "Colored form of `bf`")]
-    // struct CShift {
-    //     r: f32,
-    //     g: f32,
-    //     b: f32,
-    //     #[arg(default_value_t = 1.)]
-    //     density: f32,
-    //     #[arg(default_value_t = 0.)]
-    //     decay: f32,
-    // }
+            ExecResult::default()
+        },
+    );
 
-    // app.command(
-    //     move |In(CShift {
-    //               r,
-    //               g,
-    //               b,
-    //               density,
-    //               decay,
-    //           }),
-    //           conn: Option<ResMut<Connection>>|
-    //           -> ExecResult {
-    //         if let Some(mut conn) = conn {
-    //             conn.client_state.color_shifts[ColorShiftCode::Custom as usize] = ColorShift {
-    //                 dest_color: [r, g, b].map(|v| v.clamp(0., u8::MAX as _) as u8),
-    //                 density: density / u8::MAX as f32,
-    //                 decay,
-    //             };
-    //         }
-    //         default()
-    //     },
-    // );
+    #[derive(Parser)]
+    #[command(name = "v_cshift", about = "Tint the screen while not in a liquid")]
+    struct CShift {
+        r: f32,
+        g: f32,
+        b: f32,
+        /// The strength of the tint, out of 255.
+        #[arg(default_value_t = 0.)]
+        density: f32,
+        /// How much `density` decreases per second.
+        #[arg(default_value_t = 0.)]
+        decay: f32,
+    }
+
+    client.command(
+        |In((caller, CShift { r, g, b, density, decay })): In<(Entity, CShift)>,
+         mut shifts: Query<&mut EmptyContentsShift>| {
+            if let Ok(mut shift) = shifts.get_mut(caller) {
+                let rgb = [r, g, b].map(|v| v.clamp(0., u8::MAX.into()) as u8);
+                let density = density.clamp(0., u8::MAX.into());
+                shift.0 = ColorShift::new(rgb, density).with_decay(decay);
+            }
+
+            ExecResult::default()
+        },
+    );
 
     #[derive(Parser)]
     #[command(name = "name", about = "Set the player name")]

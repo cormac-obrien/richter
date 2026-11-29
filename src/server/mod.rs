@@ -1062,13 +1062,37 @@ impl<'w> ServerCtx<'w> {
         self.render(entity).is_ok_and(|render| render.is_networked())
     }
 
-    /// Writes the messages describing the client's own entity: `SetAngle` (if QuakeC requested
-    /// it with `fixangle`) and `PlayerData`.
+    /// Writes `Damage` if QuakeC has recorded any damage taken by `ent_id` since the last call.
+    fn write_damage(&mut self, ent_id: Entity, packet: &mut Vec<u8>) -> Result<(), ServerError> {
+        let ai = self.ai(ent_id)?;
+        let (take, save, inflictor) = (ai.dmg_take, ai.dmg_save, ai.dmg_inflictor);
+        if take == 0. && save == 0. {
+            return Ok(());
+        }
+
+        // The inflictor may have been removed since dealing the damage.
+        let source = self
+            .phys(inflictor)
+            .map_or(Vec3::ZERO, |phys| phys.origin + 0.5 * (phys.mins + phys.maxs));
+
+        ServerCmd::Damage { armor: save as _, blood: take as _, source }.serialize(packet)?;
+
+        let mut ai = self.ai_mut(ent_id)?;
+        ai.dmg_take = 0.;
+        ai.dmg_save = 0.;
+
+        Ok(())
+    }
+
+    /// Writes the messages describing the client's own entity: `Damage` (if it took any),
+    /// `SetAngle` (if QuakeC requested it with `fixangle`) and `PlayerData`.
     fn write_client_data(
         &mut self,
         ent_id: Entity,
         packet: &mut Vec<u8>,
     ) -> Result<(), ServerError> {
+        self.write_damage(ent_id, packet)?;
+
         if self.player(ent_id)?.fixangle != 0. {
             ServerCmd::SetAngle { angles: self.phys(ent_id)?.angles.to_array().into() }
                 .serialize(packet)?;
@@ -2094,6 +2118,40 @@ mod tests {
         // In the air, the wish speed is capped at 30, but the acceleration uses the full wish speed.
         let vel = super::accelerate(Vec3::new(0., 300., 0.), Vec3::X, 30., 10. * DT * 320.);
         assert_eq!(vel, Vec3::new(30., 300., 0.));
+    }
+
+    #[test]
+    fn damage_is_sent_once() {
+        use super::qc::fields::{EntAi, EntPhysics, qc_entity_bundle};
+
+        let mut world = World::new();
+        let worldspawn = world.spawn_empty().id();
+        let player = world.spawn(qc_entity_bundle(worldspawn, 1)).id();
+        let inflictor = world.spawn(qc_entity_bundle(worldspawn, 2)).id();
+
+        let mut phys = world.get_mut::<EntPhysics>(inflictor).unwrap();
+        phys.origin = Vec3::new(10., 20., 30.);
+        phys.mins = Vec3::new(-16., -16., -24.);
+        phys.maxs = Vec3::new(16., 16., 40.);
+
+        let mut ai = world.get_mut::<EntAi>(player).unwrap();
+        ai.dmg_take = 12.;
+        ai.dmg_save = 5.;
+        ai.dmg_inflictor = inflictor;
+
+        let mut ctx = ServerCtx::new(&mut world);
+        let mut packet = Vec::new();
+        ctx.write_damage(player, &mut packet).unwrap();
+
+        let mut expected = Vec::new();
+        ServerCmd::Damage { armor: 5, blood: 12, source: Vec3::new(10., 20., 38.) }
+            .serialize(&mut expected)
+            .unwrap();
+        assert_eq!(packet, expected);
+
+        packet.clear();
+        ctx.write_damage(player, &mut packet).unwrap();
+        assert!(packet.is_empty());
     }
 
     #[test]

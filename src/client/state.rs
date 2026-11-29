@@ -8,7 +8,6 @@ use crate::{
         interpolation::{Next, NoInterpolation},
         inventory::{Armor, CurrentAmmo, Health},
         lightstyle::LightStyle,
-        post_process::{ColorShift, Powerup},
         systems::frame::{ViewEntities, ViewFor},
         view::{ViewEffects, capture_view_base},
     },
@@ -19,7 +18,6 @@ use crate::{
 use bevy::{
     asset::{AssetPath, AssetServer, Handle},
     camera::visibility::{RenderLayers, Visibility},
-    color::Color,
     ecs::{
         component::Component,
         entity::Entity,
@@ -28,7 +26,7 @@ use bevy::{
         query::{Has, With},
         reflect::ReflectComponent,
         relationship::RelationshipTarget as _,
-        system::{Commands, EntityCommands, In, ParallelCommands, Query, Res, ResMut},
+        system::{Commands, EntityCommands, In, Query, Res, ResMut},
     },
     log::*,
     math::{EulerRot, Quat, Vec3},
@@ -336,41 +334,13 @@ impl ClientState {
         self.server_entity_to_client_entity.get(&ent_id).copied()
     }
 
-    pub fn mark_entity_alive(&mut self, ent_id: u16) {
-        set_bit(&mut self.frame_keepalive, ent_id.into());
+    /// The local entity being viewed through (see `SetView`).
+    pub fn view_entity(&self) -> Option<Entity> {
+        self.server_entity_to_client_entity.get(&self.view?).copied()
     }
 
-    pub fn update_color_shifts(
-        mut players: Query<(Entity, &mut PlayerState)>,
-        commands: ParallelCommands,
-    ) {
-        players.par_iter_mut().for_each(|(player_ent, player)| {
-            let overlay = player
-                .items
-                .iter()
-                .find_map(|item_flag| {
-                    Some(match item_flag {
-                        ItemFlags::QUAD => {
-                            ColorShift::<Powerup>::new(Color::linear_rgb(0., 0., 1.), 0.3)
-                        }
-                        ItemFlags::SUIT => {
-                            ColorShift::<Powerup>::new(Color::linear_rgb(0., 1., 0.), 0.2)
-                        }
-                        ItemFlags::INVISIBILITY => {
-                            ColorShift::<Powerup>::new(Color::linear_rgb(0.4, 0.4, 0.4), 1.)
-                        }
-                        ItemFlags::INVULNERABILITY => {
-                            ColorShift::<Powerup>::new(Color::linear_rgb(1., 1., 0.), 0.3)
-                        }
-                        _ => return None,
-                    })
-                })
-                .unwrap_or_default();
-
-            commands.command_scope(|mut commands| {
-                commands.entity(player_ent).insert(overlay);
-            })
-        });
+    pub fn mark_entity_alive(&mut self, ent_id: u16) {
+        set_bit(&mut self.frame_keepalive, ent_id.into());
     }
 
     /// Spawn an entity with the given ID, also spawning any uninitialized

@@ -42,7 +42,7 @@ use crate::{
         hud::{HudIntermission, HudPlugin, IntermissionState, LevelStats},
         interpolation::{InterpolateApp, InterpolationSystems},
         inventory::InventoryPlugin,
-        post_process::ColorShiftPlugin,
+        post_process::{ColorShiftPlugin, ColorShiftVars, EmptyContentsShift},
         sound::{MusicPlayer, StartSound, StartStaticSound, StopSound},
         state::ClientState,
         text::Conchars,
@@ -452,6 +452,7 @@ where
             .add_plugins(HudPlugin::default())
             .add_plugins(ui::UiPlugin)
             .add_plugins(menu::render::MenuRenderPlugin)
+            .add_plugins(ColorShiftPlugin::default())
             .add_plugins(SeismonConsoleRenderPlugin)
             .add_plugins(SeismonSoundPlugin)
             .add_plugins(SeismonInputPlugin)
@@ -471,17 +472,14 @@ where
             .cache_cvars::<ClientRoot, view::BobVars>()
             .cache_cvars::<ClientRoot, view::RollVars>()
             .cache_cvars::<ClientRoot, view::KickVars>()
-            .cache_cvars::<ClientRoot, view::IdleVars>();
-
-        // `cfg!(..)` instead of `#[cfg(..)]` so that it's not marked unused.
-        if cfg!(feature = "color-shift") {
-            app.add_plugins(ColorShiftPlugin::default());
-        }
+            .cache_cvars::<ClientRoot, view::IdleVars>()
+            .cache_cvars::<ClientRoot, ColorShiftVars>();
 
         let mut client = app.world_mut().spawn((
             ClientRoot,
             PendingCommands::new(),
             StuffCmds::default(),
+            EmptyContentsShift::default(),
             Name::new("Client"),
         ));
         register_core_commands(&mut client);

@@ -174,8 +174,6 @@ features = ["client", "bsp"]
 [features]
 default = []
 fast-compile = ["bevy/dynamic_linking"]
-# `FullscreenMaterialPlugin` seems to cause _massive_ slowdown on macOS.
-color-shift = []
 screen-record = ["dep:bevy_dev_tools", "bevy_dev_tools/screenrecording"]
 dev-tools = [
     "dep:bevy-inspector-egui",

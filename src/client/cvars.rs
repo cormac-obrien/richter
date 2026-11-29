@@ -98,6 +98,11 @@ pub fn register_cvars(client: &mut EntityWorldMut) {
         "sets the mouse horizontal sensitivity multiplier",
     );
     client.cvar("sensitivity", Cvar::new("3").archive(), "sets the mouse sensitivity");
+    client.cvar(
+        "gl_cshiftpercent",
+        "100",
+        "scales the strength of screen color shifts (damage, powerups, liquids etc), in percent",
+    );
     client.cvar("v_idlescale", "0", "Toggles whether the the view remains idle");
     client.cvar("v_ipitch_cycle", "1", "");
     client.cvar("v_ipitch_level", "0.3", "");

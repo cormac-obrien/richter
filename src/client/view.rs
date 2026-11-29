@@ -10,7 +10,11 @@ use serde::Deserialize;
 
 use crate::{
     client::{
-        ClientRoot, Connection, hud::HudIntermission, inventory::FaceAnim, state::ViewModel,
+        ClientRoot, Connection,
+        hud::HudIntermission,
+        inventory::FaceAnim,
+        post_process::{Bonus, ColorShift, Contents, Damage, Powerup},
+        state::ViewModel,
         systems::frame::ViewEntities,
     },
     common::net::DEFAULT_VIEWHEIGHT,
@@ -20,6 +24,7 @@ use crate::{
 /// entity (the entity set by `SetView`).
 #[derive(Component, Reflect, Clone, Debug)]
 #[reflect(Component)]
+#[require(ColorShift<Contents>, ColorShift<Damage>, ColorShift<Bonus>, ColorShift<Powerup>)]
 pub struct ViewEffects {
     /// Eye height above the view entity's origin (`view_ofs.z` on the server).
     pub view_height: f32,
@@ -65,7 +70,7 @@ pub fn capture_view_base(mut entity: EntityWorldMut) {
 /// How long the HUD shows the "pain" face after taking damage.
 const FACE_ANIM_SECS: f32 = 0.2;
 
-/// Port of `V_ParseDamage`: start a damage kick away from `source`.
+/// Port of `V_ParseDamage`: flash the screen and start a damage kick away from `source`.
 pub fn handle_damage(
     In((armor, blood, source)): In<(u8, u8, Vec3)>,
     mut commands: Commands,
@@ -73,7 +78,19 @@ pub fn handle_damage(
     client: Single<(&Registry, &CvarCache<KickVars>), With<ClientRoot>>,
     time: Res<Time<Virtual>>,
     mut views: Query<(&Transform, &mut ViewEffects)>,
+    mut shifts: Query<&mut ColorShift<Damage>>,
 ) {
+    let Some(view) = conn.client_state.as_ref().and_then(|state| state.view_entity()) else {
+        return;
+    };
+
+    // Show the "pain" face on the HUD for a moment (`cl.faceanimtime = cl.time + 0.2`).
+    commands.entity(view).insert(FaceAnim { until_secs: time.elapsed_secs() + FACE_ANIM_SECS });
+
+    if let Ok(mut shift) = shifts.get_mut(view) {
+        *shift = damage_flash(armor, blood, *shift);
+    }
+
     let (registry, kick_vars) = *client;
     let kick_vars = match kick_vars.read(registry) {
         Ok(vars) => vars,
@@ -83,18 +100,7 @@ pub fn handle_damage(
         }
     };
 
-    let Some(view) = conn
-        .client_state
-        .as_ref()
-        .and_then(|state| state.server_entity_to_client_entity.get(&state.view?))
-    else {
-        return;
-    };
-
-    // Show the "pain" face on the HUD for a moment (`cl.faceanimtime = cl.time + 0.2`).
-    commands.entity(*view).insert(FaceAnim { until_secs: time.elapsed_secs() + FACE_ANIM_SECS });
-
-    let Ok((transform, mut effects)) = views.get_mut(*view) else {
+    let Ok((transform, mut effects)) = views.get_mut(view) else {
         return;
     };
 
@@ -111,6 +117,26 @@ pub fn handle_damage(
     effects.dmg_time = kick_vars.kick_time;
 }
 
+/// How much damage was taken, for the strength of the flash and kick.
+fn damage_count(armor: f32, blood: f32) -> f32 {
+    (blood * 0.5 + armor * 0.5).max(10.)
+}
+
+/// Returns the damage flash after taking damage, given the `current` one.
+pub fn damage_flash(armor: u8, blood: u8, current: ColorShift<Damage>) -> ColorShift<Damage> {
+    let color = if armor > blood {
+        [200, 100, 100]
+    } else if armor > 0 {
+        [220, 50, 50]
+    } else {
+        [255, 0, 0]
+    };
+    // Successive hits accumulate, up to a limit.
+    let percent = current.amount * 255. + 3. * damage_count(armor.into(), blood.into());
+
+    ColorShift::new(color, percent.min(150.)).with_decay(150.)
+}
+
 /// Returns the `(roll, pitch)` of a damage kick, given the vector from the view entity to the
 /// damage source and the view entity's rotation.
 pub fn damage_kick(
@@ -120,7 +146,7 @@ pub fn damage_kick(
     view_rotation: Quat,
     vars: KickVars,
 ) -> (f32, f32) {
-    let count = (blood * 0.5 + armor * 0.5).max(10.);
+    let count = damage_count(armor, blood);
     let from = to_source.normalize_or_zero();
     // Quake is Z-up with X forward, so Y is left and right is -Y.
     let forward = view_rotation * Vec3::X;
@@ -231,8 +257,8 @@ pub fn apply_view_effects(
 
         // Vanilla offsets the eye in world space (Z-up), but the camera is a child of the view
         // entity, which is rotated by the look angles, so undo that rotation.
-        let eye_offset = Vec3::new(1. / 32., 1. / 32., effects.view_height + bob + 1. / 32.);
-        let local_eye_offset = view_transform.rotation.inverse() * eye_offset;
+        let local_eye_offset =
+            view_transform.rotation.inverse() * eye_offset(effects.view_height, bob);
         #[expect(unused_variables, reason = "TODO: Fix roll so it's not as disorienting")]
         let offset_rotation = Quat::from(offset);
 
@@ -260,6 +286,11 @@ pub fn apply_view_effects(
             }
         }
     }
+}
+
+/// The offset of the eye from the view entity's origin, in world space.
+pub fn eye_offset(view_height: f32, bob: f32) -> Vec3 {
+    Vec3::new(1. / 32., 1. / 32., view_height + bob + 1. / 32.)
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -409,6 +440,21 @@ mod tests {
         assert!((roll(yaw, right * 100., ROLL) - 1.).abs() < 1e-4);
         assert!((roll(yaw, right * 1000., ROLL) - ROLL.cl_rollangle).abs() < 1e-4);
         assert!((roll(yaw, -right * 1000., ROLL) + ROLL.cl_rollangle).abs() < 1e-4);
+    }
+
+    #[test]
+    fn damage_flash_matches_quake() {
+        let none = ColorShift::<Damage>::default();
+        let flash = |color, percent| ColorShift::<Damage>::new(color, percent).with_decay(150.);
+
+        // The minimum count is 10.
+        assert_eq!(damage_flash(0, 4, none), flash([255, 0, 0], 30.));
+        assert_eq!(damage_flash(10, 30, none), flash([220, 50, 50], 60.));
+        assert_eq!(damage_flash(40, 20, none), flash([200, 100, 100], 90.));
+        // Accumulates, and is capped.
+        let hit = damage_flash(0, 40, none);
+        assert!((damage_flash(0, 40, hit).amount - 120. / 255.).abs() < 1e-6);
+        assert_eq!(damage_flash(0, 200, hit), flash([255, 0, 0], 150.));
     }
 
     #[test]
