@@ -4,7 +4,7 @@
 
 #### Click here for a preview video:
 
-[![Preview video](https://img.youtube.com/vi/mBE5v9SwUV0/0.jpg)](https://youtu.be/mBE5v9SwUV0)
+[![Preview video](https://img.youtube.com/vi/0GbJI6-S9bk/0.jpg)](https://youtu.be/0GbJI6-S9bk)
 
 Seismon is a Quake engine written in Rust, based on the [Bevy](https://bevyengine.org/) framework. It is extensible,
 written in a modern ECS style, has a modern deferred and pipelined rendering system, and includes a modern audio
