@@ -9,15 +9,13 @@ use std::{
         OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
 use bevy::log::warn;
 use serde::Deserialize;
 use snafu::{ResultExt as _, Snafu};
 
-/// The GitHub API endpoint describing LibreQuake's latest release.
-pub const LATEST_RELEASE_URL: &str =
-    "https://api.github.com/repos/lavenderdotpet/LibreQuake/releases/latest";
 /// The name of the release asset to download.
 pub const RELEASE_ASSET: &str = "full.zip";
 /// The game directory that the release contains, and which is extracted.
@@ -26,10 +24,58 @@ pub const GAME_DIR: &str = "id1";
 const USER_AGENT: &str = concat!("seismon-lq-downloader/", env!("CARGO_PKG_VERSION"));
 /// Created inside the target directory while downloading and extracting, then removed.
 const TEMP_DIR: &str = ".librequake-download";
+/// How many of the most recent releases to look through for one with a [`RELEASE_ASSET`].
+const RELEASES_PER_PAGE: u32 = 20;
+
+/// Where a build of LibreQuake comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Channel {
+    /// Official releases from `lavenderdotpet/LibreQuake`.
+    Official,
+    /// Unofficial nightly builds from `eira-fransham/LibreQuake`, which are prereleases.
+    Nightly,
+}
+
+impl Channel {
+    /// The GitHub repository that releases are downloaded from.
+    pub const fn repo(self) -> &'static str {
+        match self {
+            Self::Official => "lavenderdotpet/LibreQuake",
+            Self::Nightly => "eira-fransham/LibreQuake",
+        }
+    }
+
+    /// The GitHub API endpoint listing the repository's most recent releases.
+    pub fn releases_url(self) -> String {
+        format!(
+            "https://api.github.com/repos/{}/releases?per_page={RELEASES_PER_PAGE}",
+            self.repo()
+        )
+    }
+
+    fn allows_prereleases(self) -> bool {
+        match self {
+            Self::Official => false,
+            Self::Nightly => true,
+        }
+    }
+}
+
+/// The most recent release of a [`Channel`] that can be installed.
+#[derive(Debug, Clone)]
+pub(crate) struct LatestRelease {
+    pub(crate) tag: String,
+    /// The date that the [`RELEASE_ASSET`] was built (uploaded), as `YYYY-MM-DD`.
+    pub(crate) built: String,
+    pub(crate) url: String,
+    pub(crate) size: u64,
+}
 
 #[derive(Default)]
 pub(crate) struct Progress {
     release: OnceLock<String>,
+    /// The URL of the archive being downloaded, once known.
+    pub(crate) url: OnceLock<String>,
     /// Bytes downloaded so far.
     downloaded: AtomicU64,
     /// The size of the download, or 0 if unknown.
@@ -77,8 +123,8 @@ pub(crate) enum DownloadError {
     Http { url: String, source: Box<ureq::Error> },
     #[snafu(display("Couldn't read the release list: {source}"))]
     ReleaseJson { source: serde_json::Error },
-    #[snafu(display("Release {tag} has no {RELEASE_ASSET}"))]
-    MissingAsset { tag: String },
+    #[snafu(display("No release of {repo} has a {RELEASE_ASSET} yet"))]
+    NoRelease { repo: &'static str },
     #[snafu(display("{}: {source}", path.display()))]
     Io { path: PathBuf, source: io::Error },
     #[snafu(display("Download interrupted: {source}"))]
@@ -97,26 +143,81 @@ pub(crate) enum DownloadError {
 #[derive(Deserialize)]
 struct Release {
     tag_name: String,
+    draft: bool,
+    prerelease: bool,
     assets: Vec<ReleaseAsset>,
 }
 
 #[derive(Deserialize)]
 struct ReleaseAsset {
     name: String,
+    /// `uploaded` once the asset can be downloaded.
+    state: String,
     browser_download_url: String,
     size: u64,
+    /// An ISO 8601 timestamp.
+    updated_at: String,
 }
 
-fn get(url: &str) -> Result<ureq::http::Response<ureq::Body>, DownloadError> {
-    ureq::get(url)
-        .header("User-Agent", USER_AGENT)
-        .call()
-        .map_err(Box::new)
-        .context(HttpSnafu { url })
+/// Makes an HTTP agent, with `timeout` for each request (including reading the response) if given.
+fn agent(timeout: Option<Duration>) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .user_agent(USER_AGENT)
+        .timeout_global(timeout)
+        .timeout_connect(Some(Duration::from_secs(30)))
+        .build()
+        .into()
 }
 
-/// Downloads the latest release and extracts its `id1` into `target_dir`.
-pub(crate) fn install(target_dir: &Path, progress: &Progress) -> Result<(), DownloadError> {
+fn get(agent: &ureq::Agent, url: &str) -> Result<ureq::http::Response<ureq::Body>, DownloadError> {
+    agent.get(url).call().map_err(Box::new).context(HttpSnafu { url })
+}
+
+/// Finds the most recent release of `channel` with an uploaded [`RELEASE_ASSET`], giving up after
+/// `timeout` if given.
+pub(crate) fn find_latest(
+    channel: Channel,
+    timeout: Option<Duration>,
+) -> Result<LatestRelease, DownloadError> {
+    let url = channel.releases_url();
+    let mut response = get(&agent(timeout), &url)?;
+    let releases: Vec<Release> =
+        serde_json::from_reader(response.body_mut().as_reader()).context(ReleaseJsonSnafu)?;
+
+    latest_release(channel, releases).ok_or(DownloadError::NoRelease { repo: channel.repo() })
+}
+
+fn latest_release(channel: Channel, releases: Vec<Release>) -> Option<LatestRelease> {
+    releases
+        .into_iter()
+        .filter(|release| !release.draft && (channel.allows_prereleases() || !release.prerelease))
+        .filter_map(|release| {
+            // A release's assets are uploaded after it's created, so the newest release might not
+            // have one yet.
+            let asset = release
+                .assets
+                .into_iter()
+                .find(|asset| asset.name == RELEASE_ASSET && asset.state == "uploaded")?;
+            Some(LatestRelease {
+                tag: release.tag_name,
+                built: asset.updated_at.get(..10).unwrap_or(&asset.updated_at).to_owned(),
+                url: asset.browser_download_url,
+                size: asset.size,
+            })
+        })
+        // ISO 8601 timestamps sort chronologically. `updated_at` was cut down to a date above, so
+        // ties are broken by the API's order, which is newest first.
+        .reduce(|newest, release| if release.built > newest.built { release } else { newest })
+}
+
+/// Downloads the latest release of `channel` and extracts its `id1` into `target_dir`. If the
+/// latest release was already found, it can be passed as `release`.
+pub(crate) fn install(
+    target_dir: &Path,
+    channel: Channel,
+    release: Option<LatestRelease>,
+    progress: &Progress,
+) -> Result<(), DownloadError> {
     let temp = target_dir.join(TEMP_DIR);
     // Clear out anything left behind by an earlier attempt.
     if temp.exists() {
@@ -124,7 +225,7 @@ pub(crate) fn install(target_dir: &Path, progress: &Progress) -> Result<(), Down
     }
     fs::create_dir_all(&temp).context(IoSnafu { path: &temp })?;
 
-    let result = download_and_extract(target_dir, &temp, progress);
+    let result = download_and_extract(target_dir, &temp, channel, release, progress);
     // The temporary directory is only useful for debugging a failure, and a retry clears it.
     if result.is_ok() {
         let _ = fs::remove_dir_all(&temp);
@@ -135,21 +236,20 @@ pub(crate) fn install(target_dir: &Path, progress: &Progress) -> Result<(), Down
 fn download_and_extract(
     target_dir: &Path,
     temp: &Path,
+    channel: Channel,
+    release: Option<LatestRelease>,
     progress: &Progress,
 ) -> Result<(), DownloadError> {
-    let release: Release = {
-        let mut response = get(LATEST_RELEASE_URL)?;
-        serde_json::from_reader(response.body_mut().as_reader()).context(ReleaseJsonSnafu)?
+    let release = match release {
+        Some(release) => release,
+        None => find_latest(channel, Some(Duration::from_secs(60)))?,
     };
-    let _ = progress.release.set(release.tag_name.clone());
-
-    let Some(asset) = release.assets.iter().find(|asset| asset.name == RELEASE_ASSET) else {
-        return MissingAssetSnafu { tag: release.tag_name }.fail();
-    };
-    progress.total.store(asset.size, Ordering::Relaxed);
+    let _ = progress.release.set(release.tag.clone());
+    let _ = progress.url.set(release.url.clone());
+    progress.total.store(release.size, Ordering::Relaxed);
 
     let archive_path = temp.join(RELEASE_ASSET);
-    download(&asset.browser_download_url, &archive_path, progress)?;
+    download(&release.url, &archive_path, progress)?;
 
     progress.extracting.store(true, Ordering::Relaxed);
     let extracted = temp.join(GAME_DIR);
@@ -164,7 +264,8 @@ fn download_and_extract(
 }
 
 fn download(url: &str, dest: &Path, progress: &Progress) -> Result<(), DownloadError> {
-    let mut response = get(url)?;
+    // No overall timeout, as the archive is large and connections can be slow.
+    let mut response = get(&agent(None), url)?;
     if let Some(len) = response.body().content_length() {
         progress.total.store(len, Ordering::Relaxed);
     }
@@ -260,6 +361,46 @@ mod tests {
         assert_eq!(rel("a/b/id1/pak0.pak"), None);
     }
 
+    fn release(tag: &str, prerelease: bool, assets: &[(&str, &str, &str)]) -> Release {
+        Release {
+            tag_name: tag.into(),
+            draft: false,
+            prerelease,
+            assets: assets
+                .iter()
+                .map(|&(name, state, updated_at)| ReleaseAsset {
+                    name: name.into(),
+                    state: state.into(),
+                    browser_download_url: format!("https://example.com/{tag}/{name}"),
+                    size: 1,
+                    updated_at: updated_at.into(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn picks_latest_installable_release() {
+        let releases = || {
+            vec![
+                // Still building.
+                release("nightly-3", true, &[("full.zip", "starter", "2026-12-03T00:00:00Z")]),
+                release("nightly-2", true, &[("full.zip", "uploaded", "2026-12-02T00:00:00Z")]),
+                release("v1", false, &[("full.zip", "uploaded", "2026-12-01T00:00:00Z")]),
+                release("v0", false, &[("lite.zip", "uploaded", "2026-12-04T00:00:00Z")]),
+            ]
+        };
+
+        let nightly = latest_release(Channel::Nightly, releases()).unwrap();
+        assert_eq!((&*nightly.tag, &*nightly.built), ("nightly-2", "2026-12-02"));
+
+        let official = latest_release(Channel::Official, releases()).unwrap();
+        assert_eq!((&*official.tag, &*official.built), ("v1", "2026-12-01"));
+        assert_eq!(official.url, "https://example.com/v1/full.zip");
+
+        assert!(latest_release(Channel::Official, releases().split_off(3)).is_none());
+    }
+
     #[test]
     fn extracts_only_game_dir() {
         use zip::write::{SimpleFileOptions, ZipWriter};
@@ -300,7 +441,7 @@ mod tests {
         fs::create_dir_all(&target).unwrap();
 
         let progress = Progress::default();
-        install(&target, &progress).unwrap();
+        install(&target, Channel::Official, None, &progress).unwrap();
 
         assert!(target.join(GAME_DIR).join("pak0.pak").is_file());
         assert!(!target.join(TEMP_DIR).exists());

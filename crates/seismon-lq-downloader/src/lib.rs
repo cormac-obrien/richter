@@ -1,8 +1,9 @@
 //! # `seismon-lq-downloader`
 //!
 //! A self-contained Bevy plugin that offers to download [LibreQuake](https://github.com/lavenderdotpet/LibreQuake)
-//! when no Quake data directory (`id1`) can be found. The latest "full" release is fetched using
-//! GitHub's releases API and its `id1` directory is extracted into a target directory.
+//! when no Quake data directory (`id1`) can be found. Either the latest official release or the
+//! latest unofficial nightly build is found using GitHub's releases API, and the `id1` directory
+//! of its "full" archive is extracted into a target directory.
 //!
 //! Use [`run`] to run the downloader in an app of its own, or add [`LibreQuakeDownloaderPlugin`]
 //! to an app with [`DefaultPlugins`] yourself.
@@ -17,6 +18,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, OnceLock, atomic::Ordering},
     thread::{self, JoinHandle},
+    time::Duration,
 };
 
 use bevy::{
@@ -34,9 +36,9 @@ use bevy::{
 use bevy_mod_atlas_text::{AtlasText, AtlasTextPlugin, gold_text, grid_layout};
 use seismon_utils::QString;
 
-use self::install::{DownloadError, Progress, install};
+use self::install::{DownloadError, LatestRelease, Progress, find_latest, install};
 
-pub use self::install::{GAME_DIR, LATEST_RELEASE_URL, RELEASE_ASSET};
+pub use self::install::{Channel, GAME_DIR, RELEASE_ASSET};
 
 const CONBACK: &str = "embedded://seismon_lq_downloader/assets/conback.png";
 const CONCHARS: &str = "embedded://seismon_lq_downloader/assets/conchars.png";
@@ -44,6 +46,8 @@ const GLYPH_SIZE: u32 = 8;
 /// The width of a line of text, in glyphs. Text is wrapped by hand, as [`AtlasText`] wraps
 /// between glyphs rather than words.
 const LINE_WIDTH: usize = 40;
+/// How long to wait to find out the dates of the latest releases before showing them as unknown.
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How the downloader finished.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +107,10 @@ impl Plugin for LibreQuakeDownloaderPlugin {
             target_dir: self.target_dir.clone(),
             outcome: self.outcome.clone(),
         })
+        .insert_resource(Releases {
+            official: Lookup::start(Channel::Official),
+            nightly: Lookup::start(Channel::Nightly),
+        })
         .init_resource::<Phase>()
         .init_resource::<Selected>()
         .add_message::<Activate>()
@@ -110,10 +118,11 @@ impl Plugin for LibreQuakeDownloaderPlugin {
         .add_systems(
             Update,
             (
-                keyboard_input,
+                (keyboard_input, poll_lookups),
                 activate,
                 poll_job,
-                (spawn_options, update_message, update_options, update_scale, size_options),
+                (spawn_options, update_message, update_source, update_options),
+                (update_scale, size_options),
             )
                 .chain(),
         );
@@ -146,20 +155,88 @@ impl Font {
     }
 }
 
+/// Finding out the latest release of a [`Channel`], which runs on a thread of its own.
+enum Lookup {
+    Pending(JoinHandle<Result<LatestRelease, DownloadError>>),
+    Found(LatestRelease),
+    /// The lookup timed out or failed.
+    Unknown,
+}
+
+impl Lookup {
+    fn start(channel: Channel) -> Self {
+        Self::Pending(thread::spawn(move || find_latest(channel, Some(LOOKUP_TIMEOUT))))
+    }
+
+    fn poll(&mut self, channel: Channel) {
+        let Self::Pending(thread) = self else { return };
+        if !thread.is_finished() {
+            return;
+        }
+
+        let Self::Pending(thread) = std::mem::replace(self, Self::Unknown) else { unreachable!() };
+        match thread.join() {
+            Ok(Ok(release)) => *self = Self::Found(release),
+            Ok(Err(e)) => warn!("Couldn't find the latest release of {}: {e}", channel.repo()),
+            Err(_) => warn!("Finding the latest release of {} crashed", channel.repo()),
+        }
+    }
+
+    /// The date that the latest release was built, for display.
+    fn built(&self) -> &str {
+        match self {
+            Self::Pending(_) => "...",
+            Self::Found(release) => &release.built,
+            Self::Unknown => "unknown",
+        }
+    }
+
+    fn release(&self) -> Option<LatestRelease> {
+        match self {
+            Self::Found(release) => Some(release.clone()),
+            Self::Pending(_) | Self::Unknown => None,
+        }
+    }
+}
+
+/// The latest release of each [`Channel`], as found at startup.
+#[derive(Resource)]
+struct Releases {
+    official: Lookup,
+    nightly: Lookup,
+}
+
+impl Releases {
+    fn get(&self, channel: Channel) -> &Lookup {
+        match channel {
+            Channel::Official => &self.official,
+            Channel::Nightly => &self.nightly,
+        }
+    }
+}
+
 #[derive(Resource, Default)]
 enum Phase {
     #[default]
     Prompt,
     Running(Job),
-    Failed(String),
+    Failed {
+        channel: Channel,
+        message: String,
+    },
 }
 
 impl Phase {
     fn options(&self) -> &'static [Choice] {
+        const CHOICES: &[Choice] = &[
+            Choice::Download(Channel::Official),
+            Choice::Download(Channel::Nightly),
+            Choice::Quit,
+        ];
+
         match self {
-            Self::Prompt => &[Choice::Yes, Choice::Quit],
+            Self::Prompt | Self::Failed { .. } => CHOICES,
             Self::Running(_) => &[Choice::Quit],
-            Self::Failed(_) => &[Choice::Retry, Choice::Quit],
         }
     }
 }
@@ -170,17 +247,20 @@ struct Selected(usize);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Choice {
-    Yes,
-    Retry,
+    Download(Channel),
     Quit,
 }
 
 impl Choice {
-    fn label(self) -> &'static str {
+    fn label(self, releases: &Releases) -> String {
         match self {
-            Self::Yes => "yes",
-            Self::Retry => "retry",
-            Self::Quit => "quit",
+            Self::Download(channel @ Channel::Official) => {
+                format!("official release (built {})", releases.get(channel).built())
+            }
+            Self::Download(channel @ Channel::Nightly) => {
+                format!("unofficial nightly (built {})", releases.get(channel).built())
+            }
+            Self::Quit => "quit".into(),
         }
     }
 }
@@ -191,8 +271,12 @@ struct Activate(Choice);
 #[derive(Component)]
 struct MessageText;
 
+/// The small text near the bottom of the screen saying where the download comes from.
 #[derive(Component)]
-struct OptionRow;
+struct SourceText;
+
+#[derive(Component)]
+struct OptionList;
 
 #[derive(Component)]
 struct OptionButton(usize);
@@ -201,11 +285,19 @@ struct OptionButton(usize);
 #[derive(Component, PartialEq, Clone, Copy)]
 struct Scale(u32);
 
+impl Scale {
+    /// The scale of small text, such as [`SourceText`].
+    fn small(self) -> u32 {
+        (self.0 / 2).max(1)
+    }
+}
+
 fn spawn_ui(mut commands: Commands, assets: Res<AssetServer>) {
     let font = Font {
         image: assets.load(CONCHARS),
         layout: assets.add(grid_layout(UVec2::splat(GLYPH_SIZE), 16, 16)),
     };
+    let scale = Scale(2);
 
     commands.spawn(Camera2d);
     commands
@@ -224,11 +316,11 @@ fn spawn_ui(mut commands: Commands, assets: Res<AssetServer>) {
                 image_mode: NodeImageMode::Stretch,
                 ..default()
             },
-            Scale(2),
+            scale,
         ))
         .with_children(|root| {
             root.spawn((
-                font.text(2),
+                font.text(scale.0),
                 MessageText,
                 Node {
                     width: Val::Percent(100.),
@@ -237,11 +329,22 @@ fn spawn_ui(mut commands: Commands, assets: Res<AssetServer>) {
                 },
             ));
             root.spawn((
-                OptionRow,
+                OptionList,
                 Node {
-                    flex_direction: FlexDirection::Row,
-                    justify_content: JustifyContent::Center,
-                    column_gap: Val::Px(48.),
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    row_gap: Val::Px(8.),
+                    ..default()
+                },
+            ));
+            root.spawn((
+                font.text(scale.small()),
+                SourceText,
+                Node {
+                    position_type: PositionType::Absolute,
+                    bottom: Val::Percent(6.),
+                    width: Val::Percent(100.),
+                    flex_direction: FlexDirection::Column,
                     ..default()
                 },
             ));
@@ -258,8 +361,8 @@ fn keyboard_input(
 ) {
     let options = phase.options();
 
-    let prev = keys.any_just_pressed([KeyCode::ArrowLeft, KeyCode::ArrowUp]);
-    let next = keys.any_just_pressed([KeyCode::ArrowRight, KeyCode::ArrowDown, KeyCode::Tab]);
+    let prev = keys.any_just_pressed([KeyCode::ArrowUp, KeyCode::ArrowLeft]);
+    let next = keys.any_just_pressed([KeyCode::ArrowDown, KeyCode::ArrowRight, KeyCode::Tab]);
     if prev {
         selected.0 = (selected.0 + options.len() - 1) % options.len();
     } else if next {
@@ -270,19 +373,23 @@ fn keyboard_input(
         if let Some(&choice) = options.get(selected.0) {
             activate.write(Activate(choice));
         }
-    } else if keys.just_pressed(KeyCode::KeyY) && options.contains(&Choice::Yes) {
-        activate.write(Activate(Choice::Yes));
-    } else if keys.just_pressed(KeyCode::KeyR) && options.contains(&Choice::Retry) {
-        activate.write(Activate(Choice::Retry));
-    } else if keys.any_just_pressed([KeyCode::KeyN, KeyCode::KeyQ, KeyCode::Escape]) {
+    } else if keys.any_just_pressed([KeyCode::KeyQ, KeyCode::Escape]) {
         activate.write(Activate(Choice::Quit));
     }
+}
+
+fn poll_lookups(mut releases: ResMut<Releases>) {
+    // Only mark `Releases` as changed when a lookup finishes.
+    let releases = releases.bypass_change_detection();
+    releases.official.poll(Channel::Official);
+    releases.nightly.poll(Channel::Nightly);
 }
 
 fn activate(
     mut activations: MessageReader<Activate>,
     mut phase: ResMut<Phase>,
     mut selected: ResMut<Selected>,
+    releases: Res<Releases>,
     settings: Res<Settings>,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -291,8 +398,9 @@ fn activate(
     activations.clear();
 
     match choice {
-        Choice::Yes | Choice::Retry => {
-            *phase = Phase::Running(Job::start(settings.target_dir.clone()));
+        Choice::Download(channel) => {
+            let release = releases.get(channel).release();
+            *phase = Phase::Running(Job::start(settings.target_dir.clone(), channel, release));
             *selected = Selected(0);
         }
         Choice::Quit => {
@@ -318,6 +426,7 @@ fn poll_job(
         return;
     }
 
+    let channel = job.channel;
     let result = match job.thread.take().map(JoinHandle::join) {
         Some(Ok(result)) => result,
         Some(Err(_)) | None => Err(DownloadError::ThreadPanicked),
@@ -330,9 +439,11 @@ fn poll_job(
             exit.write(AppExit::Success);
         }
         Err(e) => {
-            error!("Couldn't install LibreQuake: {e}");
-            *phase = Phase::Failed(e.to_string());
-            *selected = Selected(0);
+            error!("Couldn't install LibreQuake from {}: {e}", channel.repo());
+            *phase = Phase::Failed { channel, message: e.to_string() };
+            // Select the option that failed, so that it can easily be retried.
+            let index = phase.options().iter().position(|&c| c == Choice::Download(channel));
+            *selected = Selected(index.unwrap_or(0));
         }
     }
 }
@@ -342,16 +453,16 @@ fn spawn_options(
     mut commands: Commands,
     phase: Res<Phase>,
     font: Res<Font>,
-    row: Single<Entity, With<OptionRow>>,
+    list: Single<Entity, With<OptionList>>,
     root: Single<&Scale>,
 ) {
     if !phase.is_changed() {
         return;
     }
 
-    commands.entity(*row).despawn_related::<Children>().with_children(|row| {
+    commands.entity(*list).despawn_related::<Children>().with_children(|list| {
         for (index, _) in phase.options().iter().enumerate() {
-            row.spawn((
+            list.spawn((
                 font.text(root.0),
                 OptionButton(index),
                 Node { flex_direction: FlexDirection::Column, ..default() },
@@ -379,30 +490,54 @@ fn update_message(phase: Res<Phase>, mut message: Single<&mut AtlasText, With<Me
     let text = match &*phase {
         Phase::Prompt => format!(
             "No Quake directory found.\n\n{}",
-            wrap("Automatically download LibreQuake from github.com/lavenderdotpet/LibreQuake?")
+            wrap("Automatically download LibreQuake from GitHub?")
         ),
         Phase::Running(job) => job.progress.describe(),
-        Phase::Failed(e) => format!("Couldn't install LibreQuake:\n\n{}", wrap(e)),
+        Phase::Failed { channel, message } => {
+            let build = match channel {
+                Channel::Official => "the official release",
+                Channel::Nightly => "the unofficial nightly",
+            };
+            format!("Couldn't install {build}:\n\n{}", wrap(message))
+        }
     };
 
-    if *message.text.raw != *text.as_bytes() {
-        message.text = text.into();
-    }
+    set_text(&mut message, text);
+}
+
+fn update_source(phase: Res<Phase>, mut source: Single<&mut AtlasText, With<SourceText>>) {
+    let text = match &*phase {
+        Phase::Running(job) => match job.progress.url.get() {
+            Some(url) => format!("Downloading from {url}"),
+            None => format!("Downloading from github.com/{}", job.channel.repo()),
+        },
+        Phase::Prompt | Phase::Failed { .. } => String::new(),
+    };
+
+    set_text(&mut source, text);
 }
 
 fn update_options(
     phase: Res<Phase>,
     selected: Res<Selected>,
+    releases: Res<Releases>,
     mut buttons: Query<(&mut AtlasText, &OptionButton)>,
 ) {
     for (mut text, &OptionButton(index)) in &mut buttons {
         let Some(choice) = phase.options().get(index) else { continue };
-        let label: QString =
-            if index == selected.0 { gold_text(choice.label()) } else { choice.label().into() };
+        let label = choice.label(&releases);
+        let label: QString = if index == selected.0 { gold_text(&label) } else { label.into() };
 
         if text.text.raw != label.raw {
             text.text = label;
         }
+    }
+}
+
+/// Sets the text of an [`AtlasText`], only marking it as changed if it's different.
+fn set_text(atlas_text: &mut AtlasText, text: String) {
+    if *atlas_text.text.raw != *text.as_bytes() {
+        atlas_text.text = text.into();
     }
 }
 
@@ -411,7 +546,7 @@ fn update_options(
 fn update_scale(
     window: Single<&Window>,
     mut root: Single<&mut Scale>,
-    mut texts: Query<&mut AtlasText>,
+    mut texts: Query<(&mut AtlasText, Has<SourceText>)>,
 ) {
     let width = window.resolution.width() / (GLYPH_SIZE * (LINE_WIDTH as u32 + 8)) as f32;
     let height = window.resolution.height() / (GLYPH_SIZE * 30) as f32;
@@ -422,22 +557,24 @@ fn update_scale(
     }
     **root = scale;
 
-    let size = Val::Px((GLYPH_SIZE * scale.0) as f32);
-    for mut text in &mut texts {
+    for (mut text, small) in &mut texts {
+        let size = Val::Px((GLYPH_SIZE * if small { scale.small() } else { scale.0 }) as f32);
         text.glyph_size = (size, size);
     }
 }
 
 /// Sizes the option buttons to fit their labels. Without an explicit width, the lines of their
-/// [`AtlasText`]s (which are as wide as their parent) collapse to nothing in the option row.
+/// [`AtlasText`]s (which are as wide as their parent) collapse to nothing in the option list.
 fn size_options(
     phase: Res<Phase>,
+    releases: Res<Releases>,
     root: Single<&Scale>,
     mut buttons: Query<(&mut Node, &OptionButton)>,
 ) {
     for (mut node, &OptionButton(index)) in &mut buttons {
         let Some(choice) = phase.options().get(index) else { continue };
-        let width = Val::Px((choice.label().len() as u32 * GLYPH_SIZE * root.0) as f32);
+        let len = choice.label(&releases).len() as u32;
+        let width = Val::Px((len * GLYPH_SIZE * root.0) as f32);
         if node.width != width {
             node.width = width;
         }
@@ -464,19 +601,20 @@ fn wrap(text: &str) -> String {
 
 /// A download running on a thread of its own.
 struct Job {
+    channel: Channel,
     progress: Arc<Progress>,
     thread: Option<JoinHandle<Result<(), DownloadError>>>,
 }
 
 impl Job {
-    fn start(target_dir: PathBuf) -> Self {
+    fn start(target_dir: PathBuf, channel: Channel, release: Option<LatestRelease>) -> Self {
         let progress = Arc::new(Progress::default());
         let thread = {
             let progress = progress.clone();
-            thread::spawn(move || install(&target_dir, &progress))
+            thread::spawn(move || install(&target_dir, channel, release, &progress))
         };
 
-        Self { progress, thread: Some(thread) }
+        Self { channel, progress, thread: Some(thread) }
     }
 }
 
