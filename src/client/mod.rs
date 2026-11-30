@@ -13,6 +13,7 @@ mod loading_screen;
 pub mod menu;
 pub mod particles;
 mod post_process;
+pub mod saves;
 mod server_msg;
 mod sky;
 pub mod sound;
@@ -109,7 +110,7 @@ pub struct SeismonClientPlugin<
 /// The local client's state. Holds the client's [`Registry`](bevy_mod_commands::Registry) and
 /// the [`PendingCommands`] queue that its console, key bindings and menus run commands on.
 #[derive(Component, Debug, Default)]
-#[require(input::MouseDelta)]
+#[require(input::MouseDelta, saves::LastSave)]
 pub struct ClientRoot;
 
 /// A server that the client hosts, e.g. a listen server.
@@ -307,6 +308,8 @@ where
         let default_overlay_camera_template = app.world_mut().spawn(default_overlay_camera()).id();
 
         app.register_disabling_component::<Template>();
+
+        saves::build(app);
 
         let app = app
             .init_asset::<Palette>()

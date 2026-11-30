@@ -92,6 +92,7 @@ num-derive = "0.4"
 num-traits = "0.2"
 serde-lexpr = { git = "https://github.com/eira-fransham/lexpr-rs.git" }
 serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
 snafu = { version = "0.8" }
 strip-ansi-escapes = "0.2"
 termion = "4.0"
@@ -131,6 +132,7 @@ num-traits.workspace = true
 serde-lexpr.workspace = true
 ron.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 snafu.workspace = true
 qbsp = { workspace = true, features = ["bevy_reflect", "serde"] }
 

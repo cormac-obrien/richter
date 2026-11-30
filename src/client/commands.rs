@@ -29,6 +29,8 @@ pub fn register_commands(client: &mut EntityWorldMut) {
         },
     );
 
+    super::saves::register_commands(client);
+
     client
         .action("forward")
         .action("mlook")

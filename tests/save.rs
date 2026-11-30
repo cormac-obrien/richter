@@ -122,7 +122,10 @@ fn save_and_load_restores_the_level() {
     // Pause, so that the snapshot is of exactly the saved state.
     run_cmd(&mut app, "sv_paused 1");
     app.update();
-    run_cmd(&mut app, "save test");
+    // Capture the game, then write it, as the client's save screen does.
+    run_cmd(&mut app, "sv_save");
+    app.update();
+    run_cmd(&mut app, "sv_save --pending test");
     let save_path = save_dir.join("saves/test.sav");
     for frame in 0.. {
         assert!(frame < MAX_LOAD_FRAMES, "The save wasn't written");
@@ -147,7 +150,7 @@ fn save_and_load_restores_the_level() {
     assert_ne!(snapshot(&app), saved, "The level should have changed since saving");
 
     run_cmd(&mut app, "sv_paused 1");
-    run_cmd(&mut app, "load test");
+    run_cmd(&mut app, "sv_load test");
     wait_for_level(&mut app, "The save");
     let mut cursor = app.server_world().resource::<Messages<ServerMessage>>().get_cursor();
     for cmd in ["prespawn", "spawn", "begin"] {

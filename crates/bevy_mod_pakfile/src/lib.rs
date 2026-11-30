@@ -4,12 +4,21 @@
 //! based on the needs of the [`seismon`](https://github.com/eira-fransham/seismon) engine.
 //!
 //! See the documentation of [`PakfilePlugin`] for usage.
+//!
+//! ## Directory listings
+//!
+//! Bevy's `AssetServer` can't tell you what's in a directory or when files were changed. To fill
+//! that gap, reading `<dir>/meta.json` (see [`DIRECTORY_LISTING`]) from a game directory on disk
+//! returns a [`DirectoryListing`] of `<dir>`, serialized as JSON, unless a real file exists at that
+//! path. This file doesn't exist on disk. Listings are only made for directories added with
+//! [`PakfilePlugin::push_path`], and don't include the contents of pakfiles.
 
 #![deny(missing_docs)]
 
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
+    time::UNIX_EPOCH,
 };
 
 use bevy_app::Plugin;
@@ -17,7 +26,7 @@ use bevy_asset::{
     AssetApp,
     io::{
         AssetReader, AssetReaderError, AssetSourceBuilder, AssetSourceId, ErasedAssetReader,
-        ErasedAssetWriter, PathStream, Reader,
+        ErasedAssetWriter, PathStream, Reader, VecReader,
         file::{FileAssetReader, FileAssetWriter},
     },
 };
@@ -25,9 +34,75 @@ use bevy_log as log;
 use futures::StreamExt as _;
 use hashbrown::HashSet;
 pub use pak::{Pak, PakError};
+use serde::{Deserialize, Serialize};
 use tokio::sync::SetOnce;
 
 mod pak;
+
+/// The file name which, read from any directory, gives a [`DirectoryListing`] of that directory as
+/// JSON. See the [crate documentation](crate#directory-listings).
+pub const DIRECTORY_LISTING: &str = "meta.json";
+
+/// The files in a directory, as returned when reading [`DIRECTORY_LISTING`] from it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectoryListing {
+    /// The files (not subdirectories) in the directory, in no particular order.
+    pub files: Vec<ListedFile>,
+}
+
+/// A file in a [`DirectoryListing`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListedFile {
+    /// The file name, without the directory.
+    pub name: String,
+    /// When the file was last modified, in seconds since the Unix epoch.
+    pub modified: u64,
+}
+
+/// Lists the directory `dir` (an absolute path).
+fn list_directory(dir: &Path) -> std::io::Result<DirectoryListing> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let metadata = entry.metadata()?;
+        if !metadata.is_file() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let modified = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .unwrap_or_default()
+            .as_secs();
+        files.push(ListedFile { name, modified });
+    }
+
+    Ok(DirectoryListing { files })
+}
+
+/// The JSON listing of the directory that `path` (relative to `root`) is a [`DIRECTORY_LISTING`]
+/// in, or `None` if `path` isn't a listing (because it has another name, a real file is there, or
+/// its directory doesn't exist).
+fn read_listing(root: &Path, path: &Path) -> Option<Result<Vec<u8>, AssetReaderError>> {
+    if path.file_name()? != DIRECTORY_LISTING {
+        return None;
+    }
+
+    let full_path = root.join(path);
+    let dir = full_path.parent()?;
+    if full_path.exists() || !dir.is_dir() {
+        return None;
+    }
+
+    Some(
+        list_directory(dir)
+            .map_err(|e| AssetReaderError::Io(Arc::new(e)))
+            .map(|listing| serde_json::to_vec(&listing).expect("Listings are always serializable")),
+    )
+}
 
 enum PakSource {
     Any(Arc<dyn ErasedAssetReader>),
@@ -84,7 +159,12 @@ impl AssetReader for PakSource {
     ) -> impl bevy_asset::io::AssetReaderFuture<Value: Reader + 'a> {
         match self {
             Self::Any(reader) => reader.read(path),
-            Self::File(reader) => ErasedAssetReader::read(reader, path),
+            Self::File(reader) => match read_listing(reader.root_path(), path) {
+                Some(listing) => Box::pin(async move {
+                    Ok(Box::new(VecReader::new(listing?)) as Box<dyn Reader + 'a>)
+                }),
+                None => ErasedAssetReader::read(reader, path),
+            },
         }
     }
 
@@ -448,5 +528,35 @@ impl Plugin for PakfilePlugin {
         }
 
         app.register_asset_source(self.source_id.clone(), builder);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listings_are_synthesized() {
+        let root =
+            std::env::temp_dir().join(format!("pakfile-listing-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("saves/sub")).unwrap();
+        std::fs::write(root.join("saves/a.sav"), b"a").unwrap();
+        std::fs::write(root.join("saves/a.png"), b"png").unwrap();
+
+        let listing = read_listing(&root, Path::new("saves/meta.json")).unwrap().unwrap();
+        let mut listing: DirectoryListing = serde_json::from_slice(&listing).unwrap();
+        listing.files.sort_by(|a, b| a.name.cmp(&b.name));
+        let names = listing.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(names, ["a.png", "a.sav"]);
+        assert!(listing.files.iter().all(|f| f.modified > 0));
+
+        // Other files, missing directories and real files called `meta.json` aren't listings.
+        assert!(read_listing(&root, Path::new("saves/a.sav")).is_none());
+        assert!(read_listing(&root, Path::new("missing/meta.json")).is_none());
+        std::fs::write(root.join("saves/meta.json"), b"{}").unwrap();
+        assert!(read_listing(&root, Path::new("saves/meta.json")).is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

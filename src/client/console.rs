@@ -112,6 +112,17 @@ pub struct ForwardCmds<'w, 's> {
 }
 
 impl ForwardCmds<'_, '_> {
+    /// The server that `client` hosts, if it hosts one.
+    pub fn local_server(&self, client: Entity) -> Option<&LocalServer> {
+        self.local.get(client).ok()
+    }
+
+    /// Whether `client` is playing a game on a server that it hosts (and not a demo).
+    pub fn playing_local_game(&self, client: Entity) -> bool {
+        self.conn.as_ref().is_some_and(|conn| !conn.is_demo())
+            && self.local_server(client).is_some_and(LocalServer::is_active)
+    }
+
     /// Forwards `cmd`, run by `client`.
     ///
     /// While the client is playing on a server, commands go to that server, as the client's

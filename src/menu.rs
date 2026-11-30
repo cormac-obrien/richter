@@ -31,8 +31,12 @@ fn build_menu_sp(builder: MenuBuilder) -> anyhow::Result<Menu> {
         .add_action("New Game", |In(client): In<Entity>, mut commands: Commands| {
             commands.trigger(RunCmd::new(client, Cmd::parse("map start").unwrap().into_owned()));
         })
-        .add_action("Load", |_: In<Entity>| unimplemented!())
-        .add_action("Save", |_: In<Entity>| unimplemented!())
+        .add_action("Load", |In(client): In<Entity>, mut commands: Commands| {
+            commands.trigger(RunCmd::new(client, Cmd::from("load")));
+        })
+        .add_action("Save", |In(client): In<Entity>, mut commands: Commands| {
+            commands.trigger(RunCmd::new(client, Cmd::from("save")));
+        })
         .build(MenuView {
             draw_plaque: true,
             title_path: "gfx/ttl_sgl.lmp".into(),

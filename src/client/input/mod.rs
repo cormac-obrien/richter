@@ -8,6 +8,7 @@ use bevy::{
 use bevy_mod_commands::CommandsSystems;
 
 use self::{game::GameInput, systems::InputMessageReader};
+use crate::client::menu::MenuPage;
 
 pub struct SeismonInputPlugin;
 
@@ -23,7 +24,13 @@ impl Plugin for SeismonInputPlugin {
                 (
                     systems::game_input.run_if(in_state(InputFocus::Game)),
                     systems::console_input.run_if(in_state(InputFocus::Console)),
-                    systems::menu_input.run_if(in_state(InputFocus::Menu)),
+                    systems::menu_input
+                        .run_if(in_state(InputFocus::Menu).and_then(in_state(MenuPage::Main))),
+                    crate::client::menu::saves::systems::save_screen_input.run_if(
+                        in_state(InputFocus::Menu)
+                            .and_then(in_state(MenuPage::Saves))
+                            .and_then(resource_exists::<crate::client::menu::saves::SaveScreen>),
+                    ),
                     systems::reset_mouse_delta.run_if(state_changed::<InputFocus>),
                 )
                     .run_if(systems::window_is_focused)
@@ -87,6 +94,13 @@ pub mod systems {
         reader: MessageCursor<E>,
     }
 
+    impl<E: Message> InputMessageReader<E> {
+        /// Reads the messages that haven't been read yet.
+        pub fn read<'a>(&'a mut self, messages: &'a Messages<E>) -> impl Iterator<Item = &'a E> {
+            self.reader.read(messages)
+        }
+    }
+
     impl<E: Message> Default for InputMessageReader<E> {
         fn default() -> Self {
             Self { reader: default() }
@@ -99,7 +113,7 @@ pub mod systems {
 
     /// The commands to run for `binding` when its input changes to `state`: the commands
     /// themselves on press, and the inverted `+`/`-` commands on release.
-    fn binding_commands<'a>(
+    pub(crate) fn binding_commands<'a>(
         binding: &'a Binding<'static>,
         state: ButtonState,
     ) -> impl Iterator<Item = Cmd<'static>> + 'a {
