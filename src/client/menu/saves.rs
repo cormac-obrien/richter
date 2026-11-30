@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 
 use bevy::{
-    asset::{AssetServer, Assets, Handle, LoadState},
+    asset::{AssetServer, Assets, Handle, LoadState, RenderAssetUsages},
     camera::visibility::Visibility,
     ecs::{
         component::Component,
@@ -176,7 +176,11 @@ pub fn open_save_screen(world: &mut World, mode: SaveScreenMode) {
     let pending_screenshot = match mode {
         SaveScreenMode::Save => world
             .get_resource::<PendingSaveScreenshot>()
-            .map(|screenshot| screenshot.0.clone())
+            .map(|screenshot| Image {
+                // Screenshots are only kept on the CPU, but the preview needs it on the GPU.
+                asset_usage: RenderAssetUsages::default(),
+                ..screenshot.0.clone()
+            })
             .map(|image| world.resource_mut::<Assets<Image>>().add(image)),
         SaveScreenMode::Load => None,
     };
