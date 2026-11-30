@@ -28,6 +28,8 @@ members = [
     "crates/bevy_mod_pakfile",
     "crates/bevy_mod_spr",
     "crates/bevy_mod_commands",
+    "crates/bevy_mod_atlas_text",
+    "crates/seismon-lq-downloader",
 ]
 
 [workspace.package]
@@ -43,6 +45,8 @@ bevy_mod_mdl = { path = "crates/bevy_mod_mdl" }
 bevy_mod_spr = { path = "crates/bevy_mod_spr" }
 bevy_mod_pakfile = { path = "crates/bevy_mod_pakfile" }
 bevy_mod_commands = { path = "crates/bevy_mod_commands" }
+bevy_mod_atlas_text = { path = "crates/bevy_mod_atlas_text" }
+seismon-lq-downloader = { path = "crates/seismon-lq-downloader" }
 lined = { path = "crates/lined" }
 
 bevy = { version = "0.20" }
@@ -104,6 +108,7 @@ bevy_mod_mdl.workspace = true
 bevy_mod_spr.workspace = true
 bevy_mod_pakfile.workspace = true
 bevy_mod_commands.workspace = true
+bevy_mod_atlas_text.workspace = true
 lined.workspace = true
 
 bevy_dev_tools = { workspace = true, optional = true }
@@ -164,6 +169,10 @@ wgpu = { version = "30.0", features = ["spirv", "vulkan-portability"] }
 
 tracing = { version = "^0.1", optional = true }
 
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+directories = { version = "6.0", optional = true }
+seismon-lq-downloader = { workspace = true, optional = true }
+
 [dependencies.bevy_trenchbroom]
 git = "https://github.com/eira-fransham/bevy_trenchbroom.git"
 branch = "each-model-separate-sub-asset-bevy-0.20"
@@ -171,7 +180,8 @@ default-features = false
 features = ["client", "bsp"]
 
 [features]
-default = []
+default = ["lq-auto-download"]
+lq-auto-download = ["dep:seismon-lq-downloader", "dep:directories"]
 fast-compile = ["bevy/dynamic_linking"]
 screen-record = ["dep:bevy_dev_tools", "bevy_dev_tools/screenrecording"]
 dev-tools = [
