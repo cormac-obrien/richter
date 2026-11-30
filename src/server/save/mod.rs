@@ -1,4 +1,7 @@
-//! Saving and loading games (the `save` and `load` commands).
+//! Saving and loading games (the `sv_save` and `sv_load` commands).
+//!
+//! These are the server's halves of the client's `save` and `load` commands, which also handle
+//! quick saves, screenshots and the save and load screens.
 //!
 //! Saves use our own format, which isn't compatible with Quake's `.sav` files: a RON-serialized
 //! [`DynamicWorld`] made with `moonshine-save`, written to `saves/<name>.sav` in the uppermost game
@@ -9,14 +12,18 @@
 //! to how the server stores entities, and as far as possible across changes to the `progs.dat`.
 //!
 //! Saving:
-//! 1. `save` snapshots the level into a temporary [`SavedEdict`] on every edict, and the
+//! 1. `sv_save` snapshots the level into a temporary [`SavedEdict`] on every edict, and the
 //!    [`SavedGlobals`] and [`SavedLevel`] resources.
 //! 2. `moonshine-save` extracts only those into a [`DynamicWorld`], which [`on_saved`] takes.
 //! 3. The temporary state is removed, and the [`DynamicWorld`] is serialized and written in the
 //!    background.
 //!
+//! `sv_save` without a name only does the first two steps, keeping the snapshot as the
+//! [`PendingSave`], so that the client can show the save screen without the game changing in the
+//! meantime. `sv_save --pending <name>` then writes it.
+//!
 //! Loading:
-//! 1. `load` loads the file as a [`SaveGame`] asset.
+//! 1. `sv_load` loads the file as a [`SaveGame`] asset.
 //! 2. Once it's loaded, the map is loaded as for `map`, with the save in `PendingLevel::restore`.
 //! 3. Instead of spawning the map's entities, `moonshine-save` writes the saved world, and
 //!    [`restore`] turns it back into edicts and script state.
@@ -75,9 +82,9 @@ use super::{
 pub const SAVE_VERSION: u32 = 1;
 
 /// The directory (in the uppermost game directory) that saves are written to.
-const SAVE_DIR: &str = "saves";
+pub const SAVE_DIR: &str = "saves";
 
-const SAVE_EXTENSION: &str = "sav";
+pub const SAVE_EXTENSION: &str = "sav";
 
 /// The filter for the entities that are saved: only the snapshots made by [`snapshot`].
 type SaveFilter = With<SavedEdict>;
@@ -95,7 +102,7 @@ pub(super) fn build(app: &mut App) {
         .add_systems(Update, (finish_save_writes, advance_pending_load));
 }
 
-/// Registers `save` and `load` on a server's registry.
+/// Registers `sv_save` and `sv_load` on a server's registry.
 pub(super) fn register_commands(server: &mut EntityWorldMut) {
     server.command(cmd_save).command(cmd_load);
 }
@@ -232,6 +239,8 @@ pub enum SaveError {
     NoWriter { message: String },
     #[snafu(display("Failed to write {}: {source}", path.display()))]
     Write { path: PathBuf, source: AssetWriterError },
+    #[snafu(display("No game state has been captured to save (run `sv_save` without a name)"))]
+    NoPendingSave,
 }
 
 #[derive(Snafu, Debug)]
@@ -247,7 +256,7 @@ pub enum SaveLoadError {
 }
 
 /// The asset path of the save called `name`.
-fn save_path(name: &str) -> Result<PathBuf, SaveError> {
+pub fn save_path(name: &str) -> Result<PathBuf, SaveError> {
     let invalid = name.is_empty()
         || name.contains(['/', '\\', ':'])
         || name.starts_with('.')
@@ -265,21 +274,47 @@ fn save_path(name: &str) -> Result<PathBuf, SaveError> {
 
 // Saving
 
-#[derive(Parser)]
-#[command(name = "save", about = "Save the current game")]
+#[derive(Parser, Debug)]
+#[command(
+    name = "sv_save",
+    about = "Save the current game, or capture it to be saved later with --pending"
+)]
 struct SaveCmd {
-    name: String,
+    /// The name of the save. Without a name, the game is captured but not written.
+    name: Option<String>,
+    /// Write the game captured by an earlier `sv_save` without a name, rather than the current
+    /// game.
+    #[arg(long, requires = "name")]
+    pending: bool,
 }
 
 fn cmd_save(
-    In((caller, SaveCmd { name })): In<(Entity, SaveCmd)>,
+    In((caller, SaveCmd { name, pending })): In<(Entity, SaveCmd)>,
     world: &mut World,
 ) -> ExecResult {
-    match save(world, caller, &name) {
+    let result = match (name, pending) {
+        (None, _) => {
+            return match capture(world) {
+                Ok(saved) => {
+                    world.insert_resource(PendingSave(saved));
+                    Default::default()
+                }
+                Err(e) => e.to_string().into(),
+            };
+        }
+        (Some(name), false) => save(world, caller, &name),
+        (Some(name), true) => save_pending(world, caller, &name),
+    };
+
+    match result {
         Ok(path) => format!("Saving game to {}...", path.display()).into(),
         Err(e) => e.to_string().into(),
     }
 }
+
+/// A snapshot of the game from `sv_save` without a name, to be written by `sv_save --pending`.
+#[derive(Resource)]
+pub struct PendingSave(DynamicWorld);
 
 /// The snapshot of the level, from [`on_saved`].
 #[derive(Resource)]
@@ -299,6 +334,21 @@ struct SaveWrites(Vec<SaveWrite>);
 
 /// Takes a snapshot of the level, and starts serializing and writing it in the background.
 fn save(world: &mut World, caller: Entity, name: &str) -> Result<PathBuf, SaveError> {
+    let path = writable_save_path(world, name)?;
+    let saved = capture(world)?;
+    write(world, caller, path, saved)
+}
+
+/// Starts writing the [`PendingSave`] in the background.
+fn save_pending(world: &mut World, caller: Entity, name: &str) -> Result<PathBuf, SaveError> {
+    let path = writable_save_path(world, name)?;
+    let PendingSave(saved) =
+        world.remove_resource::<PendingSave>().ok_or(SaveError::NoPendingSave)?;
+    write(world, caller, path, saved)
+}
+
+/// The path of the save called `name`, if it isn't already being written.
+fn writable_save_path(world: &World, name: &str) -> Result<PathBuf, SaveError> {
     let path = save_path(name)?;
 
     // Writing the same file twice at once could leave the older (or a mangled) save behind.
@@ -306,6 +356,11 @@ fn save(world: &mut World, caller: Entity, name: &str) -> Result<PathBuf, SaveEr
         return StillSavingSnafu { path }.fail();
     }
 
+    Ok(path)
+}
+
+/// Takes a snapshot of the level.
+fn capture(world: &mut World) -> Result<DynamicWorld, SaveError> {
     let result = snapshot(world).and_then(|()| {
         let mut event = SaveWorld::<SaveFilter>::new(SaveOutput::Drop)
             .include_resource::<SavedGlobals>()
@@ -329,8 +384,16 @@ fn save(world: &mut World, caller: Entity, name: &str) -> Result<PathBuf, SaveEr
     world.remove_resource::<SavedGlobals>();
     world.remove_resource::<SavedLevel>();
 
-    let SavedWorld(saved) = result?;
+    result.map(|SavedWorld(saved)| saved)
+}
 
+/// Serializes and writes a snapshot in the background.
+fn write(
+    world: &mut World,
+    caller: Entity,
+    path: PathBuf,
+    saved: DynamicWorld,
+) -> Result<PathBuf, SaveError> {
     let registry = world.resource::<AppTypeRegistry>().clone();
     let asset_server = world.resource::<AssetServer>().clone();
     let task_path = path.clone();
@@ -617,7 +680,7 @@ fn save_vm_global(
 // Loading
 
 #[derive(Parser)]
-#[command(name = "load", about = "Load a saved game")]
+#[command(name = "sv_load", about = "Load a saved game")]
 struct LoadCmd {
     name: String,
 }
@@ -628,7 +691,7 @@ struct PendingLoad {
     save: Handle<SaveGame>,
     /// The server to load the save on.
     server: Entity,
-    /// The caller of the `load` command, which is told if loading fails.
+    /// The caller of the `sv_load` command, which is told if loading fails.
     caller: Entity,
 }
 
@@ -638,7 +701,7 @@ fn cmd_load(
 ) -> ExecResult {
     let Some(server) = registry_entity(world, caller).filter(|&e| world.get::<Server>(e).is_some())
     else {
-        return "`load` must be run on a server".into();
+        return "`sv_load` must be run on a server".into();
     };
 
     let path = match save_path(&name) {
@@ -985,6 +1048,25 @@ mod tests {
         };
         let ron = ron::to_string(&edict).unwrap();
         assert_eq!(ron::from_str::<SavedEdict>(&ron).unwrap(), edict);
+    }
+
+    #[test]
+    fn pending_save_needs_a_capture() {
+        let mut world = World::new();
+        world.init_resource::<SaveWrites>();
+        let caller = world.spawn_empty().id();
+        assert!(matches!(save_pending(&mut world, caller, "x"), Err(SaveError::NoPendingSave)));
+    }
+
+    #[test]
+    fn save_command_arguments() {
+        let parse = |args: &[&str]| {
+            SaveCmd::try_parse_from(std::iter::once("sv_save").chain(args.iter().copied()))
+        };
+        assert!(matches!(parse(&[]), Ok(SaveCmd { name: None, pending: false })));
+        assert!(matches!(parse(&["a"]), Ok(SaveCmd { name: Some(_), pending: false })));
+        assert!(matches!(parse(&["--pending", "a"]), Ok(SaveCmd { name: Some(_), pending: true })));
+        assert!(parse(&["--pending"]).is_err());
     }
 
     #[test]

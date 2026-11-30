@@ -1703,6 +1703,8 @@ dependencies = [
  "futures",
  "hashbrown 0.15.5",
  "memmap2",
+ "serde",
+ "serde_json",
  "snafu",
  "tokio",
 ]
@@ -7514,6 +7516,7 @@ dependencies = [
  "seismon-utils",
  "serde",
  "serde-lexpr",
+ "serde_json",
  "sha1",
  "sha2",
  "slab",

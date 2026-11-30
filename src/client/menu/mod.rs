@@ -1,17 +1,31 @@
 mod item;
 pub mod render;
+pub mod saves;
 
 use anyhow::bail;
-use bevy::ecs::{
-    entity::Entity,
-    resource::Resource,
-    system::{Commands, In, IntoSystem},
-    world::World,
+use bevy::{
+    ecs::{
+        entity::Entity,
+        resource::Resource,
+        system::{Commands, In, IntoSystem},
+        world::World,
+    },
+    state::state::States,
 };
 
 use bevy_mod_commands::{CName, Registry};
 
 pub use self::item::{Enum, EnumItem, Item, Slider, TextField, Toggle};
+
+/// Which page of the menu is shown while the menu has focus.
+#[derive(States, Default, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MenuPage {
+    /// The [`Menu`].
+    #[default]
+    Main,
+    /// The save or load screen (see [`saves`]).
+    Saves,
+}
 
 #[derive(Default, Clone, Copy, Debug)]
 pub enum MenuState {

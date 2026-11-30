@@ -252,6 +252,7 @@ where
 
 #[derive(Resource)]
 pub struct ConsoleInput {
+    prompt: &'static str,
     editor: Option<Editor<ConsoleInputContext>>,
     keymap: Emacs,
 }
@@ -269,10 +270,16 @@ impl ConsoleInput {
     ///
     /// Initializes the text content to be empty and places the cursor at position 0.
     pub fn new(history: lined::History) -> io::Result<ConsoleInput> {
+        Self::with_prompt(Self::PROMPT, history)
+    }
+
+    /// Constructs a new `ConsoleInput` with a prompt other than [`Self::PROMPT`], e.g. for text
+    /// fields outside of the console.
+    pub fn with_prompt(prompt: &'static str, history: lined::History) -> io::Result<ConsoleInput> {
         let mut keymap = Emacs::new();
 
         let editor = match Editor::new(
-            Prompt::from(Self::PROMPT.to_owned()),
+            Prompt::from(prompt.to_owned()),
             ConsoleInputContext { history, ..default() },
         ) {
             Ok(mut editor) => {
@@ -285,7 +292,7 @@ impl ConsoleInput {
             }
         };
 
-        Ok(ConsoleInput { editor, keymap })
+        Ok(ConsoleInput { prompt, editor, keymap })
     }
 
     /// Send characters to the inner editor
@@ -329,9 +336,19 @@ impl ConsoleInput {
         })
     }
 
-    /// Returns the text currently being edited
+    /// Returns the text currently being edited, after the prompt.
     pub fn get_text(&self) -> impl Iterator<Item = char> + '_ {
-        Self::PROMPT.chars().chain(self.editor.iter().flat_map(|e| e.current_buffer().chars()))
+        self.prompt.chars().chain(self.buffer())
+    }
+
+    /// Returns the text currently being edited, without the prompt.
+    pub fn buffer(&self) -> impl Iterator<Item = char> + '_ {
+        self.editor.iter().flat_map(|e| e.current_buffer().chars())
+    }
+
+    /// The position of the cursor in [`Self::buffer`], in characters.
+    pub fn cursor(&self) -> usize {
+        self.editor.as_ref().map_or(0, Editor::cursor)
     }
 }
 

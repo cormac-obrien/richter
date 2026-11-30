@@ -16,13 +16,19 @@ use bevy::{
         name::Name,
         query::{With, Without},
         resource::Resource,
-        schedule::{IntoScheduleConfigs as _, common_conditions::resource_exists},
+        schedule::{
+            IntoScheduleConfigs as _, SystemCondition as _, common_conditions::resource_exists,
+        },
         system::{Commands, Local, Query, Res, ResMut, Single},
         world::{FromWorld, World},
     },
     image::Image,
     log::warn,
-    state::state::{OnEnter, State},
+    state::{
+        app::AppExtStates as _,
+        condition::in_state,
+        state::{NextState, OnEnter, OnExit, State},
+    },
     time::{Real, Time},
     ui::{
         Display, GlobalZIndex, JustifyContent, Node, PositionType, UiRect, Val, widget::ImageNode,
@@ -35,7 +41,10 @@ use seismon_utils::{QStr, QString, write_if_neq};
 use crate::client::{
     ClientRoot, Connection,
     input::InputFocus,
-    menu::{Item, Menu, MenuBodyView},
+    menu::{
+        Item, Menu, MenuBodyView, MenuPage,
+        saves::{self, SaveScreen},
+    },
     sound::MixerMessage,
     text::{AtlasText, Conchars, gold_text},
     ui::{GLYPH_SIZE, NativeSize, abs_node, abs_rect, fill_node, px, ui_image, ui_text},
@@ -92,11 +101,18 @@ impl Plugin for MenuRenderPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MenuGfx>()
             .init_resource::<MenuSounds>()
-            .add_systems(Startup, systems::spawn_menu_ui)
+            .init_state::<MenuPage>()
+            .add_systems(
+                Startup,
+                (systems::spawn_menu_ui, saves::systems::spawn_save_screen_ui).chain(),
+            )
             .add_systems(
                 OnEnter(InputFocus::Menu),
                 systems::open_menu.run_if(resource_exists::<Menu>),
             )
+            .add_systems(OnExit(InputFocus::Menu), |mut page: ResMut<NextState<MenuPage>>| {
+                page.set(MenuPage::Main);
+            })
             .add_systems(
                 PostUpdate,
                 (
@@ -107,6 +123,9 @@ impl Plugin for MenuRenderPlugin {
                     )
                         .chain()
                         .run_if(resource_exists::<Menu>),
+                    saves::systems::update_save_screen_visibility,
+                    saves::systems::update_save_screen
+                        .run_if(resource_exists::<SaveScreen>.and_then(in_state(MenuPage::Saves))),
                 )
                     .before(crate::client::text::systems::update_atlas_text),
             );
@@ -230,8 +249,19 @@ fn dot_frame(secs: f32) -> usize {
 }
 
 /// The glyph of a blinking cursor at `secs`, alternating between `base` and `base + 1`.
-fn blink_glyph(base: u8, secs: f32) -> u8 {
+pub(crate) fn blink_glyph(base: u8, secs: f32) -> u8 {
     base + ((secs * BLINK_RATE) as u32 & 1) as u8
+}
+
+/// The glyph of a blinking text field caret at `secs`.
+///
+/// The caret's "off" glyph is 10, which is `\n`, so [`AtlasText`] would start a new line there.
+/// That glyph is blank in conchars, so a space is drawn instead.
+pub(crate) fn caret_glyph(secs: f32) -> u8 {
+    match blink_glyph(CARET_GLYPH, secs) {
+        b'\n' => b' ',
+        glyph => glyph,
+    }
 }
 
 /// The slider track: the left end, the middle segments and the right end.
@@ -299,13 +329,19 @@ mod systems {
 
     pub fn update_menu_visibility(
         focus: Res<State<InputFocus>>,
+        page: Res<State<MenuPage>>,
         conn: Option<Res<Connection>>,
         mut root: Single<&mut Visibility, With<MenuRoot>>,
-        mut background: Single<&mut Node, With<MenuBackground>>,
+        mut background: Single<&mut Node, (With<MenuBackground>, Without<MenuCanvas>)>,
+        mut canvas: Single<&mut Node, (With<MenuCanvas>, Without<MenuBackground>)>,
     ) {
         let visibility =
             if *focus.get() == InputFocus::Menu { Visibility::Visible } else { Visibility::Hidden };
         write_if_neq!(**root, visibility);
+
+        // The save and load screens are drawn instead of the menu.
+        let display = if *page.get() == MenuPage::Main { Display::Flex } else { Display::None };
+        write_if_neq!(canvas.display, display);
 
         // `M_Draw` draws the console background when the console is forced up, i.e. when we are
         // disconnected. Otherwise the menu is drawn directly over the world.
@@ -507,10 +543,7 @@ mod systems {
                 Item::TextField(field) => {
                     let mut bytes = field.text().as_bytes().to_vec();
                     if cursor == Some(i) {
-                        bytes.insert(
-                            field.cursor().min(bytes.len()),
-                            blink_glyph(CARET_GLYPH, secs),
-                        );
+                        bytes.insert(field.cursor().min(bytes.len()), caret_glyph(secs));
                     }
                     glyphs(&bytes)
                 }
@@ -564,5 +597,7 @@ mod tests {
         assert_eq!(blink_glyph(CURSOR_GLYPH, 0.), 12);
         assert_eq!(blink_glyph(CURSOR_GLYPH, 0.3), 13);
         assert_eq!(blink_glyph(CURSOR_GLYPH, 0.5), 12);
+        assert_eq!(caret_glyph(0.), b' ');
+        assert_eq!(caret_glyph(0.3), 11);
     }
 }

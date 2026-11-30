@@ -13,6 +13,7 @@ mod loading_screen;
 pub mod menu;
 pub mod particles;
 mod post_process;
+pub mod saves;
 mod server_msg;
 mod sky;
 pub mod sound;
@@ -109,7 +110,7 @@ pub struct SeismonClientPlugin<
 /// The local client's state. Holds the client's [`Registry`](bevy_mod_commands::Registry) and
 /// the [`PendingCommands`] queue that its console, key bindings and menus run commands on.
 #[derive(Component, Debug, Default)]
-#[require(input::MouseDelta)]
+#[require(input::MouseDelta, saves::LastSave)]
 pub struct ClientRoot;
 
 /// A server that the client hosts, e.g. a listen server.
@@ -253,6 +254,15 @@ pub fn default_world_camera() -> impl Bundle {
 
 pub const OVERLAY_RENDER_LAYER: Layer = 1;
 
+/// The camera rendering a view of the world, as opposed to its overlay camera (which has render
+/// layers) and its save screenshot camera.
+pub(crate) type WorldCameraFilter = (
+    With<Camera3d>,
+    With<systems::frame::ViewFor>,
+    Without<bevy::camera::visibility::RenderLayers>,
+    Without<saves::SaveScreenshotCamera>,
+);
+
 /// The default set of components for the camera used to render the viewmodel and UI.
 pub fn default_overlay_camera() -> impl Bundle {
     (
@@ -307,6 +317,8 @@ where
         let default_overlay_camera_template = app.world_mut().spawn(default_overlay_camera()).id();
 
         app.register_disabling_component::<Template>();
+
+        saves::build(app);
 
         let app = app
             .init_asset::<Palette>()
