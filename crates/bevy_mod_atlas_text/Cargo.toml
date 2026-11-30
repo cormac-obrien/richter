@@ -1,0 +1,11 @@
+[package]
+name = "bevy_mod_atlas_text"
+version = "0.1.0"
+edition = "2024"
+description = "Bitmap-font text drawn from a texture atlas of glyphs, in the style of Quake's conchars"
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+bevy.workspace = true
+seismon-utils.workspace = true

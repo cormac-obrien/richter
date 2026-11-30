@@ -64,14 +64,13 @@ use crate::{
 use beef::Cow;
 use bevy::{
     asset::{AssetServer, LoadState},
-    camera::visibility::{Layer, RenderLayers, VisibilitySystems},
+    camera::visibility::{Layer, RenderLayers},
     ecs::{
         message::MessageCursor,
         system::{Res, ResMut},
     },
     prelude::*,
     time::{Time, Virtual},
-    ui::UiSystems,
     window::PrimaryWindow,
 };
 use bevy_mod_billboard::plugin::BillboardPlugin;
@@ -425,20 +424,6 @@ where
             )
             .add_systems(
                 PostUpdate,
-                // Changed lines get new glyph entities, which must exist before UI layout and
-                // visibility propagation or the line is blank for a frame. Every set is listed
-                // as Bevy only orders most of them weakly with respect to each other.
-                text::systems::update_atlas_text
-                    .before(UiSystems::Prepare)
-                    .before(UiSystems::Propagate)
-                    .before(UiSystems::Content)
-                    .before(UiSystems::Layout)
-                    .before(UiSystems::PostLayout)
-                    .before(UiSystems::Stack)
-                    .before(VisibilitySystems::VisibilityPropagate),
-            )
-            .add_systems(
-                PostUpdate,
                 systems::apply_local_view_angles
                     .run_if(resource_exists::<Connection>)
                     .before(TransformSystems::Propagate),
@@ -465,6 +450,7 @@ where
                     state_changed::<ClientGameState>.and_then(in_state(ClientGameState::InGame)),
                 ),
             )
+            .add_plugins(bevy_mod_atlas_text::AtlasTextPlugin)
             .add_plugins(HudPlugin::default())
             .add_plugins(ui::UiPlugin)
             .add_plugins(menu::render::MenuRenderPlugin)
