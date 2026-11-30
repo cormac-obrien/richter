@@ -25,6 +25,8 @@ cargo binstall --git https://github.com/eira-fransham/seismon seismon
 cargo install --locked --git https://github.com/eira-fransham/seismon.git
 ```
 
+Note that you _do not_ need to have Quake installed. If no game files are found, Seismon will prompt to download LibreQuake, a free, GPL-licensed total conversion which works as a base for the vast majority of mods.
+
 ### Running
 
 Run the original Quake or other total conversions such as LibreQuake:
