@@ -67,6 +67,10 @@ const ROW_TOP: f32 = 32.;
 const VISIBLE_ROWS: usize = 9;
 /// The longest name shown, in characters.
 const MAX_ROW_LEN: usize = ((CANVAS_WIDTH - 2. * ROW_LEFT) / GLYPH_SIZE) as usize;
+/// The width of the rows, in Quake pixels. Glyphs are laid out in whole UI pixels, so a row exactly
+/// as wide as its text can be a pixel too narrow and wrap its last glyph. Rows have room for more
+/// than [`MAX_ROW_LEN`] glyphs instead.
+const ROW_WIDTH: f32 = CANVAS_WIDTH - ROW_LEFT;
 /// The position and size of the screenshot of the selected save, below the rows.
 const PREVIEW_RECT: (f32, f32, f32, f32) = (96., 112., 128., 72.);
 
@@ -252,7 +256,7 @@ pub(crate) mod systems {
             commands.spawn((
                 Name::new(format!("row {i}")),
                 SaveScreenRow(i),
-                abs_rect(ROW_LEFT, ROW_TOP + i as f32 * GLYPH_SIZE, 0., GLYPH_SIZE),
+                abs_rect(ROW_LEFT, ROW_TOP + i as f32 * GLYPH_SIZE, ROW_WIDTH, GLYPH_SIZE),
                 ui_text(&conchars),
                 ChildOf(canvas),
             ));
@@ -284,17 +288,17 @@ pub(crate) mod systems {
             Row::New => {
                 let name = screen.name.buffer().collect::<String>();
                 if !selected {
-                    return QString::from(if name.is_empty() {
-                        "New save...".to_owned()
-                    } else {
-                        name
-                    });
+                    if name.is_empty() {
+                        return QString::from("New save...".to_owned());
+                    }
+                    let name = &name[..name.floor_char_boundary(MAX_ROW_LEN)];
+                    return QString::from(name.to_owned());
                 }
 
                 let mut bytes = gold_text(&name).raw.to_vec();
                 let cursor = screen.name.cursor().min(bytes.len());
                 bytes.insert(cursor, caret_glyph(secs));
-                QStr::from(&bytes[..]).into_owned()
+                QStr::from(visible_window(&bytes, cursor, MAX_ROW_LEN)).into_owned()
             }
             Row::Save { name, .. } => {
                 let name = &name[..name.floor_char_boundary(MAX_ROW_LEN)];
@@ -304,12 +308,15 @@ pub(crate) mod systems {
         }
     }
 
-    type RowQuery<'w, 's> = Query<
-        'w,
-        's,
-        (&'static SaveScreenRow, &'static mut AtlasText, &'static mut Node),
-        Without<SaveScreenPreview>,
-    >;
+    /// The part of `text` that fits in `len` glyphs and shows the glyph at `cursor`, scrolling
+    /// as little as possible.
+    pub(super) fn visible_window(text: &[u8], cursor: usize, len: usize) -> &[u8] {
+        let start = (cursor + 1).saturating_sub(len).min(text.len().saturating_sub(len));
+        &text[start..text.len().min(start + len)]
+    }
+
+    type RowQuery<'w, 's> =
+        Query<'w, 's, (&'static SaveScreenRow, &'static mut AtlasText), Without<SaveScreenPreview>>;
 
     pub fn update_save_screen(
         mut screen: ResMut<SaveScreen>,
@@ -346,9 +353,8 @@ pub(crate) mod systems {
             (texts, selected_save)
         };
 
-        for (&SaveScreenRow(i), mut text, mut node) in &mut rows {
+        for (&SaveScreenRow(i), mut text) in &mut rows {
             let new_text = texts.get(i).cloned().unwrap_or_default();
-            write_if_neq!(node.width, px(new_text.raw.len() as f32 * GLYPH_SIZE));
             write_if_neq!(text.text, new_text);
         }
 
@@ -502,5 +508,19 @@ pub(crate) mod systems {
         }
 
         close_menu(conn.is_some(), &mut next_focus);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::systems::visible_window;
+
+    #[test]
+    fn visible_window_shows_the_cursor() {
+        assert_eq!(visible_window(b"abc", 3, 5), b"abc");
+        assert_eq!(visible_window(b"abcdefgh", 0, 4), b"abcd");
+        assert_eq!(visible_window(b"abcdefgh", 2, 4), b"abcd");
+        assert_eq!(visible_window(b"abcdefgh", 5, 4), b"cdef");
+        assert_eq!(visible_window(b"abcdefgh", 7, 4), b"efgh");
     }
 }
