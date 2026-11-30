@@ -254,6 +254,15 @@ pub fn default_world_camera() -> impl Bundle {
 
 pub const OVERLAY_RENDER_LAYER: Layer = 1;
 
+/// The camera rendering a view of the world, as opposed to its overlay camera (which has render
+/// layers) and its save screenshot camera.
+pub(crate) type WorldCameraFilter = (
+    With<Camera3d>,
+    With<systems::frame::ViewFor>,
+    Without<bevy::camera::visibility::RenderLayers>,
+    Without<saves::SaveScreenshotCamera>,
+);
+
 /// The default set of components for the camera used to render the viewmodel and UI.
 pub fn default_overlay_camera() -> impl Bundle {
     (

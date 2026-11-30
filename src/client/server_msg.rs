@@ -179,6 +179,15 @@ impl ServerMsgCtx<'_, '_> {
             .insert((ViewFor(view_entity), ChildOf(view_entity)))
             .queue(view::capture_view_base);
 
+        // Renders the same view as the world camera for save screenshots.
+        world_camera_entity
+            .clone_and_spawn_with_opt_out(|builder| {
+                builder.deny::<Template>();
+            })
+            .insert((ViewFor(view_entity), ChildOf(view_entity)))
+            .queue(view::capture_view_base)
+            .queue(saves::make_save_screenshot_camera);
+
         let overlay_template = self
             .settings
             .camera_templates

@@ -45,7 +45,6 @@ use crate::client::{
         Item, Menu, MenuBodyView, MenuPage,
         saves::{self, SaveScreen},
     },
-    saves::{SaveScreenshots, take_save_screenshots},
     sound::MixerMessage,
     text::{AtlasText, Conchars, gold_text},
     ui::{GLYPH_SIZE, NativeSize, abs_node, abs_rect, fill_node, px, ui_image, ui_text},
@@ -118,8 +117,6 @@ impl Plugin for MenuRenderPlugin {
                 PostUpdate,
                 (
                     systems::update_menu_visibility,
-                    // After the menu is hidden for them.
-                    take_save_screenshots.after(systems::update_menu_visibility),
                     (
                         systems::rebuild_menu_page,
                         (systems::update_menu_cursor, systems::update_menu_values),
@@ -333,18 +330,13 @@ mod systems {
     pub fn update_menu_visibility(
         focus: Res<State<InputFocus>>,
         page: Res<State<MenuPage>>,
-        screenshots: Res<SaveScreenshots>,
         conn: Option<Res<Connection>>,
         mut root: Single<&mut Visibility, With<MenuRoot>>,
         mut background: Single<&mut Node, (With<MenuBackground>, Without<MenuCanvas>)>,
         mut canvas: Single<&mut Node, (With<MenuCanvas>, Without<MenuBackground>)>,
     ) {
-        // The menu is hidden in the screenshot taken for the save screen.
-        let visibility = if *focus.get() == InputFocus::Menu && !screenshots.hides_menu() {
-            Visibility::Visible
-        } else {
-            Visibility::Hidden
-        };
+        let visibility =
+            if *focus.get() == InputFocus::Menu { Visibility::Visible } else { Visibility::Hidden };
         write_if_neq!(**root, visibility);
 
         // The save and load screens are drawn instead of the menu.

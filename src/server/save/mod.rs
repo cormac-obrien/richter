@@ -297,7 +297,7 @@ fn cmd_save(
             return match capture(world) {
                 Ok(saved) => {
                     world.insert_resource(PendingSave(saved));
-                    "Captured the game to save".into()
+                    Default::default()
                 }
                 Err(e) => e.to_string().into(),
             };

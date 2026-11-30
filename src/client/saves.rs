@@ -21,12 +21,17 @@ use bevy::{
         AssetLoader, LoadContext,
         io::{AssetSourceId, Reader},
     },
+    camera::RenderTarget,
     prelude::*,
-    render::view::window::screenshot::{Screenshot, ScreenshotCaptured},
+    render::{
+        render_resource::TextureFormat,
+        view::window::screenshot::{Screenshot, ScreenshotCaptured},
+    },
     tasks::IoTaskPool,
 };
 use bevy_mod_commands::{Cmd, ExecResult, RegisterCmdExt as _};
 use bevy_mod_pakfile::{DIRECTORY_LISTING, DirectoryListing};
+use bevy_seedling::spatial::SpatialListener3D;
 use chrono::{DateTime, TimeZone};
 use clap::Parser;
 use snafu::Snafu;
@@ -39,16 +44,16 @@ use crate::{
     server::save::{SAVE_DIR, SAVE_EXTENSION, save_path},
 };
 
-/// The largest size of save screenshots. Screenshots are scaled down to fit, keeping their aspect
-/// ratio.
-const SCREENSHOT_SIZE: (u32, u32) = (320, 200);
+/// The size of save screenshots, whatever the size of the window.
+const SCREENSHOT_SIZE: UVec2 = UVec2::new(640, 360);
 
 const SCREENSHOT_EXTENSION: &str = "png";
 
 pub(super) fn build(app: &mut App) {
     app.init_asset::<SaveList>()
         .init_asset_loader::<SaveListLoader>()
-        .init_resource::<SaveScreenshots>();
+        .init_resource::<SaveScreenshots>()
+        .add_systems(PostUpdate, (capture_save_screenshots, start_save_screenshots).chain());
 }
 
 pub(super) fn register_commands(client: &mut EntityWorldMut) {
@@ -173,27 +178,14 @@ enum ScreenshotPurpose {
 }
 
 /// The screenshots requested by `save`.
-///
-/// Screenshots are taken in [`take_save_screenshots`], after the menu's visibility is updated, so
-/// that the menu can be hidden in them.
 #[derive(Resource, Debug, Default)]
 pub struct SaveScreenshots {
     requested: Vec<ScreenshotPurpose>,
-    /// Whether a screenshot for the save screen has been requested and not yet taken.
-    capturing_for_save_screen: bool,
 }
 
 impl SaveScreenshots {
     fn request(&mut self, purpose: ScreenshotPurpose) {
-        if matches!(purpose, ScreenshotPurpose::SaveScreen) {
-            self.capturing_for_save_screen = true;
-        }
         self.requested.push(purpose);
-    }
-
-    /// Whether the menu should be hidden, so that it isn't in a screenshot.
-    pub fn hides_menu(&self) -> bool {
-        self.capturing_for_save_screen
     }
 }
 
@@ -201,39 +193,126 @@ impl SaveScreenshots {
 #[derive(Resource, Debug)]
 pub struct PendingSaveScreenshot(pub Image);
 
-/// Takes the screenshots requested by `save`.
-pub fn take_save_screenshots(mut commands: Commands, mut screenshots: ResMut<SaveScreenshots>) {
-    for purpose in screenshots.requested.drain(..) {
-        let mut screenshot = commands.spawn(Screenshot::primary_window());
-        match purpose {
-            ScreenshotPurpose::Save(path) => {
-                screenshot.observe(
-                    move |captured: On<ScreenshotCaptured>, assets: Res<AssetServer>| {
-                        write_screenshot(assets.clone(), captured.image.clone(), path.clone());
-                    },
-                );
+/// A camera that renders a view of the world into an image for save screenshots, so that nothing
+/// drawn over the world (the HUD, console, menu or viewmodel) is in them.
+///
+/// Every view has one next to its world camera (see [`make_save_screenshot_camera`]). It is only
+/// active while it is taking a screenshot.
+#[derive(Component, Debug)]
+pub struct SaveScreenshotCamera {
+    image: Handle<Image>,
+    /// The screenshot being taken, if any.
+    capture: Option<Capture>,
+}
+
+#[derive(Debug)]
+struct Capture {
+    purpose: ScreenshotPurpose,
+    /// Whether the screenshot has been requested.
+    armed: bool,
+}
+
+/// Turns a copy of a view's world camera into its [`SaveScreenshotCamera`].
+pub fn make_save_screenshot_camera(mut entity: EntityWorldMut) {
+    let image = entity.world_scope(|world| {
+        world.resource_mut::<Assets<Image>>().add(Image::new_target_texture(
+            SCREENSHOT_SIZE.x,
+            SCREENSHOT_SIZE.y,
+            TextureFormat::Rgba8UnormSrgb,
+            None,
+        ))
+    });
+    // There must only be one listener.
+    entity.remove::<SpatialListener3D>();
+    if let Some(mut camera) = entity.get_mut::<Camera>() {
+        camera.is_active = false;
+    }
+    entity.insert((
+        RenderTarget::Image(image.clone().into()),
+        SaveScreenshotCamera { image, capture: None },
+    ));
+}
+
+/// Activates a [`SaveScreenshotCamera`] for each screenshot requested by `save`, one at a time.
+fn start_save_screenshots(
+    mut commands: Commands,
+    mut screenshots: ResMut<SaveScreenshots>,
+    mut cameras: Query<(&mut Camera, &mut SaveScreenshotCamera)>,
+) {
+    if screenshots.requested.is_empty() {
+        return;
+    }
+
+    if cameras.is_empty() {
+        warn!("There is no camera to take save screenshots with");
+        for purpose in screenshots.requested.drain(..) {
+            if let ScreenshotPurpose::SaveScreen = purpose {
+                commands.remove_resource::<PendingSaveScreenshot>();
+                commands.queue(|world: &mut World| open_save_screen(world, SaveScreenMode::Save));
             }
-            ScreenshotPurpose::SaveScreen => {
-                screenshot.observe(
-                    |captured: On<ScreenshotCaptured>,
-                     mut commands: Commands,
-                     mut screenshots: ResMut<SaveScreenshots>| {
-                        screenshots.capturing_for_save_screen = false;
+        }
+        return;
+    }
+
+    for (mut camera, mut screenshot_camera) in &mut cameras {
+        if screenshot_camera.capture.is_some() || screenshots.requested.is_empty() {
+            continue;
+        }
+        let purpose = screenshots.requested.remove(0);
+        camera.is_active = true;
+        screenshot_camera.capture = Some(Capture { purpose, armed: false });
+    }
+}
+
+/// Takes the screenshots of active [`SaveScreenshotCamera`]s, a frame after they were activated
+/// so that they have rendered into their images.
+fn capture_save_screenshots(
+    mut commands: Commands,
+    mut cameras: Query<(Entity, &mut SaveScreenshotCamera)>,
+) {
+    for (camera, mut screenshot_camera) in &mut cameras {
+        let image = screenshot_camera.image.clone();
+        let Some(capture) = &mut screenshot_camera.capture else {
+            continue;
+        };
+        if capture.armed {
+            continue;
+        }
+        capture.armed = true;
+
+        commands.spawn(Screenshot::image(image)).observe(
+            move |captured: On<ScreenshotCaptured>,
+                  mut commands: Commands,
+                  assets: Res<AssetServer>,
+                  mut cameras: Query<(&mut Camera, &mut SaveScreenshotCamera)>| {
+                let Ok((mut camera, mut screenshot_camera)) = cameras.get_mut(camera) else {
+                    return;
+                };
+                camera.is_active = false;
+                let Some(capture) = screenshot_camera.capture.take() else {
+                    return;
+                };
+
+                match capture.purpose {
+                    ScreenshotPurpose::Save(path) => {
+                        write_screenshot(assets.clone(), captured.image.clone(), path);
+                    }
+                    ScreenshotPurpose::SaveScreen => {
                         commands.insert_resource(PendingSaveScreenshot(captured.image.clone()));
                         commands.queue(|world: &mut World| {
                             open_save_screen(world, SaveScreenMode::Save);
                         });
-                    },
-                );
-            }
-        }
+                    }
+                }
+            },
+        );
     }
 }
 
-/// Scales down and encodes a screenshot as a PNG.
+/// Encodes a screenshot as a PNG.
 fn encode_screenshot(image: Image) -> Result<Vec<u8>, String> {
     let image = image.try_into_dynamic().map_err(|e| e.to_string())?;
-    let image = image.thumbnail(SCREENSHOT_SIZE.0, SCREENSHOT_SIZE.1).into_rgb8();
+    let image = image.into_rgb8();
 
     let mut out = Cursor::new(Vec::new());
     image.write_to(&mut out, image::ImageFormat::Png).map_err(|e| e.to_string())?;
@@ -319,7 +398,6 @@ fn cmd_save(
 
     match commit_save(&mut forward, caller, &mut last_save, &name, false) {
         Ok(path) => {
-            // TODO: The screenshot includes whatever is on top of the game, e.g. the console.
             screenshots.request(ScreenshotPurpose::Save(path));
             ExecResult::default()
         }

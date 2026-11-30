@@ -35,7 +35,7 @@ use self::effects::{
     PROP_VIEW_FORWARD, PROP_VIEW_ORIGIN, PType,
 };
 use crate::{
-    client::{Connection, systems::frame::ViewFor},
+    client::{Connection, WorldCameraFilter},
     common::{
         net::{PointEntityKind, TempEntity},
         wad::{DEFAULT_PALETTE_PATH, Palette},
@@ -424,10 +424,6 @@ fn spawn_particle_effects(
         }
     }
 }
-
-/// The camera rendering the world, as opposed to the overlay camera (which has render layers).
-type WorldCameraFilter =
-    (With<Camera3d>, With<ViewFor>, Without<bevy::camera::visibility::RenderLayers>);
 
 /// Tells every effect where the camera is, so it can clamp its particles' on-screen size.
 fn update_view_properties(

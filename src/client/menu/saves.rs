@@ -68,7 +68,7 @@ const VISIBLE_ROWS: usize = 9;
 /// The longest name shown, in characters.
 const MAX_ROW_LEN: usize = ((CANVAS_WIDTH - 2. * ROW_LEFT) / GLYPH_SIZE) as usize;
 /// The position and size of the screenshot of the selected save, below the rows.
-const PREVIEW_RECT: (f32, f32, f32, f32) = (96., 112., 128., 80.);
+const PREVIEW_RECT: (f32, f32, f32, f32) = (96., 112., 128., 72.);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SaveScreenMode {
