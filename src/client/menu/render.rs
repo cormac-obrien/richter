@@ -86,7 +86,7 @@ const BLINK_RATE: f32 = 4.;
 /// Conchars index of the blinking menu cursor (alternates with the next glyph).
 const CURSOR_GLYPH: u8 = 12;
 /// Conchars index of the blinking text field caret (alternates with the next glyph).
-pub(crate) const CARET_GLYPH: u8 = 10;
+const CARET_GLYPH: u8 = 10;
 
 /// The number of segments in the middle of the slider (`SLIDER_RANGE`).
 const SLIDER_RANGE: usize = 10;
@@ -254,6 +254,17 @@ fn dot_frame(secs: f32) -> usize {
 /// The glyph of a blinking cursor at `secs`, alternating between `base` and `base + 1`.
 pub(crate) fn blink_glyph(base: u8, secs: f32) -> u8 {
     base + ((secs * BLINK_RATE) as u32 & 1) as u8
+}
+
+/// The glyph of a blinking text field caret at `secs`.
+///
+/// The caret's "off" glyph is 10, which is `\n`, so [`AtlasText`] would start a new line there.
+/// That glyph is blank in conchars, so a space is drawn instead.
+pub(crate) fn caret_glyph(secs: f32) -> u8 {
+    match blink_glyph(CARET_GLYPH, secs) {
+        b'\n' => b' ',
+        glyph => glyph,
+    }
 }
 
 /// The slider track: the left end, the middle segments and the right end.
@@ -540,10 +551,7 @@ mod systems {
                 Item::TextField(field) => {
                     let mut bytes = field.text().as_bytes().to_vec();
                     if cursor == Some(i) {
-                        bytes.insert(
-                            field.cursor().min(bytes.len()),
-                            blink_glyph(CARET_GLYPH, secs),
-                        );
+                        bytes.insert(field.cursor().min(bytes.len()), caret_glyph(secs));
                     }
                     glyphs(&bytes)
                 }
@@ -597,5 +605,7 @@ mod tests {
         assert_eq!(blink_glyph(CURSOR_GLYPH, 0.), 12);
         assert_eq!(blink_glyph(CURSOR_GLYPH, 0.3), 13);
         assert_eq!(blink_glyph(CURSOR_GLYPH, 0.5), 12);
+        assert_eq!(caret_glyph(0.), b' ');
+        assert_eq!(caret_glyph(0.3), 11);
     }
 }

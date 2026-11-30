@@ -42,7 +42,7 @@ use crate::{
         },
         menu::{
             MenuPage,
-            render::{CARET_GLYPH, MenuRoot, MenuSounds, blink_glyph},
+            render::{MenuRoot, MenuSounds, caret_glyph},
         },
         saves::{
             LastSave, PendingSaveScreenshot, SaveList, commit_load, commit_save, save_list_path,
@@ -193,7 +193,9 @@ pub fn open_save_screen(world: &mut World, mode: SaveScreenMode) {
         screenshots: HashMap::default(),
         pending_screenshot,
     });
-    world.resource_mut::<NextState<InputFocus>>().set(InputFocus::Menu);
+    // Not `set`: when opened from the menu, re-entering it would run `OnExit(InputFocus::Menu)`,
+    // which goes back to the main page.
+    world.resource_mut::<NextState<InputFocus>>().set_if_different(InputFocus::Menu);
     world.resource_mut::<NextState<MenuPage>>().set(MenuPage::Saves);
 }
 
@@ -291,7 +293,7 @@ pub(crate) mod systems {
 
                 let mut bytes = gold_text(&name).raw.to_vec();
                 let cursor = screen.name.cursor().min(bytes.len());
-                bytes.insert(cursor, blink_glyph(CARET_GLYPH, secs));
+                bytes.insert(cursor, caret_glyph(secs));
                 QStr::from(&bytes[..]).into_owned()
             }
             Row::Save { name, .. } => {
