@@ -20,7 +20,7 @@ bevy_world_serialization.workspace = true
 bevy_tasks.workspace = true
 bevy_transform.workspace = true
 
-bevy_mod_billboard.workspace = true
+bevy_billboard.workspace = true
 bevy_mod_mdl.workspace = true
 futures.workspace = true
 futures-byteorder.workspace = true

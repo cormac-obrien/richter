@@ -1,4 +1,5 @@
 use bevy_asset::{Assets, Handle};
+use bevy_billboard::BillboardTexture;
 use bevy_ecs::{
     change_detection::Mut,
     component::Component,
@@ -8,7 +9,6 @@ use bevy_ecs::{
     system::{ParamSet, Query, Res},
 };
 use bevy_log::error;
-use bevy_mod_billboard::BillboardTexture;
 use bevy_mod_mdl::MdlSettings;
 use bevy_reflect::Reflect;
 

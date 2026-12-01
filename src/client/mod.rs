@@ -74,7 +74,7 @@ use bevy::{
     time::{Time, Virtual},
     window::PrimaryWindow,
 };
-use bevy_mod_billboard::plugin::BillboardPlugin;
+use bevy_billboard::plugin::BillboardPlugin;
 use bevy_mod_commands::{
     Cmd, CommandsSystems, ConsoleError, CvarCache, CvarCacheExt as _, PendingCommands, RunCmd,
 };

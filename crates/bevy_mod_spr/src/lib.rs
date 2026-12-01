@@ -2,12 +2,12 @@ use std::{io, time::Duration};
 
 use bevy_app::{Plugin, PostUpdate};
 use bevy_asset::{Asset, AssetApp, AssetLoader, Handle};
+use bevy_billboard::{BillboardMesh, BillboardTexture};
 use bevy_ecs::{schedule::IntoScheduleConfigs as _, world::World};
 use bevy_image::Image;
 use bevy_log::{debug, warn};
 use bevy_math::Vec3;
 use bevy_mesh::Mesh;
-use bevy_mod_billboard::{BillboardMesh, BillboardTexture};
 use bevy_reflect::Reflect;
 use bevy_shape::Rectangle;
 use bevy_tasks::ConditionalSendFuture;

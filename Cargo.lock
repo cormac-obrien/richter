@@ -943,6 +943,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bevy_billboard"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a671e5a1f9ab49a51e53f17638af2703159b109d4a8223d9c52155626fd601c"
+dependencies = [
+ "bevy",
+ "bitflags 2.13.2",
+ "smallvec",
+]
+
+[[package]]
 name = "bevy_camera"
 version = "0.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1743,16 +1754,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bevy_mod_billboard"
-version = "0.8.0"
-source = "git+https://github.com/eira-fransham/bevy_mod_billboard.git?branch=bevy-0.20#b8b9106c6470ed3269a5bbc0c9df4df3d740964e"
-dependencies = [
- "bevy",
- "bitflags 2.13.2",
- "smallvec",
-]
-
-[[package]]
 name = "bevy_mod_commands"
 version = "0.1.0"
 dependencies = [
@@ -2035,12 +2036,12 @@ version = "0.1.0"
 dependencies = [
  "bevy_app",
  "bevy_asset",
+ "bevy_billboard",
  "bevy_ecs",
  "bevy_image",
  "bevy_log",
  "bevy_math",
  "bevy_mesh",
- "bevy_mod_billboard",
  "bevy_mod_mdl",
  "bevy_reflect",
  "bevy_render",
@@ -7874,10 +7875,10 @@ dependencies = [
  "beef",
  "bevy",
  "bevy-inspector-egui",
+ "bevy_billboard",
  "bevy_dev_tools",
  "bevy_hanabi",
  "bevy_mod_atlas_text",
- "bevy_mod_billboard",
  "bevy_mod_commands",
  "bevy_mod_mdl",
  "bevy_mod_pakfile",
