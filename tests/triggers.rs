@@ -95,6 +95,40 @@ fn start_e1m1_slipgate() {
     assert_eq!(changing_to(&app), Some("maps/e1m1.bsp"));
 }
 
+/// QuakeC's `func_door` links doors into teams in `LinkDoors`, 0.1 seconds after it spawns. Until
+/// then its `owner` is the world, and using it (as `door_use` does with `self.owner`) silently does
+/// nothing. Quake runs the two frames before the player spawns 0.1 seconds long, so every door is
+/// linked by the time the player can touch anything. LibreQuake's `lq_e3m1` relies on this: the
+/// player starts in a `trigger_once` for the elevator they're standing in.
+///
+/// This uses the default tick rate, as the harness's longer ticks would hide the problem.
+#[test]
+#[ignore = "needs the Quake data, see the module docs"]
+fn e1m1_doors_linked_before_player_spawns() {
+    let mut app = build_app(quake_dir());
+    app.run_cmd("reset sv_mintic");
+    app.server_world_mut().insert_resource(TimeUpdateStrategy::ManualDuration(DEFAULT_TICK));
+    load(&mut app, "e1m1");
+
+    let snapshot = parity::snapshot(app.server_world()).expect("e1m1 has no level");
+    let field = |fields: &[(String, String)], name: &str| {
+        fields.iter().find(|(field, _)| field == name).map(|(_, value)| value.clone())
+    };
+    let doors = snapshot
+        .edicts
+        .iter()
+        .filter(|(_, fields)| field(fields, "classname").as_deref() == Some("\"door\""))
+        .collect::<Vec<_>>();
+    assert!(!doors.is_empty(), "e1m1 has no doors");
+    for (edict, fields) in doors {
+        // A door still waiting to link has no owner and a think due. Secret doors (which are
+        // also called "door") never link, so they have neither.
+        let unlinked = field(fields, "owner").as_deref() == Some("e0")
+            && field(fields, "nextthink").as_deref() != Some("0.0");
+        assert!(!unlinked, "door e{edict} wasn't linked before the player spawned");
+    }
+}
+
 /// The trigger field which QuakeC's `LinkDoors` puts around the first double door in `e1m1` is
 /// created and given its size some time after the level starts, so it has to be relinked by
 /// `setsize` itself. This uses the default tick rate, as at longer ticks the field is relinked

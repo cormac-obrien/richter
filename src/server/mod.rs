@@ -1785,14 +1785,18 @@ pub mod systems {
             return Ok(());
         }
 
-        let delta = world.resource::<clock::ServerClock>().tick();
+        /// The length of each settle frame, `host_frametime` in `sv_init.c`, whatever the tick.
+        ///
+        /// QuakeC relies on this: e.g. `func_door` links doors into teams 0.1 seconds after it
+        /// spawns, and a door used before then silently does nothing.
+        const SETTLE_FRAME_TIME: Duration = Duration::from_millis(100);
 
         // In `sv_init.c` there is a comment saying to run physics twice before starting the server
         // properly to "allow everything to settle". Restored levels have settled already.
         let settle_frames = if world.resource::<Session>().restored { 0 } else { 2 };
         for _ in 0..settle_frames {
             let clients = active_client_entities(world);
-            for (ent, err) in ServerCtx::new(world).physics(&clients, delta)? {
+            for (ent, err) in ServerCtx::new(world).physics(&clients, SETTLE_FRAME_TIME)? {
                 error!("Failed running frame for {ent}: {}", Report::from_error(err));
             }
         }
