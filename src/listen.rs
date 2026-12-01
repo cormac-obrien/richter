@@ -168,10 +168,8 @@ impl Plugin for SeismonListenServerPlugin {
     fn build(&self, app: &mut App) {
         let server = match &self.mode {
             ListenServerMode::SameWorld => {
-                app.add_plugins(SeismonServerPlugin).add_systems(
-                    PostUpdate,
-                    clear_stale_messages.before(handle_server_events),
-                );
+                app.add_plugins(SeismonServerPlugin)
+                    .add_systems(PostUpdate, clear_stale_messages.before(handle_server_events));
                 spawn_server(app.world_mut()).id()
             }
             ListenServerMode::Thread { asset_sources } => {

@@ -8,12 +8,12 @@ use crate::*;
 
 pub struct GeometryPlugin;
 impl Plugin for GeometryPlugin {
-	fn build(&self, app: &mut App) {
-		#[rustfmt::skip]
+    fn build(&self, app: &mut App) {
+        #[rustfmt::skip]
 		app
 			.init_asset::<BrushesAsset>()
 		;
-	}
+    }
 }
 
 /// Contains the brushes that a solid entity is made of.
@@ -21,15 +21,15 @@ impl Plugin for GeometryPlugin {
 #[reflect(Component)]
 #[require(Transform)]
 pub enum Brushes {
-	/// Brushes are stored directly in the component itself, useful if you need to dynamically edit brushes.
-	///
-	/// NOTE: Dynamic brush mesh generation is not officially supported. ([see issue](https://github.com/Noxmore/bevy_trenchbroom/issues/25))
-	Owned(BrushesAsset),
-	/// Reads an asset instead for completely static geometry.
-	Shared(Handle<BrushesAsset>),
-	/// Used with the `BRUSHLIST` BSPX lump. Collision only.
-	#[cfg(feature = "bsp")]
-	Bsp(Handle<BrushHullsAsset>),
+    /// Brushes are stored directly in the component itself, useful if you need to dynamically edit brushes.
+    ///
+    /// NOTE: Dynamic brush mesh generation is not officially supported. ([see issue](https://github.com/Noxmore/bevy_trenchbroom/issues/25))
+    Owned(BrushesAsset),
+    /// Reads an asset instead for completely static geometry.
+    Shared(Handle<BrushesAsset>),
+    /// Used with the `BRUSHLIST` BSPX lump. Collision only.
+    #[cfg(feature = "bsp")]
+    Bsp(Handle<BrushHullsAsset>),
 }
 
 /// Component marking that a solid entity comes from a BSP and thus has local-space brush geometry. Not feature locked because the `add_convex_colliders` function would basically have to be duplicated.
@@ -42,22 +42,22 @@ pub struct LocalSpaceBrushes;
 #[derive(Asset, Reflect, Debug, Clone)]
 pub struct BrushesAsset(pub Vec<Brush>);
 impl std::ops::Deref for BrushesAsset {
-	type Target = [Brush];
+    type Target = [Brush];
 
-	fn deref(&self) -> &Self::Target {
-		&self.0
-	}
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 
 #[derive(Reflect, Debug, Clone, PartialEq, Eq)]
 pub struct MapGeometryTexture {
-	pub name: Option<String>,
-	pub material: Handle<GenericMaterial>,
-	#[cfg(all(feature = "client", feature = "bsp"))]
-	pub lightmap: Option<Handle<AnimatedLighting>>,
-	/// If the texture should be full-bright
-	#[cfg(feature = "bsp")]
-	pub flags: BspTexFlags,
+    pub name: Option<String>,
+    pub material: Handle<GenericMaterial>,
+    #[cfg(all(feature = "client", feature = "bsp"))]
+    pub lightmap: Option<Handle<AnimatedLighting>>,
+    /// If the texture should be full-bright
+    #[cfg(feature = "bsp")]
+    pub flags: BspTexFlags,
 }
 
 /// Marker component that marks meshes as level geometry produced by brushes.

@@ -10,17 +10,17 @@ use bevy_trenchbroom_macros::*;
 #[derive(Default)]
 pub struct SolidClassesPlugin;
 impl Plugin for SolidClassesPlugin {
-	fn build(&self, app: &mut App) {
-		#[rustfmt::skip]
+    fn build(&self, app: &mut App) {
+        #[rustfmt::skip]
 		app
 			.register_type::<Worldspawn>()
 			.register_type::<FuncGroup>()
 			.register_type::<FuncGeneric>()
 		;
 
-		#[cfg(feature = "bsp")]
-		app.register_type::<FuncDetail>();
-	}
+        #[cfg(feature = "bsp")]
+        app.register_type::<FuncDetail>();
+    }
 }
 
 /// The worldspawn entity contains the main structural geometry in the world, and its properties represent map-wide settings. Exactly one must be in every map.

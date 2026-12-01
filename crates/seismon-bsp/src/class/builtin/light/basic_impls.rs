@@ -84,13 +84,13 @@ pub struct BakedOnlyLight;
 pub struct MapDynamicBspBakedLight;
 #[cfg(all(feature = "bsp", feature = "client"))]
 impl MapDynamicBspBakedLight {
-	pub fn spawn_hook(view: &mut QuakeClassSpawnView) -> anyhow::Result<()> {
-		if view.file_type == MapFileType::Bsp {
-			return Ok(());
-		}
+    pub fn spawn_hook(view: &mut QuakeClassSpawnView) -> anyhow::Result<()> {
+        if view.file_type == MapFileType::Bsp {
+            return Ok(());
+        }
 
-		CombinedLight::spawn_hook(view)
-	}
+        CombinedLight::spawn_hook(view)
+    }
 }
 
 #[cfg(all(feature = "bsp", not(feature = "client")))]
@@ -114,21 +114,21 @@ pub struct MapDynamicBspBakedLight;
 pub struct CombinedLight;
 #[cfg(all(feature = "bsp", feature = "client"))]
 impl CombinedLight {
-	pub fn spawn_hook(view: &mut QuakeClassSpawnView) -> anyhow::Result<()> {
-		let entity_ref = view.world.entity(view.entity);
-		let bsp_light = entity_ref
-			.get::<BspLight>()
-			.ok_or_else(|| anyhow!("No BspLight found for mixed light implementation during spawn hook!"))?;
-		let mixed_light = entity_ref
-			.get::<MixedLight>()
-			.ok_or_else(|| anyhow!("No MixedLight found for mixed light implementation during spawn hook!"))?;
+    pub fn spawn_hook(view: &mut QuakeClassSpawnView) -> anyhow::Result<()> {
+        let entity_ref = view.world.entity(view.entity);
+        let bsp_light = entity_ref.get::<BspLight>().ok_or_else(|| {
+            anyhow!("No BspLight found for mixed light implementation during spawn hook!")
+        })?;
+        let mixed_light = entity_ref.get::<MixedLight>().ok_or_else(|| {
+            anyhow!("No MixedLight found for mixed light implementation during spawn hook!")
+        })?;
 
-		if let Some(light) = mixed_light.create_dynamic_light(bsp_light, view.tb_config) {
-			light.insert(&mut view.world.entity_mut(view.entity));
-		}
+        if let Some(light) = mixed_light.create_dynamic_light(bsp_light, view.tb_config) {
+            light.insert(&mut view.world.entity_mut(view.entity));
+        }
 
-		Ok(())
-	}
+        Ok(())
+    }
 }
 
 #[cfg(all(feature = "bsp", not(feature = "client")))]

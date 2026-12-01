@@ -20,21 +20,21 @@ pub(crate) use thiserror::Error;
 pub use bevy_materialize::prelude::*;
 #[cfg(feature = "bsp")]
 pub use qbsp::{
-	self, Palette, QUAKE_PALETTE,
-	data::{BspTexFlags, LightmapStyle},
-	mesh::lightmap::{ComputeLightmapSettings, LightmapAtlas},
+    self, Palette, QUAKE_PALETTE,
+    data::{BspTexFlags, LightmapStyle},
+    mesh::lightmap::{ComputeLightmapSettings, LightmapAtlas},
 };
 
 #[cfg(all(feature = "client", feature = "bsp"))]
 pub use crate::bsp::lighting::{LightingAnimator, LightingAnimators};
 pub use crate::{
-	BspLoaderAssetServer, BspLoaderPlugins,
-	class::{
-		QuakeClass, QuakeClassAppExt, ReflectQuakeClass,
-		builtin::{KillTarget, Target, Targetable},
-		scene_hooks::*,
-	},
-	config::BspLoaderConfig,
-	qmap::QuakeMapEntity,
-	util::IsSceneWorld,
+    BspLoaderAssetServer, BspLoaderPlugins,
+    class::{
+        QuakeClass, QuakeClassAppExt, ReflectQuakeClass,
+        builtin::{KillTarget, Target, Targetable},
+        scene_hooks::*,
+    },
+    config::BspLoaderConfig,
+    qmap::QuakeMapEntity,
+    util::IsSceneWorld,
 };
