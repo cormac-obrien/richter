@@ -1,19 +1,16 @@
 use serde::de::{Expected, Unexpected};
-use serde_lexpr::Value;
-use snafu::{Backtrace, prelude::*};
+use snafu::prelude::*;
 
-use crate::CName;
+use crate::{CName, CvarValue};
 
 #[derive(Snafu, Debug)]
 pub enum ConsoleError {
     #[snafu(display("{error}"))]
     CmdError { error: CName },
     #[snafu(display("Could not parse cvar: {name} = \"{value}\""))]
-    CvarParseFailed { name: CName, value: Value },
+    CvarParseFailed { name: CName, value: CvarValue },
     #[snafu(display("Could not parse cvar"), context(false))]
     CvarFieldParseFailed { source: serde::de::value::Error },
-    #[snafu(display("Could not parse cvar"))]
-    CvarParseInvalid { backtrace: Backtrace },
     #[snafu(display("No such command: {cmd}"))]
     NoSuchCommand { cmd: CName },
     #[snafu(display("No such alias: {name}"))]

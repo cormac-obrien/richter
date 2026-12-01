@@ -174,13 +174,7 @@ pub fn core_builtins<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
                     warn!("set cvar: {e}");
                 }
 
-                if let Err(e) =
-                    registry.insert_cvar(var.clone().into_owned(), &val, QC_CREATED_HELP)
-                {
-                    warn!("set cvar: {e}");
-
-                    return Ok(());
-                }
+                registry.insert_cvar(var.clone().into_owned(), &val, QC_CREATED_HELP);
             }
 
             debug!("{} = {}", var, val);

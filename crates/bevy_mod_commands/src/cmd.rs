@@ -172,9 +172,8 @@ impl fmt::Display for Cmd<'_> {
         write!(f, "{}", self.0)?;
 
         for arg in self.1.iter() {
-            // TODO: This doesn't work if the value is a string that requires quotes - use
-            // `lexpr::Value`?
-            write!(f, " {arg:?}")?;
+            // Quoted arguments can't contain quotes, so there's no escaping to do.
+            write!(f, " \"{arg}\"")?;
         }
 
         Ok(())

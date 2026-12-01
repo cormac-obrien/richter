@@ -13,7 +13,7 @@ use bevy::{
     state::state::States,
 };
 
-use bevy_mod_commands::{CName, Registry};
+use bevy_mod_commands::{CName, CvarValue, Registry};
 
 pub use self::item::{Enum, EnumItem, Item, Slider, TextField, Toggle};
 
@@ -459,14 +459,14 @@ impl EnumBuilder {
         Self::default()
     }
 
-    pub fn with<N, S>(mut self, name: N, val: S) -> anyhow::Result<Self>
+    pub fn with<N, S>(mut self, name: N, val: S) -> Self
     where
         N: Into<CName>,
-        S: AsRef<str>,
+        S: Into<CvarValue>,
     {
-        self.items.push(EnumItem::new(name, val)?);
+        self.items.push(EnumItem::new(name, val));
 
-        Ok(self)
+        self
     }
 
     pub fn build(self) -> Vec<EnumItem> {

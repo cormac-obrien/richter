@@ -4,7 +4,6 @@ use bevy::prelude::*;
 use bevy_mod_commands::{CmdKind, Registry};
 use bevy_mod_scripting::bindings::{NamespaceBuilder, V};
 use bevy_mod_scripting_qcvm::{QcString, builtin_argc};
-use serde_lexpr::Value;
 
 use super::{buffers::with_buffers, qc_string};
 use crate::common::{
@@ -25,29 +24,6 @@ pub mod cvar_type {
     pub const ENGINE: u32 = 1 << 3;
     pub const HAS_DESCRIPTION: u32 = 1 << 4;
     pub const READONLY: u32 = 1 << 5;
-}
-
-/// A cvar's value as QuakeC sees it: strings without quotes, and numbers as they're written.
-pub fn cvar_value_string(value: &Value) -> String {
-    match value {
-        Value::Nil | Value::Null => String::new(),
-        Value::Bool(b) => if *b { "1" } else { "0" }.to_owned(),
-        Value::Number(n) => n.to_string(),
-        Value::String(s) | Value::Symbol(s) => s.to_string(),
-        Value::Char(c) => c.to_string(),
-        Value::Keyword(k) => format!("#:{k}"),
-        other => other.to_string(),
-    }
-}
-
-/// Inserts a cvar with the default `value` (which is quoted if it isn't a valid cvar value as
-/// it is, e.g. it has spaces).
-pub fn insert_cvar(registry: &mut Registry, name: &str, value: &str) -> anyhow::Result<()> {
-    if registry.insert_cvar(name.to_owned(), value, QC_CREATED_HELP).is_ok() {
-        return Ok(());
-    }
-    let quoted = format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""));
-    Ok(registry.insert_cvar(name.to_owned(), quoted, QC_CREATED_HELP)?)
 }
 
 /// `cvar_type` for the cvar `name`.
@@ -125,14 +101,15 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
             if registry.contains(&name) {
                 return Ok(0.);
             }
-            Ok(if insert_cvar(&mut registry, &name, &value).is_ok() { 1. } else { 0. })
+            registry.insert_cvar(name, value, QC_CREATED_HELP);
+            Ok(1.)
         })
     })
     .register("cvar_string", |name: S| {
         with_vm_ctx(|ctx| {
             let registry = ctx.registry()?;
             Ok(match registry.get_cvar(lossy(&name)) {
-                Some(cvar) => qc_string(cvar_value_string(cvar.value())),
+                Some(cvar) => qc_string(cvar.value().to_string()),
                 None => V(QcString::from("")),
             })
         })
@@ -141,7 +118,7 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
         with_vm_ctx(|ctx| {
             let registry = ctx.registry()?;
             Ok(match registry.get_cvar(lossy(&name)) {
-                Some(cvar) => qc_string(cvar_value_string(&cvar.default)),
+                Some(cvar) => qc_string(cvar.default.to_string()),
                 None => V(QcString::from("")),
             })
         })
@@ -189,26 +166,17 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
-
     use super::*;
-
-    #[test]
-    fn cvar_values_are_unquoted() {
-        assert_eq!(cvar_value_string(&"1.5".parse().unwrap()), "1.5");
-        assert_eq!(cvar_value_string(&"\"a b\"".parse().unwrap()), "a b");
-        assert_eq!(cvar_value_string(&"player".parse().unwrap()), "player");
-    }
 
     #[test]
     fn registry_queries() {
         let mut registry = Registry::new();
         // An engine cvar, and two created by QuakeC.
-        assert_matches!(registry.insert_cvar("sv_gravity".to_owned(), "800", "Gravity"), Ok(_));
-        assert_matches!(insert_cvar(&mut registry, "qc_thing", "a b"), Ok(()));
-        assert_matches!(insert_cvar(&mut registry, "sv_maxspeed", "320"), Ok(()));
+        registry.insert_cvar("sv_gravity", "800", "Gravity");
+        registry.insert_cvar("qc_thing", "a b", QC_CREATED_HELP);
+        registry.insert_cvar("sv_maxspeed", "320", QC_CREATED_HELP);
 
-        assert_eq!(cvar_value_string(registry.get_cvar("qc_thing").unwrap().value()), "a b");
+        assert_eq!(registry.get_cvar("qc_thing").unwrap().value().as_str(), "a b");
         assert_eq!(
             cvar_type_flags(&registry, "sv_gravity"),
             cvar_type::EXISTS | cvar_type::ENGINE | cvar_type::HAS_DESCRIPTION

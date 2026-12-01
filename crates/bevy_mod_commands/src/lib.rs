@@ -14,6 +14,7 @@
 mod cache;
 mod cmd;
 mod cvar;
+pub mod de;
 mod error;
 mod exec;
 pub mod parse;
@@ -24,12 +25,11 @@ use bevy_app::{App, Plugin, PreUpdate};
 use bevy_ecs::schedule::{IntoScheduleConfigs as _, SystemSet};
 
 pub use clap;
-pub use serde_lexpr;
 
 pub use self::{
     cache::{CvarCache, CvarCacheExt},
     cmd::{CName, Cmd, CmdName, RunCmd, Trigger, UnhandledCmd},
-    cvar::Cvar,
+    cvar::{Cvar, CvarValue},
     error::ConsoleError,
     exec::{
         CmdExt, CmdRegistry, CommandIncomplete, CommandOutput, ErasedBuiltinSystemReturn,
@@ -99,7 +99,6 @@ mod tests {
         system::{In, ResMut},
     };
     use clap::Parser;
-    use serde_lexpr::Value;
 
     use super::*;
 
@@ -178,7 +177,7 @@ mod tests {
     struct Who;
 
     #[derive(Resource, Default)]
-    struct Seen(Vec<(Entity, Value)>);
+    struct Seen(Vec<(Entity, CvarValue)>);
 
     #[test]
     fn output_is_routed_to_message() {
@@ -325,7 +324,7 @@ mod tests {
             .cvar_on_set(
                 "x",
                 "1",
-                |In((_, value)): In<(Entity, Value)>, mut order: ResMut<Order>| {
+                |In((_, value)): In<(Entity, CvarValue)>, mut order: ResMut<Order>| {
                     order.0.push(format!("x={value}"));
                 },
                 "",
@@ -395,7 +394,7 @@ mod tests {
         let child = app.world_mut().spawn(ChildOf(parent)).id();
         let other = app.world_mut().spawn_empty().cvar("x", "1", "").id();
 
-        app.world_mut().trigger(SetCvar::new(child, "x", Value::from(2)));
+        app.world_mut().trigger(SetCvar::new(child, "x", CvarValue::from(2)));
         assert_eq!(registry(&app, parent).read_cvar::<i32>("x").unwrap(), 2);
         assert_eq!(registry(&app, root).read_cvar::<i32>("x").unwrap(), 1);
         assert_eq!(registry(&app, other).read_cvar::<i32>("x").unwrap(), 1);
@@ -440,7 +439,7 @@ mod tests {
             .cvar_on_set(
                 "x",
                 "1",
-                |In(seen): In<(Entity, Value)>, mut out: ResMut<Seen>| out.0.push(seen),
+                |In(seen): In<(Entity, CvarValue)>, mut out: ResMut<Seen>| out.0.push(seen),
                 "",
             )
             .id();
@@ -452,6 +451,6 @@ mod tests {
         run(&mut app, caller, "x 2");
         // Cvar changes are applied after the console runs.
         app.update();
-        assert_eq!(app.world().resource::<Seen>().0, [(registry, Value::from(2))]);
+        assert_eq!(app.world().resource::<Seen>().0, [(registry, CvarValue::from(2))]);
     }
 }

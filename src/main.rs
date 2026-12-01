@@ -13,7 +13,7 @@ use bevy::{
     render::view::ColorGrading,
     window::{PresentMode, PrimaryWindow},
 };
-use bevy_mod_commands::{Cmd, PendingCommands, RegisterCmdExt as _};
+use bevy_mod_commands::{Cmd, CvarValue, PendingCommands, RegisterCmdExt as _};
 use bevy_mod_mdl::MdlPlugin;
 use bevy_mod_pakfile::PakfilePlugin;
 use bevy_mod_spr::SprPlugin;
@@ -29,7 +29,6 @@ use seismon::{
     common::{Template, console::StuffCmds, default_base_dir},
     listen::{ListenServerMode, SeismonListenServerPlugin},
 };
-use serde_lexpr::Value;
 
 #[derive(Parser, Debug)]
 struct Opt {
@@ -70,16 +69,16 @@ impl Default for ListenServerKind {
 const DEFAULT_EXPOSURE: Exposure = Exposure { ev100: 9. };
 
 fn cmd_exposure(
-    In((_, val)): In<(Entity, Value)>,
+    In((_, val)): In<(Entity, CvarValue)>,
     mut exposures: Query<(&mut Exposure, Has<Template>)>,
 ) {
-    let new_exposure = match val.as_name() {
-        Some("indoor") => Exposure::INDOOR,
-        Some("blender") => Exposure::BLENDER,
-        Some("sunlight") => Exposure::SUNLIGHT,
-        Some("overcast") => Exposure::OVERCAST,
-        Some("default") => DEFAULT_EXPOSURE,
-        _ => match serde_lexpr::from_value(&val) {
+    let new_exposure = match val.as_str() {
+        "indoor" => Exposure::INDOOR,
+        "blender" => Exposure::BLENDER,
+        "sunlight" => Exposure::SUNLIGHT,
+        "overcast" => Exposure::OVERCAST,
+        "default" => DEFAULT_EXPOSURE,
+        _ => match val.read() {
             Ok(exposure) => Exposure { ev100: exposure },
             Err(_) => {
                 // TODO: Error handling
@@ -94,10 +93,10 @@ fn cmd_exposure(
 }
 
 fn cmd_saturation(
-    In((_, saturation)): In<(Entity, Value)>,
+    In((_, saturation)): In<(Entity, CvarValue)>,
     mut gradings: Query<(&mut ColorGrading, Has<Template>)>,
 ) {
-    let saturation: f32 = match serde_lexpr::from_value(&saturation) {
+    let saturation: f32 = match saturation.read() {
         Ok(saturation) => saturation,
         Err(_) => {
             // TODO: Error handling
@@ -113,10 +112,10 @@ fn cmd_saturation(
 }
 
 fn cmd_postsaturation(
-    In((_, saturation)): In<(Entity, Value)>,
+    In((_, saturation)): In<(Entity, CvarValue)>,
     mut gradings: Query<(&mut ColorGrading, Has<Template>)>,
 ) {
-    let saturation: f32 = match serde_lexpr::from_value(&saturation) {
+    let saturation: f32 = match saturation.read() {
         Ok(saturation) => saturation,
         Err(_) => {
             // TODO: Error handling
@@ -130,10 +129,10 @@ fn cmd_postsaturation(
 }
 
 fn cmd_gamma(
-    In((_, gamma)): In<(Entity, Value)>,
+    In((_, gamma)): In<(Entity, CvarValue)>,
     mut gradings: Query<(&mut ColorGrading, Has<Template>)>,
 ) {
-    let gamma: f32 = match serde_lexpr::from_value(&gamma) {
+    let gamma: f32 = match gamma.read() {
         Ok(gamma) => gamma,
         Err(_) => {
             // TODO: Error handling
@@ -149,17 +148,17 @@ fn cmd_gamma(
 }
 
 fn cmd_tonemapping(
-    In((_, new_tonemapping)): In<(Entity, Value)>,
+    In((_, new_tonemapping)): In<(Entity, CvarValue)>,
     mut tonemapping: Query<&mut Tonemapping>,
 ) {
-    let new_tonemapping = match new_tonemapping.as_name().map(|s| s.to_lowercase()).as_deref() {
-        Some("tmmf") => Tonemapping::TonyMcMapface,
-        Some("agx") => Tonemapping::AgX,
-        Some("aces") => Tonemapping::AcesFitted,
-        Some("blender") => Tonemapping::BlenderFilmic,
-        Some("sbdt") => Tonemapping::SomewhatBoringDisplayTransform,
+    let new_tonemapping = match &*new_tonemapping.as_str().to_lowercase() {
+        "tmmf" => Tonemapping::TonyMcMapface,
+        "agx" => Tonemapping::AgX,
+        "aces" => Tonemapping::AcesFitted,
+        "blender" => Tonemapping::BlenderFilmic,
+        "sbdt" => Tonemapping::SomewhatBoringDisplayTransform,
         // TODO: Should we rename the setting to "linear" to match Bevy?
-        Some("none") => Tonemapping::Linear,
+        "none" => Tonemapping::Linear,
         _ => {
             // TODO: Error handling
             return;
@@ -172,11 +171,11 @@ fn cmd_tonemapping(
 }
 
 fn cmd_gametitle(
-    In((_, new_name)): In<(Entity, Value)>,
+    In((_, new_name)): In<(Entity, CvarValue)>,
     mut window: Query<&mut Window, With<PrimaryWindow>>,
 ) {
-    if let (Some(new_name), Ok(mut window)) = (new_name.as_name(), window.single_mut()) {
-        window.title = new_name.to_owned();
+    if let Ok(mut window) = window.single_mut() {
+        window.title = new_name.to_string();
     }
 }
 

@@ -1,6 +1,6 @@
-use std::{fmt::Debug, str::FromStr};
+use std::fmt::Debug;
 
-use bevy_mod_commands::{CName, Registry, SetCvar};
+use bevy_mod_commands::{CName, CvarValue, Registry, SetCvar};
 
 use crate::client::menu::Menu;
 
@@ -9,7 +9,6 @@ use bevy::ecs::{
     entity::Entity,
     system::{Commands, In, SystemId},
 };
-use serde_lexpr::Value;
 
 #[derive(Debug, Clone)]
 pub enum Item {
@@ -108,15 +107,12 @@ impl Toggle {
 }
 
 /// Toggles are stored as `0`/`1`, like in Quake, so that other code can read them as numbers.
-fn toggle_value(state: bool) -> Value {
-    Value::from(i64::from(state))
+fn toggle_value(state: bool) -> CvarValue {
+    CvarValue::from(state)
 }
 
 fn read_toggle(registry: &Registry, cvar: &str) -> Option<bool> {
-    let cvar = registry.get_cvar(cvar)?;
-    let value = cvar.value();
-
-    value.as_bool().or_else(|| value.as_f64().map(|v| v != 0.))
+    registry.get_cvar(cvar)?.value().read().ok()
 }
 
 // TODO: add wrapping configuration to enums
@@ -141,7 +137,7 @@ impl Enum {
         self.items[self.selected].name.as_ref()
     }
 
-    pub fn selected_value(&self) -> Value {
+    pub fn selected_value(&self) -> CvarValue {
         self.items[self.selected].value.clone()
     }
 
@@ -203,16 +199,16 @@ impl Enum {
 #[derive(Debug, Clone)]
 pub struct EnumItem {
     name: CName,
-    value: Value,
+    value: CvarValue,
 }
 
 impl EnumItem {
-    pub fn new<N, V>(name: N, value: V) -> anyhow::Result<EnumItem>
+    pub fn new<N, V>(name: N, value: V) -> EnumItem
     where
         N: Into<CName>,
-        V: AsRef<str>,
+        V: Into<CvarValue>,
     {
-        Ok(EnumItem { name: name.into(), value: Value::from_str(value.as_ref())? })
+        EnumItem { name: name.into(), value: value.into() }
     }
 }
 
@@ -389,7 +385,7 @@ impl TextField {
         } else {
             self.chars.insert(self.cursor, c);
             self.cursor += 1;
-            Some(self.text())
+            Some(self.text().to_owned())
         };
 
         let cvar = &self.cvar;
@@ -441,7 +437,7 @@ mod test {
 
     #[test]
     fn enum_stays_in_bounds() {
-        let items = (0..3).map(|i| EnumItem::new(format!("option_{i}"), i.to_string()).unwrap());
+        let items = (0..3).map(|i| EnumItem::new(format!("option_{i}"), i.to_string()));
         let mut e = Enum::new(0, "e", items);
 
         let _ = e.select_prev();

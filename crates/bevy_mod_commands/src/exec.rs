@@ -1,4 +1,4 @@
-use std::{any::Any, collections::VecDeque, marker::PhantomData, ops::ControlFlow, str::FromStr};
+use std::{any::Any, collections::VecDeque, marker::PhantomData, ops::ControlFlow};
 
 use beef::Cow;
 use bevy_ecs::{
@@ -13,10 +13,10 @@ use bevy_ecs::{
     world::World,
 };
 use bevy_log::{error, info, warn};
-use serde_lexpr::Value;
 
 use crate::{
-    CName, Cmd, CmdKind, CmdName, CommandImpl, Registry, RunCmd, UnhandledCmd, registry::EqHack,
+    CName, Cmd, CmdKind, CmdName, CommandImpl, CvarValue, Registry, RunCmd, UnhandledCmd,
+    registry::EqHack,
 };
 
 pub trait FromWithWorld<Other> {
@@ -151,11 +151,11 @@ pub struct SetCvar {
     /// The caller, whose registry holds the cvar.
     pub entity: Entity,
     pub name: CName,
-    pub value: Value,
+    pub value: CvarValue,
 }
 
 impl SetCvar {
-    pub fn new(entity: Entity, name: impl Into<CName>, value: impl Into<Value>) -> Self {
+    pub fn new(entity: Entity, name: impl Into<CName>, value: impl Into<CvarValue>) -> Self {
         Self { entity, name: name.into(), value: value.into() }
     }
 }
@@ -371,7 +371,7 @@ fn execute_queue(
     caller: Entity,
     registry: Entity,
     running: &mut EntityHashMap<ErasedCommandIncomplete>,
-    changed_cvars: &mut Vec<(EqHack<crate::registry::OnSetCvarSystem>, Value)>,
+    changed_cvars: &mut Vec<(EqHack<crate::registry::OnSetCvarSystem>, CvarValue)>,
     outputs: &mut Vec<CommandOutput>,
     mut unhandled: Option<&mut Vec<UnhandledCmd>>,
 ) {
@@ -417,8 +417,7 @@ fn execute_queue(
                                 None => Cow::from(format!("\"{}\" is \"{}\"", name, cvar.value()))
                                     .into(),
                                 Some((new_value, [])) => {
-                                    let new_value = Value::from_str(new_value)
-                                        .unwrap_or_else(|_| Value::String(new_value.clone()));
+                                    let new_value = CvarValue::from(new_value.clone());
 
                                     if cvar.value() != &new_value {
                                         cvar.value = Some(new_value.clone());

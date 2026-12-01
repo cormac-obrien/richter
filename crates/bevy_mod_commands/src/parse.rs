@@ -58,7 +58,7 @@ pub fn basic_arg_terminator(input: &str) -> nom::IResult<&str, &str> {
 /// ending with whitespace, a line comment or a line terminator.
 pub fn basic_arg(input: &str) -> nom::IResult<&str, &str> {
     // break on comment, semicolon, quote, or whitespace
-    let patterns = ["//", ";", "\"", ")", "(", " ", "\t", "\r\n", "\n"];
+    let patterns = ["//", ";", "\"", " ", "\t", "\r\n", "\n"];
 
     // length in bytes of matched sequence
     let mut match_len = 0;
@@ -90,13 +90,9 @@ pub fn basic_arg(input: &str) -> nom::IResult<&str, &str> {
     }
 }
 
-pub fn list(input: &str) -> nom::IResult<&str, &str> {
-    recognize(tuple((opt(tag("#")), tag("("), arg_list, tag(")"))))(input)
-}
-
 /// Match a basic argument or a quoted string.
 pub fn arg(input: &str) -> nom::IResult<&str, &str> {
-    alt((quoted, list, basic_arg))(input)
+    alt((quoted, basic_arg))(input)
 }
 
 /// Match a command terminator.
@@ -204,6 +200,21 @@ mod test {
     fn test_arg_basic() {
         let result = arg("basic_arg \t;");
         assert_eq!(result, Ok((" \t;", "basic_arg")));
+    }
+
+    #[test]
+    fn test_parens_are_plain_characters() {
+        let result = command("say (hi) #(1 2);\n");
+        assert_eq!(
+            result,
+            Ok((
+                "\n",
+                Cmd(
+                    "say".into(),
+                    vec!["(hi)".to_owned(), "#(1".to_owned(), "2)".to_owned()].into()
+                )
+            ))
+        );
     }
 
     #[test]

@@ -751,9 +751,11 @@ pub struct InputFrame {
     pub impulse: u8,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Deserialize, Clone, Debug)]
 pub struct ClientVars<'a> {
+    #[serde(rename(deserialize = "_cl_name"))]
     pub name: &'a str,
+    #[serde(rename(deserialize = "_cl_color"))]
     pub color: u8,
 }
 
@@ -1147,21 +1149,7 @@ mod systems {
             return Ok(());
         }
 
-        // `serde_lexpr` doesn't allow us to configure deserialising strings and doesn't
-        // recognise symbols as valid strings, so we need to use
-        // `.value().as_name()` and can't use `read_cvars`.
-        // TODO: Use `nu` (https://github.com/eira-fransham/seismon/issues/44)
-        let client_vars: ClientVars = ClientVars {
-            name: registry
-                .get_cvar("_cl_name")
-                .ok_or_else(|| ConsoleError::CvarParseInvalid {
-                    backtrace: snafu::Backtrace::capture(),
-                })?
-                .value()
-                .as_name()
-                .unwrap_or("player"),
-            color: registry.read_cvar("_cl_color")?,
-        };
+        let client_vars: ClientVars = registry.read_cvars()?;
 
         if stage.0 == SignOnStage::Done {
             commands.set_state_if_different(ClientGameState::InGame);

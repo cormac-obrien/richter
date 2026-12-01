@@ -5,11 +5,10 @@ use bevy_ecs::{
     world::{EntityWorldMut, World},
 };
 use clap::{FromArgMatches, Parser};
-use serde_lexpr::Value;
 
 use crate::{
-    CName, Cmd, CmdKind, CommandImpl, Cvar, ErasedBuiltinSystemReturn, ExecResult, IntoWithWorld,
-    Registry, Trigger,
+    CName, Cmd, CmdKind, CommandImpl, Cvar, CvarValue, ErasedBuiltinSystemReturn, ExecResult,
+    IntoWithWorld, Registry, Trigger,
 };
 
 /// Extension trait for registering commands, actions, aliases and cvars on an entity's
@@ -24,7 +23,7 @@ use crate::{
 ///
 /// Command systems take `In<(Entity, Args)>`, where the entity is the caller: the entity whose
 /// [`PendingCommands`](crate::PendingCommands) queued the command. Cvar change handlers take
-/// `In<(Entity, Value)>`, where the entity is the one holding the registry.
+/// `In<(Entity, CvarValue)>`, where the entity is the one holding the registry.
 pub trait RegisterCmdExt {
     fn command<A, O, S, M>(&mut self, run: S) -> &mut Self
     where
@@ -38,7 +37,7 @@ pub trait RegisterCmdExt {
 
     fn cvar_on_set<N, I, S, C, M>(&mut self, name: N, value: C, on_set: S, usage: I) -> &mut Self
     where
-        S: IntoSystem<In<(Entity, Value)>, (), M> + 'static,
+        S: IntoSystem<In<(Entity, CvarValue)>, (), M> + 'static,
         N: Into<CName>,
         C: Into<Cvar>,
         I: Into<CName>;
@@ -163,7 +162,7 @@ impl RegisterCmdExt for EntityWorldMut<'_> {
 
     fn cvar_on_set<N, I, S, C, M>(&mut self, name: N, value: C, on_set: S, usage: I) -> &mut Self
     where
-        S: IntoSystem<In<(Entity, Value)>, (), M> + 'static,
+        S: IntoSystem<In<(Entity, CvarValue)>, (), M> + 'static,
         N: Into<CName>,
         C: Into<Cvar>,
         I: Into<CName>,

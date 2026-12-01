@@ -16,5 +16,4 @@ clap.workspace = true
 hashbrown.workspace = true
 nom.workspace = true
 serde.workspace = true
-serde-lexpr.workspace = true
 snafu.workspace = true

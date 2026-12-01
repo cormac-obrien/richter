@@ -9,13 +9,13 @@ use bevy::{
     log::warn,
 };
 
-use bevy_mod_commands::{RegisterCmdExt, serde_lexpr::Value};
+use bevy_mod_commands::{CvarValue, RegisterCmdExt};
 
 use super::clock::ServerClock;
 
 /// Parses a cvar holding a length of time in seconds.
-fn parse_seconds(value: &Value) -> Option<Duration> {
-    let secs: f32 = serde_lexpr::from_value(value).ok()?;
+fn parse_seconds(value: &CvarValue) -> Option<Duration> {
+    let secs: f32 = value.read().ok()?;
     Duration::try_from_secs_f32(secs).ok()
 }
 
@@ -56,7 +56,7 @@ pub fn register_cvars(app: &mut EntityWorldMut) {
         .cvar_on_set(
             "sv_mintic",
             "0.013888889",
-            |In((_, value)): In<(Entity, Value)>, mut clock: ResMut<ServerClock>| {
+            |In((_, value)): In<(Entity, CvarValue)>, mut clock: ResMut<ServerClock>| {
                 match parse_seconds(&value) {
                     Some(tick) => clock.set_tick(tick),
                     None => warn!("Invalid sv_mintic {value:?}"),
@@ -67,7 +67,7 @@ pub fn register_cvars(app: &mut EntityWorldMut) {
         .cvar_on_set(
             "sys_ticrate",
             "0",
-            |In((_, value)): In<(Entity, Value)>, mut clock: ResMut<ServerClock>| {
+            |In((_, value)): In<(Entity, CvarValue)>, mut clock: ResMut<ServerClock>| {
                 match parse_seconds(&value) {
                     Some(interval) => clock.set_snapshot_interval(interval),
                     None => warn!("Invalid sys_ticrate {value:?}"),

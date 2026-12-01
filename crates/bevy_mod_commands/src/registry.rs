@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, mem, str::FromStr};
+use std::collections::BTreeSet;
 
 use bevy_ecs::{
     component::Component,
@@ -8,12 +8,17 @@ use bevy_ecs::{
 use hashbrown::{HashMap, hash_map::Entry};
 use serde::{
     Deserializer,
-    de::{Error, MapAccess, Unexpected, value::StrDeserializer},
+    de::{
+        Error, Unexpected, Visitor,
+        value::{MapDeserializer, StrDeserializer},
+    },
+    forward_to_deserialize_any,
 };
-use serde_lexpr::Value;
-use snafu::Backtrace;
 
-use crate::{CName, Cmd, ConsoleError, Cvar, ErasedBuiltinSystemReturn, ExecResult, Trigger};
+use crate::{
+    CName, Cmd, ConsoleError, Cvar, CvarValue, ErasedBuiltinSystemReturn, ExecResult, Trigger,
+    de::CvarValueDeserializer,
+};
 
 // TODO: Use `On` so this acts like a regular observer, with the only difference being that
 // it can optionally hold up execution of further commands. This is useful for commands like `wait`.
@@ -24,7 +29,7 @@ pub(crate) type BuiltinSystem = SystemId<In<(Entity, Box<[String]>)>, ErasedBuil
 /// A registered action handler. The entity is the caller.
 pub(crate) type ActionSystem = SystemId<In<(Entity, (Trigger, Box<[String]>))>, ()>;
 /// A cvar change handler. The entity is the one holding the [`Registry`] whose cvar changed.
-pub(crate) type OnSetCvarSystem = SystemId<In<(Entity, Value)>>;
+pub(crate) type OnSetCvarSystem = SystemId<In<(Entity, CvarValue)>>;
 /// Runs commands that the registry doesn't know. The entity is the caller.
 pub(crate) type UnhandledSystem = SystemId<In<(Entity, Cmd<'static>)>, ExecResult>;
 
@@ -73,7 +78,7 @@ pub struct Registry {
     // We store a history so that we can remove functions and see the previously-defined ones
     // TODO: Implement a compression pass (e.g. after a removal)
     commands: HashMap<CName, (CommandImpl, Vec<CommandImpl>)>,
-    pub(crate) changed_cvars: HashMap<EqHack<OnSetCvarSystem>, Value>,
+    pub(crate) changed_cvars: HashMap<EqHack<OnSetCvarSystem>, CvarValue>,
     /// See [`Registry::cvar_generation`].
     cvar_generation: u64,
     names: BTreeSet<CName>,
@@ -196,22 +201,13 @@ impl Registry {
     /// [`Registry::insert_cvar`]. Should only be used if the cvar does not already exist,
     /// otherwise it'll overwrite the previous cvar.
     // TODO: We can probably have a `set_or_insert_cvar` to avoid the invariant.
-    pub fn insert_cvar<N, V, H>(&mut self, name: N, value: V, help: H) -> Result<(), ConsoleError>
+    pub fn insert_cvar<N, V, H>(&mut self, name: N, value: V, help: H)
     where
         N: Into<CName>,
         V: AsRef<str>,
         H: Into<CName>,
     {
-        let value = Value::from_str(value.as_ref())
-            .map_err(|_| ConsoleError::CvarParseInvalid { backtrace: Backtrace::capture() })?;
-        self.cvar(
-            name,
-            Cvar { value: None, archive: false, notify: false, default: value },
-            None,
-            help,
-        );
-
-        Ok(())
+        self.cvar(name, Cvar::new(value.as_ref().to_owned()), None, help);
     }
 
     /// Removes the alias with the given name.
@@ -301,7 +297,7 @@ impl Registry {
         }) == Some(Trigger::Positive)
     }
 
-    pub fn reset_cvar<N>(&mut self, name: N) -> Result<Value, ConsoleError>
+    pub fn reset_cvar<N>(&mut self, name: N) -> Result<CvarValue, ConsoleError>
     where
         N: AsRef<str>,
     {
@@ -343,7 +339,7 @@ impl Registry {
         self.get(name).map(|CommandImpl { help, .. }| format!("{name}: {help}"))
     }
 
-    pub fn set_cvar_raw<N>(&mut self, name: N, value: Value) -> Result<Value, ConsoleError>
+    pub fn set_cvar_raw<N>(&mut self, name: N, value: CvarValue) -> Result<CvarValue, ConsoleError>
     where
         N: AsRef<str>,
     {
@@ -367,14 +363,12 @@ impl Registry {
         out
     }
 
-    pub fn set_cvar<N, V>(&mut self, name: N, value: V) -> Result<Value, ConsoleError>
+    pub fn set_cvar<N, V>(&mut self, name: N, value: V) -> Result<CvarValue, ConsoleError>
     where
         N: AsRef<str>,
         V: AsRef<str>,
     {
-        let value = Value::from_str(value.as_ref())
-            .map_err(|_| ConsoleError::CvarParseInvalid { backtrace: Backtrace::capture() })?;
-        self.set_cvar_raw(name, value)
+        self.set_cvar_raw(name, CvarValue::from(value.as_ref().to_owned()))
     }
 
     /// Deserialize a single value from cvars
@@ -386,76 +380,22 @@ impl Registry {
         let cvar = self
             .get_cvar(name)
             .ok_or_else(|| ConsoleError::NoSuchCvar { name: name.to_owned().into() })?;
-        serde_lexpr::from_value::<V>(cvar.value()).map_err(|_| ConsoleError::CvarParseFailed {
-            name: name.to_owned().into(),
-            value: cvar.value().clone(),
+        V::deserialize(CvarValueDeserializer::new(cvar.value().as_str())).map_err(|_| {
+            ConsoleError::CvarParseFailed {
+                name: name.to_owned().into(),
+                value: cvar.value().clone(),
+            }
         })
     }
 
-    /// Deserialize a struct or similar from cvars
+    /// Deserialize a struct or similar from cvars, where each field is read from the cvar with
+    /// the same name.
     pub fn read_cvars<'a, V: serde::Deserialize<'a>>(&'a self) -> Result<V, ConsoleError> {
         struct CvarDeserializer<'a> {
             inner: &'a Registry,
         }
 
-        struct LexprArrayDeserializer<T, V> {
-            values: T,
-            cur: Option<V>,
-        }
-
-        impl<'a, T>
-            LexprArrayDeserializer<
-                T,
-                (StrDeserializer<'a, ConsoleError>, serde_lexpr::value::Deserializer<'a>),
-            >
-        where
-            T: Iterator<
-                Item = (StrDeserializer<'a, ConsoleError>, serde_lexpr::value::Deserializer<'a>),
-            >,
-        {
-            fn new(mut values: T) -> Self {
-                let cur = values.next();
-
-                Self { values, cur }
-            }
-        }
-
-        impl<'a, T> MapAccess<'a>
-            for LexprArrayDeserializer<
-                T,
-                (StrDeserializer<'a, ConsoleError>, serde_lexpr::value::Deserializer<'a>),
-            >
-        where
-            T: Iterator<
-                Item = (StrDeserializer<'a, ConsoleError>, serde_lexpr::value::Deserializer<'a>),
-            >,
-        {
-            type Error = ConsoleError;
-
-            fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, Self::Error>
-            where
-                K: serde::de::DeserializeSeed<'a>,
-            {
-                match &mut self.cur {
-                    Some((k, _)) => Ok(Some(seed.deserialize(*k)?)),
-                    None => Ok(None),
-                }
-            }
-
-            fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
-            where
-                V: serde::de::DeserializeSeed<'a>,
-            {
-                match mem::replace(&mut self.cur, self.values.next()) {
-                    Some((_, mut v)) => Ok(seed.deserialize(&mut v).map_err(|_| {
-                        ConsoleError::CvarParseInvalid { backtrace: Backtrace::capture() }
-                    })?),
-                    None => Err(ConsoleError::CvarParseInvalid { backtrace: Backtrace::capture() }),
-                }
-            }
-        }
-
-        impl<'a> Deserializer<'a> for CvarDeserializer<'a> {
+        impl<'de> Deserializer<'de> for CvarDeserializer<'de> {
             type Error = ConsoleError;
 
             fn deserialize_struct<V>(
@@ -465,232 +405,32 @@ impl Registry {
                 visitor: V,
             ) -> Result<V::Value, Self::Error>
             where
-                V: serde::de::Visitor<'a>,
+                V: Visitor<'de>,
             {
-                let de = LexprArrayDeserializer::new(fields.iter().filter_map(|name| {
-                    self.inner.get_cvar(name).map(|c| {
+                // Missing cvars are left out, so that they are reported as missing fields.
+                let cvars = fields.iter().filter_map(|&name| {
+                    self.inner.get_cvar(name).map(|cvar| {
                         (
-                            StrDeserializer::new(name),
-                            serde_lexpr::value::Deserializer::from_value(c.value()),
+                            StrDeserializer::<ConsoleError>::new(name),
+                            CvarValueDeserializer::named(name, cvar.value().as_str()),
                         )
                     })
-                }));
+                });
 
-                visitor.visit_map(de)
+                visitor.visit_map(MapDeserializer::new(cvars))
             }
 
             fn deserialize_any<V>(self, _: V) -> Result<V::Value, Self::Error>
             where
-                V: serde::de::Visitor<'a>,
+                V: Visitor<'de>,
             {
-                Err(ConsoleError::invalid_type(Unexpected::Other("any"), &"struct"))
+                Err(ConsoleError::invalid_type(Unexpected::Other("cvars"), &"struct"))
             }
 
-            fn deserialize_bool<V>(self, _: V) -> Result<V::Value, Self::Error>
-            where
-                V: serde::de::Visitor<'a>,
-            {
-                Err(ConsoleError::invalid_type(Unexpected::Other("bool"), &"struct"))
-            }
-
-            fn deserialize_i8<V>(self, _: V) -> Result<V::Value, Self::Error>
-            where
-                V: serde::de::Visitor<'a>,
-            {
-                Err(ConsoleError::invalid_type(Unexpected::Other("i8"), &"struct"))
-            }
-
-            fn deserialize_i16<V>(self, _: V) -> Result<V::Value, Self::Error>
-            where
-                V: serde::de::Visitor<'a>,
-            {
-                Err(ConsoleError::invalid_type(Unexpected::Other("i16"), &"struct"))
-            }
-
-            fn deserialize_i32<V>(self, _: V) -> Result<V::Value, Self::Error>
-            where
-                V: serde::de::Visitor<'a>,
-            {
-                Err(ConsoleError::invalid_type(Unexpected::Other("i32"), &"struct"))
-            }
-
-            fn deserialize_i64<V>(self, _: V) -> Result<V::Value, Self::Error>
-            where
-                V: serde::de::Visitor<'a>,
-            {
-                Err(ConsoleError::invalid_type(Unexpected::Other("i64"), &"struct"))
-            }
-
-            fn deserialize_u8<V>(self, _: V) -> Result<V::Value, Self::Error>
-            where
-                V: serde::de::Visitor<'a>,
-            {
-                Err(ConsoleError::invalid_type(Unexpected::Other("u8"), &"struct"))
-            }
-
-            fn deserialize_u16<V>(self, _: V) -> Result<V::Value, Self::Error>
-            where
-                V: serde::de::Visitor<'a>,
-            {
-                Err(ConsoleError::invalid_type(Unexpected::Other("u16"), &"struct"))
-            }
-
-            fn deserialize_u32<V>(self, _: V) -> Result<V::Value, Self::Error>
-            where
-                V: serde::de::Visitor<'a>,
-            {
-                Err(ConsoleError::invalid_type(Unexpected::Other("u32"), &"struct"))
-            }
-
-            fn deserialize_u64<V>(self, _: V) -> Result<V::Value, Self::Error>
-            where
-                V: serde::de::Visitor<'a>,
-            {
-                Err(ConsoleError::invalid_type(Unexpected::Other("u64"), &"struct"))
-            }
-
-            fn deserialize_f32<V>(self, _: V) -> Result<V::Value, Self::Error>
-            where
-                V: serde::de::Visitor<'a>,
-            {
-                Err(ConsoleError::invalid_type(Unexpected::Other("f32"), &"struct"))
-            }
-
-            fn deserialize_f64<V>(self, _: V) -> Result<V::Value, Self::Error>
-            where
-                V: serde::de::Visitor<'a>,
-            {
-                Err(ConsoleError::invalid_type(Unexpected::Other("f64"), &"struct"))
-            }
-
-            fn deserialize_char<V>(self, _: V) -> Result<V::Value, Self::Error>
-            where
-                V: serde::de::Visitor<'a>,
-            {
-                Err(ConsoleError::invalid_type(Unexpected::Other("char"), &"struct"))
-            }
-
-            fn deserialize_str<V>(self, _: V) -> Result<V::Value, Self::Error>
-            where
-                V: serde::de::Visitor<'a>,
-            {
-                Err(ConsoleError::invalid_type(Unexpected::Other("str"), &"struct"))
-            }
-
-            fn deserialize_string<V>(self, _: V) -> Result<V::Value, Self::Error>
-            where
-                V: serde::de::Visitor<'a>,
-            {
-                Err(ConsoleError::invalid_type(Unexpected::Other("string"), &"struct"))
-            }
-
-            fn deserialize_bytes<V>(self, _: V) -> Result<V::Value, Self::Error>
-            where
-                V: serde::de::Visitor<'a>,
-            {
-                Err(ConsoleError::invalid_type(Unexpected::Other("bytes"), &"struct"))
-            }
-
-            fn deserialize_byte_buf<V>(self, _: V) -> Result<V::Value, Self::Error>
-            where
-                V: serde::de::Visitor<'a>,
-            {
-                Err(ConsoleError::invalid_type(Unexpected::Other("byte_buf"), &"struct"))
-            }
-
-            fn deserialize_option<V>(self, _: V) -> Result<V::Value, Self::Error>
-            where
-                V: serde::de::Visitor<'a>,
-            {
-                Err(ConsoleError::invalid_type(Unexpected::Other("option"), &"struct"))
-            }
-
-            fn deserialize_unit<V>(self, _: V) -> Result<V::Value, Self::Error>
-            where
-                V: serde::de::Visitor<'a>,
-            {
-                Err(ConsoleError::invalid_type(Unexpected::Other("unit"), &"struct"))
-            }
-
-            fn deserialize_unit_struct<V>(
-                self,
-                _: &'static str,
-                _: V,
-            ) -> Result<V::Value, Self::Error>
-            where
-                V: serde::de::Visitor<'a>,
-            {
-                Err(ConsoleError::invalid_type(Unexpected::Other("unit_struct"), &"struct"))
-            }
-
-            fn deserialize_newtype_struct<V>(
-                self,
-                _: &'static str,
-                _: V,
-            ) -> Result<V::Value, Self::Error>
-            where
-                V: serde::de::Visitor<'a>,
-            {
-                Err(ConsoleError::invalid_type(Unexpected::Other("newtype_struct"), &"struct"))
-            }
-
-            fn deserialize_seq<V>(self, _: V) -> Result<V::Value, Self::Error>
-            where
-                V: serde::de::Visitor<'a>,
-            {
-                Err(ConsoleError::invalid_type(Unexpected::Other("seq"), &"struct"))
-            }
-
-            fn deserialize_tuple<V>(self, _: usize, _: V) -> Result<V::Value, Self::Error>
-            where
-                V: serde::de::Visitor<'a>,
-            {
-                Err(ConsoleError::invalid_type(Unexpected::Other("tuple"), &"struct"))
-            }
-
-            fn deserialize_tuple_struct<V>(
-                self,
-                _: &'static str,
-                _: usize,
-                _: V,
-            ) -> Result<V::Value, Self::Error>
-            where
-                V: serde::de::Visitor<'a>,
-            {
-                Err(ConsoleError::invalid_type(Unexpected::Other("tuple_struct"), &"struct"))
-            }
-
-            fn deserialize_map<V>(self, _: V) -> Result<V::Value, Self::Error>
-            where
-                V: serde::de::Visitor<'a>,
-            {
-                Err(ConsoleError::invalid_type(Unexpected::Other("map"), &"struct"))
-            }
-
-            fn deserialize_enum<V>(
-                self,
-                _: &'static str,
-                _: &'static [&'static str],
-                _: V,
-            ) -> Result<V::Value, Self::Error>
-            where
-                V: serde::de::Visitor<'a>,
-            {
-                Err(ConsoleError::invalid_type(Unexpected::Other("enum"), &"struct"))
-            }
-
-            fn deserialize_identifier<V>(self, _: V) -> Result<V::Value, Self::Error>
-            where
-                V: serde::de::Visitor<'a>,
-            {
-                Err(ConsoleError::invalid_type(Unexpected::Other("identifier"), &"struct"))
-            }
-
-            fn deserialize_ignored_any<V>(self, _: V) -> Result<V::Value, Self::Error>
-            where
-                V: serde::de::Visitor<'a>,
-            {
-                Err(ConsoleError::invalid_type(Unexpected::Other("ignored_any"), &"struct"))
+            forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes
+                byte_buf option unit unit_struct newtype_struct seq tuple tuple_struct map enum
+                identifier ignored_any
             }
         }
 
