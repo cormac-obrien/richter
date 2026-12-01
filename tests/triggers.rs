@@ -14,7 +14,7 @@ mod common;
 use bevy::{prelude::*, time::TimeUpdateStrategy};
 use common::{MAX_LOAD_FRAMES, TestApp, build_app, quake_dir, string_cmd};
 use seismon::{
-    common::net::ServerMessage,
+    common::net::{ClientStat, ServerCmd, ServerMessage},
     server::{clock::DEFAULT_TICK, parity},
 };
 
@@ -28,8 +28,8 @@ fn start() -> TestApp {
     app
 }
 
-/// Runs `map` and signs on a client.
-fn load(app: &mut TestApp, map: &str) {
+/// Runs `map` and signs on a client, returning the commands the server sent while signing on.
+fn load(app: &mut TestApp, map: &str) -> Vec<ServerCmd> {
     app.run_cmd(&format!("map {map}"));
 
     let mut cursor = app.server_world().resource::<Messages<ServerMessage>>().get_cursor();
@@ -42,11 +42,17 @@ fn load(app: &mut TestApp, map: &str) {
         }
     }
 
+    let mut sent = Vec::new();
     for cmd in ["prespawn", "spawn", "begin"] {
         string_cmd(app, cmd);
         app.update();
+        let messages = app.server_world().resource::<Messages<ServerMessage>>();
+        sent.extend(cursor.read(messages).flat_map(|msg| msg.packet.to_vec()));
     }
     assert_eq!(parity::map_path(app.server_world()), Some(format!("maps/{map}.bsp").as_str()));
+
+    let mut packet = &sent[..];
+    std::iter::from_fn(|| ServerCmd::deserialize(&mut packet).unwrap()).collect()
 }
 
 /// Moves the player to the centre of brush model `model`, and returns the bytes sent to the
@@ -70,6 +76,27 @@ fn walk_into(app: &mut TestApp, model: &str) -> Vec<u8> {
 
 fn changing_to(app: &TestApp) -> Option<&str> {
     parity::pending_map_path(app.server_world()).or(parity::map_path(app.server_world()))
+}
+
+/// Like `Host_Spawn_f`, signing on sends the level's monster and secret totals, which the client
+/// shows on the scoreboard and intermission screen.
+#[test]
+#[ignore = "needs the Quake data, see the module docs"]
+fn e1m1_sign_on_sends_level_stats() {
+    let mut app = build_app(quake_dir());
+    let sent = load(&mut app, "e1m1");
+    let stat = |stat: ClientStat| {
+        sent.iter()
+            .find_map(|cmd| match *cmd {
+                ServerCmd::UpdateStat { stat: s, value } if s == stat => Some(value),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{stat:?} wasn't sent"))
+    };
+    assert!(stat(ClientStat::TotalMonsters) > 0);
+    assert!(stat(ClientStat::TotalSecrets) > 0);
+    assert_eq!(stat(ClientStat::KilledMonsters), 0);
+    assert_eq!(stat(ClientStat::FoundSecrets), 0);
 }
 
 /// The "Walk into the Slipgate" message trigger, which straddles the root split of the area tree.

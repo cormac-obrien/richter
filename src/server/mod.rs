@@ -65,7 +65,7 @@ use seismon_utils::{QAngles, QString, duration_to_f32};
 use serde::{Deserialize, de::DeserializeOwned};
 use snafu::{Backtrace, Report};
 
-use crate::common::net::SignOnStage;
+use crate::common::net::{ClientStat, SignOnStage};
 
 /// The destination of a message in the `Write*` family of QuakeC fns
 #[derive(Default, Copy, Clone, PartialEq, Eq)]
@@ -1390,6 +1390,19 @@ impl ServerCtx<'_> {
                 let Some(client_ent) = self.client(client_id).and_then(|c| c.entity()) else {
                     bail!("client {client_id} has no entity after `begin`");
                 };
+
+                // Like `Host_Spawn_f`, send the level's totals and progress. QuakeC keeps the
+                // counts up to date with `svc_killedmonster` and `svc_foundsecret`, but the totals
+                // are only sent here, and loaded games need the saved counts.
+                let globals = self.globals();
+                for (stat, value) in [
+                    (ClientStat::TotalSecrets, globals.total_secrets),
+                    (ClientStat::TotalMonsters, globals.total_monsters),
+                    (ClientStat::FoundSecrets, globals.found_secrets),
+                    (ClientStat::KilledMonsters, globals.killed_monsters),
+                ] {
+                    ServerCmd::UpdateStat { stat, value: value as i32 }.serialize(out_packet)?;
+                }
 
                 // Like `Host_Spawn_f`, always tell the client where to look: it resets its view
                 // angles for each level, and loaded games don't run `PutClientInServer` (which
