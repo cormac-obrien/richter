@@ -1,6 +1,6 @@
 [package]
 name = "seismon-lq-downloader"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 authors = ["Eira Fransham <eira.fransham@gmail.com>"]
 description = "Offers to download LibreQuake when no Quake data directory can be found"

@@ -32,26 +32,32 @@ members = [
     "crates/bevy_mod_atlas_text",
     "crates/seismon-lq-downloader",
     "crates/seismon-bsp",
+    "crates/lexpr-rs/lexpr",
+    "crates/lexpr-rs/lexpr-macros",
+    "crates/lexpr-rs/serde-lexpr",
 ]
 
 [workspace.package]
-version = "0.3.2"
+version = "0.4.0"
 # Needs to be licensed under GPL to be compatible with Quake 1's license (since it was used
 # as reference for many functions in the server).
 license = "GPL-2.0"
 repository = "https://github.com/eira-fransham/seismon"
 
 [workspace.dependencies]
-seismon-utils = { path = "crates/seismon-utils" }
-seismon-net = { path = "crates/seismon-net" }
-bevy_mod_mdl = { path = "crates/bevy_mod_mdl" }
-bevy_mod_spr = { path = "crates/bevy_mod_spr" }
-bevy_mod_pakfile = { path = "crates/bevy_mod_pakfile" }
-bevy_mod_commands = { path = "crates/bevy_mod_commands" }
-bevy_mod_atlas_text = { path = "crates/bevy_mod_atlas_text" }
-seismon-lq-downloader = { path = "crates/seismon-lq-downloader" }
-seismon-bsp = { path = "crates/seismon-bsp", features = ["bsp", "client"] }
-lined = { path = "crates/lined" }
+seismon-utils = { version = "0.4.0", path = "crates/seismon-utils" }
+seismon-net = { version = "0.4.0", path = "crates/seismon-net" }
+bevy_mod_mdl = { version = "0.1.0", path = "crates/bevy_mod_mdl" }
+bevy_mod_spr = { version = "0.1.0", path = "crates/bevy_mod_spr" }
+bevy_mod_pakfile = { version = "0.2.0", path = "crates/bevy_mod_pakfile" }
+bevy_mod_commands = { version = "0.1.0", path = "crates/bevy_mod_commands" }
+bevy_mod_atlas_text = { version = "0.1.0", path = "crates/bevy_mod_atlas_text" }
+seismon-lq-downloader = { version = "0.4.0", path = "crates/seismon-lq-downloader" }
+seismon-bsp = { version = "0.4.0", path = "crates/seismon-bsp", features = [
+    "bsp",
+    "client",
+] }
+lined = { version = "0.1.0", path = "crates/lined" }
 
 bevy = { version = "0.20" }
 bevy_asset = { version = "0.20" }
