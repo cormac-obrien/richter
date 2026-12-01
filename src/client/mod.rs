@@ -1458,8 +1458,6 @@ mod systems {
     pub mod frame {
         use std::collections::VecDeque;
 
-        use bevy::ecs::entity_disabling::Disabled;
-
         use crate::client::server_msg::ServerMsgCtx;
 
         use super::*;
@@ -1573,13 +1571,15 @@ mod systems {
                     trace!("CMD: {cmd:?}");
                 }
 
-                if let Some(ent_id) = cmd.entity()
+                // Only updates keep an entity visible, like Quake drawing only entities whose
+                // `msgtime` is the latest message's (baselines don't count).
+                if let ServerCmd::FastUpdate(update) = &cmd
                     && let Some(state) = &mut ctx.conn.client_state
                 {
+                    let ent_id = update.ent_id;
                     state.mark_entity_alive(ent_id);
-                    // TODO: This seems wrong.
                     if let Some(entity) = state.enable_entity(ent_id) {
-                        ctx.commands.entity(entity).remove_recursive::<Children, Disabled>();
+                        ctx.commands.entity(entity).queue(state::enable_recursive);
                     }
                 }
 
@@ -1781,7 +1781,8 @@ mod systems {
 
 #[cfg(test)]
 mod tests {
-    use bevy::state::app::StatesPlugin;
+    use bevy::{ecs::entity_disabling::Disabled, state::app::StatesPlugin};
+    use seismon_bsp::bsp::Bsp;
 
     use super::*;
 
@@ -1806,5 +1807,214 @@ mod tests {
         ));
         app.update();
         assert_eq!(app.world().resource::<State<SignOn>>().0, SignOnStage::Not);
+    }
+
+    /// The server ID of the entity in [`EntityApp`].
+    const ENT: u16 = 5;
+    /// The precached model it uses.
+    const MODEL: u8 = 2;
+
+    /// A client connected to a fake server, which is sent server messages directly.
+    struct EntityApp(App);
+
+    impl EntityApp {
+        fn new() -> Self {
+            let mut app = App::new();
+            app.add_plugins((
+                MinimalPlugins,
+                AssetPlugin::default(),
+                StatesPlugin,
+                TransformPlugin,
+                bevy::camera::visibility::VisibilityPlugin,
+            ))
+            .init_asset::<WorldAsset>()
+            .init_asset::<Bsp>()
+            .init_asset::<Mesh>()
+            .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
+            .init_asset::<bevy_seedling::prelude::AudioSample>()
+            .init_state::<SignOn>()
+            .init_resource::<ConsoleOutput>()
+            .init_resource::<LevelStats>()
+            .init_resource::<HudIntermission>()
+            .add_message::<ServerCmd>()
+            .add_systems(
+                Update,
+                (|| Ok(ConnectionStatus::Maintain)).pipe(systems::frame::execute_server_msg).map(
+                    |status| {
+                        status.unwrap();
+                    },
+                ),
+            );
+
+            let world = app.world_mut();
+            let template = world.spawn_empty().id();
+            world.insert_resource(SeismonGameSettings {
+                base_dir: default(),
+                game: None,
+                camera_templates: default(),
+                default_world_camera_template: template,
+                default_overlay_camera_template: template,
+            });
+            world.spawn(ClientRoot);
+
+            let asset_server = world.resource::<AssetServer>().clone();
+            let mut commands = world.commands();
+            let state = ClientState::from_server_info(
+                &mut commands.spawn_empty(),
+                &asset_server,
+                vec!["maps/test.bsp".into(), "progs/test.mdl".into()],
+                vec![],
+            )
+            .unwrap();
+            world.flush();
+
+            let mut conn =
+                Connection::from(&NewConnection::Server(None, ConnectionStage::Connected));
+            conn.client_state = Some(state);
+            conn.connected = true;
+            world.insert_resource(conn);
+
+            Self(app)
+        }
+
+        /// Sends one server message.
+        fn send(&mut self, cmds: impl IntoIterator<Item = ServerCmd>) {
+            self.send_many([cmds]);
+        }
+
+        /// Sends several server messages which the client receives in the same frame.
+        fn send_many(
+            &mut self,
+            msgs: impl IntoIterator<Item = impl IntoIterator<Item = ServerCmd>>,
+        ) {
+            for cmds in msgs {
+                self.0.world_mut().write_message_batch(cmds);
+            }
+            self.0.update();
+        }
+
+        /// Sends a frame at `time` with updates for `updates`.
+        fn frame(&mut self, time: f32, updates: impl IntoIterator<Item = EntityUpdate>) {
+            self.send(
+                iter::once(ServerCmd::Time { time })
+                    .chain(updates.into_iter().map(ServerCmd::FastUpdate)),
+            );
+        }
+
+        fn entity(&self) -> EntityRef<'_> {
+            let conn = self.0.world().resource::<Connection>();
+            let entity = conn.client_state.as_ref().unwrap().server_entity_to_client_entity[&ENT];
+            self.0.world().entity(entity)
+        }
+
+        fn assert_hidden(&self) {
+            assert!(self.entity().contains::<Disabled>(), "Entity should be hidden");
+        }
+
+        /// Asserts that Bevy will actually draw the entity (and its model).
+        fn assert_drawn(&mut self) {
+            // Visibility is propagated after the messages are handled.
+            self.0.update();
+            assert!(
+                self.entity().get::<InheritedVisibility>().is_some_and(|vis| vis.get()),
+                "Entity is enabled, but Bevy considers it hidden"
+            );
+        }
+
+        /// Asserts that the entity is shown at `origin`, and whether it is interpolated there.
+        fn assert_shown_at(&self, origin: Vec3, interpolated: bool) {
+            let entity = self.entity();
+            assert!(!entity.contains::<Disabled>(), "Entity should be shown");
+            assert!(entity.contains::<WorldAssetRoot>(), "Entity should have a model");
+            assert_eq!(
+                entity.get::<interpolation::Next<Transform>>().unwrap().component,
+                state::entity_state_transform(&EntityState { origin, ..baseline() }),
+            );
+            assert_eq!(
+                !entity.contains::<interpolation::NoInterpolation>(),
+                interpolated,
+                "Interpolation at {origin}"
+            );
+        }
+    }
+
+    fn baseline() -> EntityState {
+        EntityState { model_id: MODEL, ..EntityState::uninitialized() }
+    }
+
+    fn update(origin: Vec3) -> EntityUpdate {
+        EntityUpdate {
+            origin_x: Some(origin.x),
+            origin_y: Some(origin.y),
+            origin_z: Some(origin.z),
+            ..EntityUpdate::empty(ENT)
+        }
+    }
+
+    /// Servers (including Seismon's) stop sending entities which the client can't see, and start
+    /// again when it might. Like Quake, the client must hide them in between, and show them where
+    /// they are now when they're sent again, rather than sliding from where they disappeared.
+    /// If an entity is disabled in the same frame it's spawned, Bevy never propagates its
+    /// visibility, so it must be recalculated when the entity is enabled again.
+    #[test]
+    fn entities_hidden_as_soon_as_they_spawn_are_drawn_when_sent() {
+        let mut app = EntityApp::new();
+
+        // A baseline, then a frame without the entity, both received at once (e.g. while
+        // loading).
+        app.send_many([
+            vec![ServerCmd::Time { time: 1.0 }, baseline().spawn_baseline(ENT)],
+            vec![ServerCmd::Time { time: 1.1 }],
+        ]);
+        app.assert_hidden();
+
+        let a = Vec3::new(10., 0., 0.);
+        app.frame(1.2, [update(a)]);
+        app.assert_shown_at(a, false);
+        app.assert_drawn();
+    }
+
+    #[test]
+    fn entities_the_server_stops_sending_are_hidden_until_sent_again() {
+        let mut app = EntityApp::new();
+
+        // A baseline alone doesn't make an entity visible.
+        app.send([ServerCmd::Time { time: 1.0 }, baseline().spawn_baseline(ENT)]);
+        assert!(!app.entity().contains::<WorldAssetRoot>(), "Baseline shouldn't be drawn");
+        app.frame(1.1, []);
+        app.assert_hidden();
+
+        // First seen, which shouldn't be interpolated from the baseline.
+        let a = Vec3::new(10., 0., 0.);
+        app.frame(1.2, [update(a)]);
+        app.assert_shown_at(a, false);
+
+        let b = Vec3::new(20., 0., 0.);
+        app.frame(1.3, [update(b)]);
+        app.assert_shown_at(b, true);
+
+        // Out of sight. It's hidden when a frame arrives after the one it was missing from.
+        app.frame(1.4, []);
+        app.frame(1.5, []);
+        app.assert_hidden();
+        app.frame(1.6, []);
+        app.assert_hidden();
+
+        // Back in sight somewhere else, close enough that it wouldn't count as a teleport.
+        let c = Vec3::new(50., 0., 0.);
+        app.frame(1.7, [update(c)]);
+        app.assert_shown_at(c, false);
+
+        // And then moves normally again.
+        let d = Vec3::new(60., 0., 0.);
+        app.frame(1.8, [update(d)]);
+        app.assert_shown_at(d, true);
+
+        // Missing from just one frame still counts as reappearing, like Quake's
+        // `msgtime != mtime[1]`.
+        app.frame(1.9, []);
+        let e = Vec3::new(70., 0., 0.);
+        app.frame(2.0, [update(e)]);
+        app.assert_shown_at(e, false);
     }
 }

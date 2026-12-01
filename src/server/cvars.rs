@@ -52,6 +52,7 @@ pub fn register_cvars(app: &mut EntityWorldMut) {
         .cvar("sv_accelerate", "10", "Set the player's acceleration (on the ground and in the air)")
         .cvar("sv_friction", "4", "Set the player's air friction")
         .cvar("sv_seed", "0", "Seed for the server's random number generator, applied when a level starts")
+        .cvar("sv_novis", "0", "1 to send every entity to every client, instead of only the ones they might be able to see")
         .cvar("edgefriction", "2", "Friction multiplier when the player is about to walk off an edge")
         .cvar_on_set(
             "sv_mintic",

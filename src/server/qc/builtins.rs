@@ -475,19 +475,35 @@ fn builtin_check_client(ctx: &mut ServerCtx<'_>) -> Result<Entity, ServerError> 
     let time = ctx.time();
     if time.saturating_sub(ctx.level().last_check_time) >= CHECK_INTERVAL {
         let check = new_check_client(ctx, ctx.level().last_check_client)?;
+
+        // Remember what the new client might be able to see from where it is now.
+        let mut check_pvs = std::mem::take(&mut ctx.level_mut().check_pvs);
+        let check_org = ctx.edicts().get(check as u16).and_then(|ent| ctx.view_origin(ent).ok());
+        match (ctx.vis(), check_org) {
+            (Some(vis), Some(org)) => vis.leaf_pvs(org, &mut check_pvs),
+            _ => check_pvs.clear(),
+        }
+
         let mut level = ctx.level_mut();
         level.last_check_client = check;
         level.last_check_time = time;
+        level.check_pvs = check_pvs;
     }
 
     let check_id = ctx.edicts().get(ctx.level().last_check_client as u16);
 
-    let visible = match check_id {
+    let mut visible = match check_id {
         Some(check_id) => ctx.player(check_id)?.health > 0.,
         None => false,
     };
-    // TODO: Quake also returns world if `self` can't be in the client's PVS, but we don't
-    // have PVS data on the server. QuakeC checks visibility itself before attacking.
+
+    // Like Quake, `self` can only find the client if its eye is in the client's PVS.
+    if visible
+        && let Some(vis) = ctx.vis()
+        && let Ok(view) = ctx.view_origin(ctx.globals().self_)
+    {
+        visible = vis.point_visible(view, &ctx.level().check_pvs);
+    }
 
     Ok(match check_id {
         Some(check_id) if visible => check_id,
