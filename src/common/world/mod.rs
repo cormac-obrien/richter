@@ -7,6 +7,7 @@ pub mod model;
 pub mod movement;
 pub mod phys;
 pub mod player;
+pub mod vis;
 
 use std::{error::Error, fmt};
 

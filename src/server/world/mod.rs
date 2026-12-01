@@ -4,7 +4,7 @@ pub use self::{
     entity::{EntityError, EntityFlags, EntitySolid},
     phys::{MoveKind, Trace, TraceEnd, TraceEndKind, TraceStart},
 };
-pub use crate::common::world::{hull, model, phys};
+pub use crate::common::world::{hull, model, phys, vis::Vis as LevelVis};
 
 use bevy::prelude::*;
 

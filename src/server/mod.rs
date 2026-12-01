@@ -45,7 +45,7 @@ use crate::{
             globals::QcGlobals,
         },
         world::{
-            LevelCollision,
+            LevelCollision, LevelVis,
             hull::BspLeafContents,
             phys::{CollideKind, Trace},
         },
@@ -181,7 +181,8 @@ impl Plugin for SeismonServerPlugin {
 
         app.cache_cvars::<Server, ServerVars>()
             .cache_cvars::<Server, PlayerVars>()
-            .cache_cvars::<Server, PauseVars>();
+            .cache_cvars::<Server, PauseVars>()
+            .cache_cvars::<Server, VisVars>();
 
         app.init_resource::<ClientMessageQueue>()
             .add_systems(
@@ -662,6 +663,14 @@ struct PauseVars {
     paused: u8,
 }
 
+/// Cvars controlling which entities are sent to clients.
+#[derive(Copy, Clone, Deserialize)]
+struct VisVars {
+    /// If nonzero, send every entity to every client instead of only those in their PVS.
+    #[serde(rename(deserialize = "sv_novis"))]
+    no_vis: u8,
+}
+
 /// Reads `T` from the cvars of `server`, from its [`CvarCache`] if it has one.
 fn cached_cvars<T>(world: &World, server: Entity) -> Result<T, ConsoleError>
 where
@@ -742,6 +751,11 @@ pub struct LevelState {
     /// Equivalent to `sv.lastchecktime`.
     last_check_time: Duration,
 
+    /// The PVS of `last_check_client`'s eye position, from when it was chosen.
+    ///
+    /// Equivalent to `checkpvs`.
+    check_pvs: bitvec::vec::BitVec,
+
     /// Whether QuakeC has already called `changelevel`.
     ///
     /// Subsequent calls to `changelevel` are ignored until the level
@@ -779,6 +793,7 @@ impl LevelState {
             max_clients,
             last_check_client: 0,
             last_check_time: Duration::ZERO,
+            check_pvs: default(),
             changelevel_issued: false,
         }
     }
@@ -903,6 +918,16 @@ impl<'w> ServerCtx<'w> {
 
     pub fn collision(&self) -> &LevelCollision {
         self.world.resource::<LevelCollision>()
+    }
+
+    /// The level's visibility data, if it has loaded.
+    pub fn vis(&self) -> Option<&LevelVis> {
+        self.world.get_resource::<LevelVis>()
+    }
+
+    /// Where `ent_id` sees from: its origin plus its `view_ofs`.
+    pub fn view_origin(&self, ent_id: Entity) -> Result<Vec3, ServerError> {
+        Ok(self.phys(ent_id)?.origin + self.player(ent_id)?.view_ofs)
     }
 
     pub fn worldspawn(&self) -> Entity {
@@ -1629,6 +1654,7 @@ pub mod systems {
         world.remove_resource::<EdictTable>();
         world.remove_resource::<LevelState>();
         world.remove_resource::<LevelCollision>();
+        world.remove_resource::<LevelVis>();
         world.remove_resource::<ServerRng>();
     }
 
@@ -1686,6 +1712,7 @@ pub mod systems {
             .map(|(i, model)| Model::from_brush_model(format!("*{i}"), model).cast())
             .collect::<Vec<_>>();
         let entmap = String::from_utf8_lossy(&bsp.data.entities).into_owned();
+        let vis = LevelVis::new(bsp.data.clone());
 
         let server = pending.server;
         let seed = server_registry(world, server).read_cvar::<u64>("sv_seed").unwrap_or_default();
@@ -1745,6 +1772,7 @@ pub mod systems {
         // generate world entity
         let world_model_name = QcString::from(pending.map_name.as_str());
         world.insert_resource(LevelCollision::new(models));
+        world.insert_resource(vis);
         {
             let mut ctx = ServerCtx::new(world);
             let mut render = ctx.render_mut(worldspawn)?;
@@ -1863,6 +1891,7 @@ pub mod systems {
         mut entity_cache: Local<Vec<(u16, Entity)>>,
         mut packet: Local<Vec<u8>>,
         mut spare_baseline: Local<Box<BitSet>>,
+        mut pvs: Local<bitvec::vec::BitVec>,
     ) {
         {
             let session = world.resource::<Session>();
@@ -1969,6 +1998,19 @@ pub mod systems {
                 }
             }
 
+            // Like `SV_WriteEntitiesToClient`, only entities in the PVS around the client's eye
+            // are sent. Clients (including vanilla ones) hide entities that weren't in a frame,
+            // and show them again without interpolating when they're next sent.
+            let no_vis =
+                cached_cvars::<VisVars>(ctx.world, ctx.server()).is_ok_and(|vars| vars.no_vis != 0);
+            let vis = match (no_vis, ctx.vis(), ctx.view_origin(client_entity)) {
+                (false, Some(vis), Ok(org)) => {
+                    vis.fat_pvs(org, &mut pvs);
+                    Some(vis)
+                }
+                _ => None,
+            };
+
             // Skip world entity
             entity_cache.extend(ctx.edicts().range(1..));
             for (edict, entity) in entity_cache.drain(..) {
@@ -1980,9 +2022,18 @@ pub mod systems {
                 // Like `SV_WriteEntitiesToClient`, the client's own entity is always sent, even
                 // without a model (e.g. during intermission, where QuakeC sets `modelindex = 0`
                 // and moves the player to the intermission spot in the same frame).
-                if !ctx.is_networked(entity) && entity != client_entity {
-                    continue;
-                };
+                if entity != client_entity {
+                    if !ctx.is_networked(entity) {
+                        continue;
+                    }
+
+                    if let Some(vis) = vis
+                        && let Ok(phys) = ctx.phys(entity)
+                        && !vis.box_visible(phys.absmin, phys.absmax, &pvs)
+                    {
+                        continue;
+                    }
+                }
 
                 let Some(state) = ctx.entity_state(entity) else {
                     continue;
@@ -1994,8 +2045,8 @@ pub mod systems {
 
                 let update = state.make_update(edict as _, &baseline.0);
 
-                // We send a `FastUpdate` even if the update is empty, as the client
-                // will delete entities if it doesn't receive an update.
+                // We send a `FastUpdate` even if the update is empty, as the client hides any
+                // entity that isn't in a frame.
                 ServerCmd::FastUpdate(update).serialize(&mut *packet).unwrap();
             }
 

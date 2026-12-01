@@ -19,14 +19,17 @@ use bevy::{
     asset::{AssetPath, AssetServer, Handle},
     camera::visibility::{RenderLayers, Visibility},
     ecs::{
+        change_detection::DetectChangesMut as _,
         component::Component,
         entity::Entity,
-        hierarchy::ChildOf,
+        entity_disabling::Disabled,
+        hierarchy::{ChildOf, Children},
         name::Name,
         query::{Has, With},
         reflect::ReflectComponent,
         relationship::RelationshipTarget as _,
         system::{Commands, EntityCommands, In, Query, Res, ResMut},
+        world::EntityWorldMut,
     },
     log::*,
     math::{EulerRot, Quat, Vec3},
@@ -49,7 +52,7 @@ use seismon_utils::{QAngles, QString, write_if_neq};
 pub struct Baseline(pub EntityState);
 
 /// Converts the origin and angles of `state` to a `Transform`.
-fn entity_state_transform(state: &EntityState) -> Transform {
+pub(crate) fn entity_state_transform(state: &EntityState) -> Transform {
     let [pitch, yaw, roll] = state.angles.into();
 
     // Entity angles are in degrees; the `QAngles` -> `Quat` conversion handles the conversion to
@@ -148,6 +151,9 @@ pub struct ClientState {
     pub frame_keepalive: BitVec,
     /// The entities (by server ID) which are disabled as the server stopped sending them.
     disabled: BitVec,
+    /// The entities (by server ID) which were re-enabled since their last update, and so must not
+    /// be interpolated from where they were before they disappeared (Quake's `forcelink`).
+    reappeared: BitVec,
 
     /// Model precache.
     pub models: Box<[PrecacheModel]>,
@@ -293,6 +299,7 @@ impl ClientState {
             models,
             frame_keepalive: default(),
             disabled: default(),
+            reappeared: default(),
             sounds: sounds.collect(),
             server_entity_to_client_entity: Default::default(),
             // A new level clears every style, like `CL_ClearState`. The server resends them.
@@ -326,10 +333,14 @@ impl ClientState {
     }
 
     /// If the entity for `ent_id` was disabled, returns it so that the caller can enable it.
+    ///
+    /// Its next update won't be interpolated.
     pub fn enable_entity(&mut self, ent_id: u16) -> Option<Entity> {
         if !take_bit(&mut self.disabled, ent_id.into()) {
             return None;
         }
+
+        set_bit(&mut self.reappeared, ent_id.into());
 
         self.server_entity_to_client_entity.get(&ent_id).copied()
     }
@@ -345,6 +356,9 @@ impl ClientState {
 
     /// Spawn an entity with the given ID, also spawning any uninitialized
     /// entities between the former last entity and the new one.
+    ///
+    /// Apart from the world, entities aren't given a model until their first update: like Quake,
+    /// a baseline alone doesn't make an entity visible, as the server might not be sending it.
     pub fn spawn_entities(
         &mut self,
         mut commands: Commands<'_, '_>,
@@ -358,7 +372,7 @@ impl ClientState {
             trace!("Spawning world: {baseline:?}");
         }
 
-        let model = self.loaded_model(model_id.into()).cloned();
+        let model = if id == 0 { self.loaded_model(model_id.into()).cloned() } else { None };
         let transform =
             Next { component: entity_state_transform(&baseline), elapsed_secs: msg_time };
         let baseline = Baseline(baseline);
@@ -395,9 +409,10 @@ impl ClientState {
             }
         };
 
+        ent.insert(MdlSettings { frame, skin });
         if let Some(model) = model {
-            ent.insert((WorldAssetRoot(model), MdlSettings { frame, skin }));
-        } else {
+            ent.insert(WorldAssetRoot(model));
+        } else if id == 0 {
             error!("Tried to insert model but it wasn't loaded yet");
         }
     }
@@ -747,7 +762,11 @@ impl ClientState {
                 (new_transform.translation - prev.component.translation).abs().max_element() > 100.
             });
 
-            let interpolate = !(update.no_lerp || teleported);
+            // Like Quake's `forcelink`, an entity the server stopped sending for a while appears
+            // where it is now, instead of sliding there from where it was last seen.
+            let reappeared = take_bit(&mut self.reappeared, update.ent_id.into());
+
+            let interpolate = !(update.no_lerp || teleported || reappeared);
             if interpolate == no_interpolation {
                 if interpolate {
                     ent.remove::<NoInterpolation>();
@@ -834,6 +853,36 @@ fn take_bit(bits: &mut BitVec, index: usize) -> bool {
         bits.set(index, false);
     }
     was_set
+}
+
+/// Removes [`Disabled`] from `entity` and all of its descendants, and has Bevy recalculate their
+/// visibility and transforms.
+///
+/// Bevy only propagates those when they change, skipping disabled entities, so anything that was
+/// disabled in the same frame it was spawned (e.g. an entity whose baseline and the next frame
+/// arrived together, or a model that finished loading after its entity was hidden) would
+/// otherwise stay invisible forever.
+pub(crate) fn enable_recursive(mut entity: EntityWorldMut) {
+    let root = entity.id();
+    entity.world_scope(|world| {
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            let Ok(mut entity) = world.get_entity_mut(id) else {
+                continue;
+            };
+
+            entity.remove::<Disabled>();
+            if let Some(mut visibility) = entity.get_mut::<Visibility>() {
+                visibility.set_changed();
+            }
+            if let Some(mut transform) = entity.get_mut::<Transform>() {
+                transform.set_changed();
+            }
+            if let Some(children) = entity.get::<Children>() {
+                stack.extend(children.iter());
+            }
+        }
+    });
 }
 
 /// See [`ClientState::disable_dead_entities`].

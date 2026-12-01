@@ -462,12 +462,9 @@ impl Collision {
 
         let solid = ent.solid()?;
 
-        // Mark leaves containing entity for PVS.
-        let model_index = ent.modelindex.ok_or_else(|| CollisionError::no_such_entity(e_id))?;
-        if model_index != 0.0 {
-            // TODO: SV_FindTouchedLeafs
-            debug!("TODO: SV_FindTouchedLeafs");
-        }
+        // Unlike Quake's `SV_FindTouchedLeafs`, the leaves an entity touches aren't stored here: the
+        // server finds them from its absolute bounds when deciding whether to send it (see
+        // `Vis::box_visible`), so they can't go stale.
 
         if solid == EntitySolid::Not {
             // this entity has no touch interaction
