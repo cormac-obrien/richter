@@ -64,3 +64,17 @@ pub struct MapGeometryTexture {
 #[derive(Component, Reflect, Clone)]
 #[reflect(Component)]
 pub struct BrushGeometry;
+
+/// Put on brush mesh entities whose texture is part of a Quake animated texture pair (`+0name` and `+aname`).
+///
+/// In Quake, faces show the other sequence while the owning entity's `frame` is non-zero, e.g. a pressed `func_button`.
+/// Whatever owns the entity's frame should swap [`GenericMaterial3d`] between [`primary`](Self::primary) and
+/// [`alternate`](Self::alternate) to emulate this.
+#[derive(Component, Reflect, Debug, Clone)]
+#[reflect(Component)]
+pub struct AlternateTexture {
+    /// The material the mesh was loaded with.
+    pub primary: Handle<GenericMaterial>,
+    /// The material of the other sequence.
+    pub alternate: Handle<GenericMaterial>,
+}

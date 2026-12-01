@@ -61,6 +61,8 @@ pub struct BspMesh {
     pub name: String,
     pub mesh: Handle<Mesh>,
     pub material: Handle<GenericMaterial>,
+    /// The material of the other sequence if this is a Quake animated texture with an alternate. See [`AlternateTexture`](crate::geometry::AlternateTexture).
+    pub alternate_material: Option<Handle<GenericMaterial>>,
     #[cfg(feature = "client")]
     pub lightmap: Option<Handle<AnimatedLighting>>,
 }

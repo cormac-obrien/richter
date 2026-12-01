@@ -1,3 +1,4 @@
+mod alt_texture;
 pub mod commands;
 pub mod console;
 // TODO: Put this behind a feature flag
@@ -424,6 +425,11 @@ where
                 // After server messages (in `Update`) so a style change shows up the same frame.
                 PostUpdate,
                 lightstyle::sync_lightstyles,
+            )
+            .add_systems(
+                // After server messages (in `Update`) so a pressed button changes texture the same frame.
+                PostUpdate,
+                alt_texture::apply_alternate_textures,
             )
             .add_systems(
                 Update,
