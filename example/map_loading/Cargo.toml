@@ -1,0 +1,30 @@
+[package]
+name = "map_loading"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "map_loading"
+path = "main.rs"
+test = false
+bench = false
+doc = false
+
+[dependencies]
+bevy.workspace = true
+seismon-bsp.workspace = true
+# Upstream macros - `seismon-bsp` doesn't re-export it since it's not used in Seismon
+bevy_trenchbroom_macros.workspace = true
+example_commons.workspace = true
+smart-default.workspace = true
+
+# Run with --no-default-features to run headless
+
+[features]
+default = ["example_client"]
+example_client = [
+    "seismon-bsp/client",
+    "example_commons/client",
+    "bevy/default",
+]

@@ -1,0 +1,21 @@
+[package]
+name = "physics"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "physics"
+path = "main.rs"
+test = false
+bench = false
+doc = false
+
+[dependencies]
+bevy = { workspace = true, features = ["default"] }
+avian3d = { workspace = true, features = ["debug-plugin"] }
+seismon-bsp = { workspace = true, features = ["client", "bsp", "avian_f32"] }
+example_commons = { workspace = true, features = ["client"] }
+
+# Upstream macros - `seismon-bsp` doesn't re-export it since it's not used in Seismon
+bevy_trenchbroom_macros.workspace = true
