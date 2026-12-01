@@ -1772,8 +1772,6 @@ dependencies = [
 name = "bevy_mod_mdl"
 version = "0.1.0"
 dependencies = [
- "anyhow",
- "bevy_animation",
  "bevy_app",
  "bevy_asset",
  "bevy_camera",
@@ -7945,7 +7943,6 @@ dependencies = [
  "qbsp",
  "quake-map",
  "serde",
- "serde_json",
  "smart-default",
  "smol",
  "strum 0.27.2",

@@ -24,7 +24,7 @@ enumflags2 = "0.7"
 avian3d = { version = "0.8", default-features = false, features = [
     "3d",
     "collider-from-mesh",
-], optional = true  }
+], optional = true }
 smart-default = "0.7"
 # We use upstream macros since the traits are still compatible with it
 # Seismon mostly doesn't use these macros, so unlike `bevy_trenchbroom`,
@@ -61,7 +61,6 @@ qbsp = { version = "0.17", features = [
 ], optional = true }
 ndshape = { version = "0.3.0", optional = true }
 strum = { version = "0.27", features = ["derive"] }
-serde_json = "1"
 atomicow = "1" # For dummy LoadContext hack, must stay the same version as Bevy's
 bytemuck = "1" # For special materials, must stay the same version as Bevy's
 parking_lot = "0.12"

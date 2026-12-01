@@ -6,6 +6,8 @@ authors = [
 ]
 edition = "2024"
 resolver = "2"
+documentation = "https://docs.rs/seismon"
+description = "A modern, extensible Quake engine"
 
 version.workspace = true
 license.workspace = true

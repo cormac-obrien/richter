@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 license.workspace = true
 repository.workspace = true
+documentation = "https://docs.rs/bevy_mod_spr"
+description = "Load billboard textures from Quake 1 .spr files"
 
 [dependencies]
 bevy_app.workspace = true

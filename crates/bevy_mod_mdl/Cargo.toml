@@ -2,10 +2,13 @@
 name = "bevy_mod_mdl"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/bevy_mod_mdl"
+description = "Load Bevy meshes from Quake 1 .mdl files"
 
 [dependencies]
 bevy_asset.workspace = true
-bevy_animation.workspace = true
 bevy_app.workspace = true
 bevy_camera.workspace = true
 bevy_color.workspace = true
@@ -22,7 +25,6 @@ bevy_render.workspace = true
 bevy_reflect.workspace = true
 bevy_pbr.workspace = true
 
-anyhow.workspace = true
 futures.workspace = true
 futures-byteorder.workspace = true
 bevy_materialize.workspace = true
