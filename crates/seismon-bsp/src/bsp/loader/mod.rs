@@ -23,7 +23,7 @@ use textures::EmbeddedTextures;
 #[cfg(feature = "client")]
 use crate::bsp::lighting::AnimatedLightingHandle;
 use crate::{
-    geometry::{BrushGeometry, Brushes, LocalSpaceBrushes},
+    geometry::{AlternateTexture, BrushGeometry, Brushes, LocalSpaceBrushes},
     *,
 };
 
@@ -143,6 +143,7 @@ impl AssetLoader for BspLoader {
                     name,
                     mesh,
                     material,
+                    alternate_material,
                     #[cfg(feature = "client")]
                     lightmap,
                 } in model.meshes.iter()
@@ -161,6 +162,13 @@ impl AssetLoader for BspLoader {
                     ));
                     #[cfg(feature = "client")]
                     mesh_entity.insert(Visibility::default());
+
+                    if let Some(alternate) = alternate_material {
+                        mesh_entity.insert(AlternateTexture {
+                            primary: material.clone(),
+                            alternate: alternate.clone(),
+                        });
+                    }
 
                     #[cfg(feature = "client")]
                     if let Some(lightmap) = lightmap {

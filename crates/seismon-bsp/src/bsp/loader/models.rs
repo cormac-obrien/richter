@@ -6,6 +6,7 @@ use crate::{
 use bevy_mesh::{Indices, PrimitiveTopology};
 use bsp::*;
 use qbsp::data::{BspLeaf, BspNodeRef, ModelBrushes};
+use special_textures::AnimatedTextureName;
 
 #[derive(Default)]
 pub struct InternalModel {
@@ -15,6 +16,7 @@ pub struct InternalModel {
 // We need to run spawners before adding model assets because they have mutable access to meshes
 pub struct InternalModelMesh {
     pub texture: MapGeometryTexture,
+    pub alternate_material: Option<Handle<GenericMaterial>>,
     pub mesh: Mesh,
 }
 
@@ -91,7 +93,16 @@ pub async fn compute_models<'a, 'lc: 'a>(
                 }
             };
 
+            let alternate_material = texture_name
+                .and_then(AnimatedTextureName::parse)
+                .and_then(|name| {
+                    name.alternate_names()
+                        .find_map(|alt| embedded_textures.textures.get(alt.as_str()))
+                })
+                .map(|alt| alt.material.clone());
+
             model.meshes.push(InternalModelMesh {
+                alternate_material,
                 texture: MapGeometryTexture {
                     material,
                     #[cfg(feature = "client")]
@@ -253,6 +264,7 @@ pub fn finalize_models(
                     BspMesh {
                         name: model_mesh.texture.name.unwrap_or_default(),
                         material: model_mesh.texture.material.clone(),
+                        alternate_material: model_mesh.alternate_material,
                         #[cfg(feature = "client")]
                         lightmap: model_mesh.texture.lightmap.clone(),
                         mesh: mesh_handle,

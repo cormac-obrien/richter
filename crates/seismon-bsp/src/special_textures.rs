@@ -146,20 +146,19 @@ pub fn load_special_texture(
     {
         let embedded_textures = view.embedded_textures?;
 
-        let mut chars = view.name.chars();
-        chars.next();
-
-        let texture_frame_idx = chars.next().and_then(|c| c.to_digit(10))?;
-        let name_content = &view.name[2..];
+        let AnimatedTextureName { set, frame: texture_frame_idx, base } =
+            AnimatedTextureName::parse(view.name)?;
 
         let mut frames = Vec::new();
-        let mut frame_num = 0;
-        while let Ok(frame_name) =
-            EmbeddedTextureName::from_str(&format!("+{frame_num}{name_content}"))
-            && let Some((_, frame_handle)) = embedded_textures.get(frame_name.as_str())
-        {
+        for frame_num in 0..AnimatedTextureName::MAX_FRAMES {
+            let Ok(frame_name) = EmbeddedTextureName::from_str(&set.frame_name(frame_num, base))
+            else {
+                break;
+            };
+            let Some((_, frame_handle)) = embedded_textures.get(frame_name.as_str()) else {
+                break;
+            };
             frames.push(frame_handle.clone());
-            frame_num += 1;
         }
 
         let handle = view.add_material(material);
@@ -174,7 +173,7 @@ pub fn load_special_texture(
                     fps,
                     fields: [("base_color_texture".to_string(), frames)].into_iter().collect(),
                     state: GenericMaterialAnimationState {
-                        current_frame: texture_frame_idx.wrapping_sub(1) as usize,
+                        current_frame: (texture_frame_idx as usize).wrapping_sub(1),
                         next_frame_time: Duration::default(),
                     },
                 }),
@@ -312,5 +311,126 @@ impl Material for QuakeSkyMaterial {
         }
 
         Ok(())
+    }
+}
+
+/// Which of Quake's two animated texture sequences a `+` texture belongs to.
+#[cfg(feature = "bsp")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnimatedTextureSet {
+    /// `+0name` to `+9name`.
+    Primary,
+    /// `+aname` to `+jname`, shown instead of the primary sequence while the owning entity's `frame` is non-zero
+    /// (and vice-versa). The flag records whether the name used uppercase letters.
+    Alternate { uppercase: bool },
+}
+
+#[cfg(feature = "bsp")]
+impl AnimatedTextureSet {
+    /// The name of frame `frame` (`0..MAX_FRAMES`) of this sequence for the texture `base`.
+    pub fn frame_name(self, frame: u8, base: &str) -> String {
+        let c = match self {
+            Self::Primary => char::from(b'0' + frame),
+            Self::Alternate { uppercase: false } => char::from(b'a' + frame),
+            Self::Alternate { uppercase: true } => char::from(b'A' + frame),
+        };
+        format!("+{c}{base}")
+    }
+}
+
+/// An animated texture name, `+<frame><base>`, where `<frame>` is `0`-`9` or `a`-`j` (case-insensitive).
+#[cfg(feature = "bsp")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnimatedTextureName<'a> {
+    pub set: AnimatedTextureSet,
+    pub frame: u8,
+    pub base: &'a str,
+}
+
+#[cfg(feature = "bsp")]
+impl<'a> AnimatedTextureName<'a> {
+    /// Quake supports at most 10 frames per sequence.
+    pub const MAX_FRAMES: u8 = 10;
+
+    pub fn parse(name: &'a str) -> Option<Self> {
+        let rest = name.strip_prefix('+')?;
+        let (&frame_char, _) = rest.as_bytes().split_first()?;
+        let base = &rest[1..];
+
+        let (set, frame) = match frame_char {
+            b'0'..=b'9' => (AnimatedTextureSet::Primary, frame_char - b'0'),
+            b'a'..=b'j' => (AnimatedTextureSet::Alternate { uppercase: false }, frame_char - b'a'),
+            b'A'..=b'J' => (AnimatedTextureSet::Alternate { uppercase: true }, frame_char - b'A'),
+            _ => return None,
+        };
+
+        Some(Self { set, frame, base })
+    }
+
+    /// Candidate names for the first frame of the other sequence, which faces using this texture switch to
+    /// while their entity's `frame` is non-zero.
+    pub fn alternate_names(&self) -> impl Iterator<Item = String> + '_ {
+        let sets: &[AnimatedTextureSet] = match self.set {
+            AnimatedTextureSet::Primary => &[
+                AnimatedTextureSet::Alternate { uppercase: false },
+                AnimatedTextureSet::Alternate { uppercase: true },
+            ],
+            AnimatedTextureSet::Alternate { .. } => &[AnimatedTextureSet::Primary],
+        };
+        sets.iter().map(|set| set.frame_name(0, self.base))
+    }
+}
+
+#[cfg(all(test, feature = "bsp"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_animated_texture_names() {
+        assert_eq!(
+            AnimatedTextureName::parse("+3button"),
+            Some(AnimatedTextureName {
+                set: AnimatedTextureSet::Primary,
+                frame: 3,
+                base: "button"
+            })
+        );
+        assert_eq!(
+            AnimatedTextureName::parse("+abutton"),
+            Some(AnimatedTextureName {
+                set: AnimatedTextureSet::Alternate { uppercase: false },
+                frame: 0,
+                base: "button"
+            })
+        );
+        assert_eq!(
+            AnimatedTextureName::parse("+Jbutton"),
+            Some(AnimatedTextureName {
+                set: AnimatedTextureSet::Alternate { uppercase: true },
+                frame: 9,
+                base: "button"
+            })
+        );
+        assert_eq!(AnimatedTextureName::parse("+kbutton"), None);
+        assert_eq!(AnimatedTextureName::parse("+"), None);
+        assert_eq!(AnimatedTextureName::parse("button"), None);
+        assert_eq!(AnimatedTextureName::parse("*water"), None);
+    }
+
+    #[test]
+    fn frame_names_round_trip() {
+        for name in ["+0slip", "+9slip", "+aslip", "+jslip", "+Aslip", "+Jslip"] {
+            let parsed = AnimatedTextureName::parse(name).unwrap();
+            assert_eq!(parsed.set.frame_name(parsed.frame, parsed.base), name);
+        }
+    }
+
+    #[test]
+    fn alternate_names() {
+        let primary = AnimatedTextureName::parse("+2button").unwrap();
+        assert_eq!(primary.alternate_names().collect::<Vec<_>>(), ["+abutton", "+Abutton"]);
+
+        let alternate = AnimatedTextureName::parse("+cbutton").unwrap();
+        assert_eq!(alternate.alternate_names().collect::<Vec<_>>(), ["+0button"]);
     }
 }
