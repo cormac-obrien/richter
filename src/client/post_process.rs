@@ -21,7 +21,7 @@ use bevy::{
     shader::ShaderRef,
 };
 use bevy_mod_commands::{CvarCache, Registry};
-use bevy_trenchbroom::bsp::Bsp;
+use seismon_bsp::bsp::Bsp;
 use seismon_utils::write_if_neq;
 use serde::Deserialize;
 

@@ -1,12 +1,13 @@
 [package]
 name = "seismon"
-version = "0.3.2"
 authors = [
     "Eira Fransham <eira.fransham@gmail.com>",
     "Cormac O'Brien <cormac@c-obrien.org>",
 ]
 edition = "2024"
 resolver = "2"
+
+version.workspace = true
 license.workspace = true
 repository.workspace = true
 
@@ -30,9 +31,11 @@ members = [
     "crates/bevy_mod_commands",
     "crates/bevy_mod_atlas_text",
     "crates/seismon-lq-downloader",
+    "crates/seismon-bsp",
 ]
 
 [workspace.package]
+version = "0.3.2"
 # Needs to be licensed under GPL to be compatible with Quake 1's license (since it was used
 # as reference for many functions in the server).
 license = "GPL-2.0"
@@ -47,6 +50,7 @@ bevy_mod_pakfile = { path = "crates/bevy_mod_pakfile" }
 bevy_mod_commands = { path = "crates/bevy_mod_commands" }
 bevy_mod_atlas_text = { path = "crates/bevy_mod_atlas_text" }
 seismon-lq-downloader = { path = "crates/seismon-lq-downloader" }
+seismon-bsp = { path = "crates/seismon-bsp", features = ["bsp", "client"] }
 lined = { path = "crates/lined" }
 
 bevy = { version = "0.20" }
@@ -105,6 +109,7 @@ ron = "0.12"
 anyhow.workspace = true
 seismon-utils.workspace = true
 seismon-net.workspace = true
+seismon-bsp.workspace = true
 bevy_mod_mdl.workspace = true
 bevy_mod_spr.workspace = true
 bevy_mod_pakfile.workspace = true
@@ -174,12 +179,6 @@ tracing = { version = "^0.1", optional = true }
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 directories = { version = "6.0", optional = true }
 seismon-lq-downloader = { workspace = true, optional = true }
-
-[dependencies.bevy_trenchbroom]
-git = "https://github.com/eira-fransham/bevy_trenchbroom.git"
-branch = "each-model-separate-sub-asset-bevy-0.20"
-default-features = false
-features = ["client", "bsp"]
 
 [features]
 default = ["lq-auto-download"]

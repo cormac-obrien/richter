@@ -5,7 +5,7 @@ use bevy::{
     asset::{AssetPath, embedded_asset, embedded_path},
     prelude::*,
 };
-use bevy_trenchbroom::{config::TrenchBroomConfig, special_textures::QuakeSkyMaterial};
+use seismon_bsp::{config::BspLoaderConfig, special_textures::QuakeSkyMaterial};
 
 /// The size of a layer of a sky texture, in texels.
 const TEXTURE_SIZE: f32 = 128.;
@@ -23,8 +23,8 @@ impl Plugin for SkyPlugin {
 }
 
 /// Makes BSPs loaded with `config` use our sky. Needs [`SkyPlugin`].
-pub(crate) fn configure_sky(config: TrenchBroomConfig) -> TrenchBroomConfig {
-    TrenchBroomConfig {
+pub(crate) fn configure_sky(config: BspLoaderConfig) -> BspLoaderConfig {
+    BspLoaderConfig {
         embedded_quake_sky_shader: Some(
             AssetPath::from_path_buf(embedded_path!("sky.wesl")).with_source("embedded"),
         ),

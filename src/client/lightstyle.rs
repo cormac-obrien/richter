@@ -14,7 +14,7 @@ use bevy::{
     prelude::*,
     time::{Time, Virtual},
 };
-use bevy_trenchbroom::{
+use seismon_bsp::{
     bsp::lighting::{LightingAnimator, LightingAnimators, MAX_LIGHTMAP_FRAMES},
     prelude::LightmapStyle,
 };

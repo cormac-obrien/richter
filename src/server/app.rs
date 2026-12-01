@@ -13,8 +13,8 @@ use bevy::{
     ecs::message::MessageCursor,
     prelude::*,
 };
-use bevy_trenchbroom::bsp::Bsp;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TryRecvError};
+use seismon_bsp::bsp::Bsp;
 
 use super::{HostRequest, SeismonServerPlugin, ServerEvent, clock::ServerClock, spawn_server};
 use crate::common::{
