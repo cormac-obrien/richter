@@ -1,0 +1,122 @@
+[workspace]
+members = ["example/*"]
+
+[workspace.package]
+version = "0.3.2"
+edition = "2024"
+authors = ["Noxmore", "Eira Fransham"]
+repository = "https://github.com/eira-fransham/seismon-bsp"
+license = "MIT OR Apache-2.0"
+
+[package]
+name = "seismon-bsp"
+readme = "readme.md"
+categories = ["game-development"]
+exclude = [
+    "/assets",
+    "/example",
+    "/ci",
+    "/.github",
+    "/compile_map_*.sh",
+    "rustfmt.toml",
+]
+keywords = ["bevy"]
+description = "Seismon's fork of `bevy_trenchbroom`"
+
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[workspace.dependencies]
+bevy = { version = "0.20.1", default-features = false }
+enumflags2 = "0.7"
+avian3d = { version = "0.8", default-features = false, features = [
+    "3d",
+    "collider-from-mesh",
+] }
+smart-default = "0.7"
+# We use upstream macros since the traits are still compatible with it
+# Seismon mostly doesn't use these macros, so unlike `bevy_trenchbroom`,
+# we don't re-export it
+bevy_trenchbroom_macros = "0.16.1"
+
+example_commons = { path = "example/example_commons" }
+seismon-bsp = { version = "0.3.2", path = ".", default-features = false }
+
+[dependencies]
+bevy_trenchbroom_macros.workspace = true
+
+avian3d = { workspace = true, optional = true }
+
+anyhow = "1"
+bevy = { workspace = true, features = [
+    "bevy_asset",
+    "bevy_world_serialization",
+    "bevy_color",
+] }
+bevy_reflect = { version = "0.20.1", package = "bevy_reflect" }
+bevy_mesh = { version = "0.20.1", package = "bevy_mesh" }
+wgpu-types = "30" # Must be the same version as Bevy uses
+bevy_materialize = { version = "0.12", default-features = false, features = [
+    "toml",
+    "bevy_image",
+] }
+default-struct-builder = "0.5.0"
+float-ord = "0.3"
+image = { version = "0.25", default-features = false }
+itertools = "0.14"
+jzon = "0.12"
+quake-map = "0.6"
+serde = { version = "1", features = [
+    "derive",
+] } # serde isn't optional because bevy_materialize requires it anyway
+thiserror = "2"
+disjoint-sets = "0.4.2"
+qbsp = { version = "0.17", features = [
+    "bevy_reflect",
+    "serde",
+], optional = true }
+ndshape = { version = "0.3.0", optional = true }
+strum = { version = "0.27", features = ["derive"] }
+enumflags2.workspace = true
+serde_json = "1"
+atomicow = "1" # For dummy LoadContext hack, must stay the same version as Bevy's
+bytemuck = "1" # For special materials, must stay the same version as Bevy's
+smart-default.workspace = true
+parking_lot = "0.12"
+
+[dev-dependencies]
+# For tests
+bevy = { workspace = true, features = ["png", "bevy_gltf"] }
+smol = "2"
+
+[features]
+default = ["client", "documentation"]
+client = ["bevy/bevy_pbr", "bevy_materialize/bevy_pbr"]
+physics-integration = []
+avian_f32 = ["physics-integration", "dep:avian3d", "avian3d/parry-f32"]
+avian_f64 = [
+    "physics-integration",
+    "dep:avian3d",
+    "avian3d/f64",
+    "avian3d/parry-f64",
+]
+bsp = ["dep:qbsp", "dep:ndshape"]
+documentation = ["bevy_reflect/reflect_documentation"]
+
+[package.metadata.docs.rs]
+features = ["client", "avian_f32", "bsp"]
+
+[package.metadata.wgsl-analyzer]
+edition = "2026_pre"
+root = "src"
+
+[package.metadata.wgsl-analyzer.dependencies]
+bevy_render = { path = "../bevy/crates/bevy_render" }
+bevy_pbr = { path = "../bevy/crates/bevy_pbr" }
+bevy_core_pipeline = { path = "../bevy/crates/bevy_core_pipeline" }
+bevy_sprite_render = { path = "../bevy/crates/bevy_sprite_render" }
+bevy_ui_render = { path = "../bevy/crates/bevy_ui_render" }
+constants = { path = "../bevy/constants" }
