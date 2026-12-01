@@ -1,79 +1,100 @@
-use bevy_asset::{Asset, Assets, Handle};
+use bevy_asset::{Assets, Handle};
 use bevy_ecs::{
     component::Component,
     reflect::ReflectComponent,
     system::{Query, Res},
-    world::Mut,
 };
-use bevy_mesh::{Mesh, Mesh3d};
+use bevy_open_vat::{asset::VatAnimationClip, data::VatAnimator};
 use bevy_reflect::Reflect;
-use bevy_time::{Time, Virtual};
+use bevy_time::Time;
 
-#[derive(Reflect, Clone)]
-pub struct AnimMeshFrame {
+use crate::{CalculatedMdlSettings, Mdl, vat::FrameRows};
+
+/// A single pose of an MDL frame.
+#[derive(Reflect, Clone, Debug)]
+pub struct MdlPose {
+    /// How long the pose is shown before the next pose of a frame group.
     pub duration_secs: f64,
-    pub mesh: Handle<Mesh>,
+    /// A clip showing only this pose.
+    pub clip: Handle<VatAnimationClip>,
 }
 
-#[derive(Asset, Reflect, Clone)]
-pub struct AnimMeshes {
-    pub frames: Vec<AnimMeshFrame>,
+/// The poses of an MDL frame (a single pose, or a group of poses that animate on their own).
+#[derive(Reflect, Clone, Debug)]
+pub struct MdlFrameAnim {
+    /// Where the frame's poses are stored in the VAT texture.
+    pub rows: FrameRows,
+    pub poses: Vec<MdlPose>,
 }
 
+/// Steps through the poses of the current MDL frame, snapping from pose to pose.
+///
+/// The poses themselves are shown on the GPU by the entity's [`VatAnimator`].
 // TODO: Link this up with `AnimationPlayer`?
-#[derive(Debug, Component, Reflect, Clone)]
+#[derive(Debug, Component, Reflect, Clone, Default)]
 #[reflect(Component)]
-#[require(Mesh3d)]
-pub struct MeshAnimPlayer {
-    anim_meshes: Handle<AnimMeshes>,
-    dirty: bool,
-    next_frame_time: f64,
-    /// The index of the current frame
+pub struct MdlAnimPlayer {
+    /// The current MDL frame.
     frame: usize,
+    /// The current pose within the frame.
+    pose: usize,
+    next_pose_time: f64,
+    dirty: bool,
 }
 
-impl MeshAnimPlayer {
-    pub fn new(anim_meshes: Handle<AnimMeshes>) -> Self {
-        Self { anim_meshes, frame: 0, next_frame_time: f64::NEG_INFINITY, dirty: true }
+impl MdlAnimPlayer {
+    pub fn new(frame: usize) -> Self {
+        Self { frame, pose: 0, next_pose_time: f64::NEG_INFINITY, dirty: true }
     }
 
-    pub fn set_anim_meshes(&mut self, anim_meshes: Handle<AnimMeshes>) {
-        self.anim_meshes = anim_meshes;
-        self.frame = 0;
+    /// The current MDL frame.
+    pub fn frame(&self) -> usize {
+        self.frame
+    }
+
+    /// Switches to `frame`, starting from its first pose.
+    ///
+    /// This is the single place where frame-to-frame transitions happen; models currently snap
+    /// to the new frame.
+    pub fn select_frame(&mut self, frame: usize) {
+        self.frame = frame;
+        self.pose = 0;
         self.dirty = true;
     }
 }
 
-pub(crate) fn animate_mesh_animations(
-    mut entities: Query<(&mut Mesh3d, Mut<MeshAnimPlayer>)>,
-    anim_meshes: Res<Assets<AnimMeshes>>,
-    time: Res<Time<Virtual>>,
+pub(crate) fn animate_mdl_poses(
+    mut entities: Query<(&CalculatedMdlSettings, &mut MdlAnimPlayer, &mut VatAnimator)>,
+    mdls: Res<Assets<Mdl>>,
+    time: Res<Time>,
 ) {
-    entities.par_iter_mut().for_each(|(mut mesh, mut anim)| {
-        let Some(anim_mesh_frames) = anim_meshes.get(&anim.anim_meshes) else {
-            return;
-        };
+    let now = time.elapsed_secs_f64();
 
-        let time = time.elapsed().as_secs_f64();
-
-        let (last_frame_time, new_frame_index) = if anim.dirty {
-            (time, anim.frame)
-        } else if time >= anim.next_frame_time {
-            (anim.next_frame_time, anim.frame + 1)
-        } else {
-            return;
-        };
-
-        let new_frame_index = new_frame_index % anim_mesh_frames.frames.len();
-
-        let new_frame = &anim_mesh_frames.frames[new_frame_index];
-
-        if anim.dirty || new_frame_index != anim.frame {
-            mesh.0 = new_frame.mesh.clone();
+    for (settings, mut player, mut animator) in &mut entities {
+        if !player.dirty && now < player.next_pose_time {
+            continue;
         }
 
-        anim.frame = new_frame_index;
-        anim.next_frame_time = last_frame_time + new_frame.duration_secs;
-        anim.dirty = false;
-    });
+        let Some(frame) = mdls.get(&settings.mdl).and_then(|mdl| mdl.frame_anims.get(player.frame))
+        else {
+            continue;
+        };
+
+        let (last_pose_time, new_pose) = if player.dirty {
+            (now, player.pose)
+        } else {
+            (player.next_pose_time, player.pose + 1)
+        };
+
+        let new_pose = new_pose % frame.poses.len();
+        let pose = &frame.poses[new_pose];
+
+        if player.dirty || new_pose != player.pose {
+            animator.play(pose.clip.clone(), &time);
+        }
+
+        player.pose = new_pose;
+        player.next_pose_time = last_pose_time + pose.duration_secs;
+        player.dirty = false;
+    }
 }

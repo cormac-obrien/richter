@@ -1782,6 +1782,7 @@ dependencies = [
  "bevy_materialize",
  "bevy_math",
  "bevy_mesh",
+ "bevy_open_vat",
  "bevy_pbr",
  "bevy_reflect",
  "bevy_render",
@@ -2055,6 +2056,19 @@ dependencies = [
  "seismon-utils",
  "serde",
  "snafu",
+]
+
+[[package]]
+name = "bevy_open_vat"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0418f3b6ef398a5dc238438968556e26ed92e32b04920deb5bb77a02c8754b8f"
+dependencies = [
+ "bevy",
+ "bytemuck",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

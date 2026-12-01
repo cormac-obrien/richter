@@ -74,6 +74,11 @@ pub struct Texcoord {
 }
 
 impl Texcoord {
+    #[cfg(test)]
+    pub(crate) fn new(is_on_seam: bool, s: u32, t: u32) -> Self {
+        Self { is_on_seam, s, t }
+    }
+
     pub fn is_on_seam(&self) -> bool {
         self.is_on_seam
     }
@@ -105,6 +110,11 @@ pub struct TriFace {
 }
 
 impl TriFace {
+    #[cfg(test)]
+    pub(crate) fn new(faces_front: bool, indices: [u32; 3]) -> Self {
+        Self { faces_front, indices }
+    }
+
     pub fn faces_front(&self) -> bool {
         self.faces_front
     }
@@ -123,6 +133,11 @@ pub struct Mesh {
 }
 
 impl Mesh {
+    #[cfg(test)]
+    pub(crate) fn new(name: &str, vertices: Vec<Vec3>) -> Self {
+        Self { name: name.to_owned(), min: Vec3::ZERO, max: Vec3::splat(255.), vertices }
+    }
+
     /// Returns the name of this keyframe.
     pub fn name(&self) -> &str {
         &self.name
@@ -194,6 +209,25 @@ pub struct AnimatedMesh {
 }
 
 impl AnimatedMesh {
+    #[cfg(test)]
+    pub(crate) fn new(frames: Vec<(Duration, Vec<Vec3>)>) -> Self {
+        Self {
+            min: Vec3::ZERO,
+            max: Vec3::splat(255.),
+            frames: frames
+                .into_iter()
+                .enumerate()
+                .map(|(i, (duration, vertices))| AnimatedMeshFrame {
+                    name: format!("pose{i}"),
+                    min: Vec3::ZERO,
+                    max: Vec3::splat(255.),
+                    duration,
+                    vertices,
+                })
+                .collect(),
+        }
+    }
+
     /// Returns the minimum extent of all subframes in this keyframe relative to the model origin.
     pub fn min(&self) -> Vec3 {
         self.min
@@ -440,12 +474,11 @@ where
                     let texture_frame_count =
                         try_!(reader.read_i32::<LittleEndian>().await) as usize;
 
-                    let mut durations = Vec::with_capacity(texture_frame_count);
+                    let mut intervals = Vec::with_capacity(texture_frame_count);
                     for _ in 0..texture_frame_count {
-                        durations.push(seismon_utils::duration_from_f32(try_!(
-                            reader.read_f32::<LittleEndian>().await
-                        )));
+                        intervals.push(try_!(reader.read_f32::<LittleEndian>().await));
                     }
+                    let durations = interval_durations(&intervals);
 
                     let mut frames = Vec::with_capacity(texture_frame_count);
                     for duration in durations {
@@ -574,12 +607,11 @@ where
                     let abs_max = try_!(read_vertex(&mut reader).await);
                     try_!(reader.read_u8().await); // discard vertex normal
 
-                    let mut durations = Vec::new();
+                    let mut intervals = Vec::new();
                     for _ in 0..subframe_count {
-                        durations.push(seismon_utils::duration_from_f32(try_!(
-                            reader.read_f32::<LittleEndian>().await
-                        )));
+                        intervals.push(try_!(reader.read_f32::<LittleEndian>().await));
                     }
+                    let durations = interval_durations(&intervals);
 
                     let mut subframes = Vec::new();
                     for subframe_id in 0..subframe_count {
@@ -658,6 +690,25 @@ where
     }
 }
 
+/// Converts the intervals of a frame or skin group into the duration of each frame.
+///
+/// MDL group intervals are cumulative: each one is the time at which that frame *ends*, measured
+/// from the start of the group (see `R_GetAliasFrame` in id's `r_alias.c`). An interval that
+/// doesn't increase gives its frame no time at all, as with id's lookup, which skips it.
+fn interval_durations(intervals: &[f32]) -> Vec<Duration> {
+    // Subtract `Duration`s rather than `f32`s, so that e.g. `0.3 - 0.2` is exactly 100ms.
+    let mut start = Duration::ZERO;
+    intervals
+        .iter()
+        .map(|&end| {
+            let end = seismon_utils::duration_from_f32(end.max(0.));
+            let duration = end.saturating_sub(start);
+            start = start.max(end);
+            duration
+        })
+        .collect()
+}
+
 async fn read_vertex<R>(reader: &mut AsyncReadBytes<'_, R>) -> Result<Vec3, io::Error>
 where
     R: AsyncReadExt + Unpin,
@@ -667,4 +718,23 @@ where
         reader.read_u8().await? as f32,
         reader.read_u8().await? as f32,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn group_intervals_are_cumulative() {
+        let ms = |ms: &[u64]| ms.iter().map(|&ms| Duration::from_millis(ms)).collect::<Vec<_>>();
+        let durations = |intervals: &[f32]| {
+            interval_durations(intervals).iter().map(|d| d.as_millis() as u64).collect::<Vec<_>>()
+        };
+
+        // As in id1's `progs/flame2.mdl`.
+        assert_eq!(durations(&[0.1, 0.2, 0.3, 0.4]), [100, 100, 100, 100]);
+        assert_eq!(interval_durations(&[0.25, 0.5, 1.5]), ms(&[250, 250, 1000]));
+        // A non-increasing interval gives its frame no time.
+        assert_eq!(durations(&[0.5, 0.25, 1.0]), [500, 0, 500]);
+    }
 }

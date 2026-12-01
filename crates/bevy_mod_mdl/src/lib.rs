@@ -3,11 +3,12 @@ use bevy_asset::{Asset, AssetApp, AssetLoader, Assets, Handle, RenderAssetUsages
 use bevy_ecs::{
     change_detection::Mut,
     component::Component,
+    entity::Entity,
     hierarchy::{ChildOf, Children},
-    query::{Added, Changed},
+    query::{Added, Changed, Without},
     reflect::ReflectComponent,
     schedule::IntoScheduleConfigs as _,
-    system::{EntityCommand, ParamSet, Query, Res},
+    system::{Commands, EntityCommand, ParamSet, Query, Res},
     world::{EntityWorldMut, World},
 };
 use bevy_image::Image;
@@ -17,27 +18,38 @@ use bevy_materialize::{
     prelude::{GenericMaterial, GenericMaterial3d},
 };
 use bevy_math::{Rect, UVec2, Vec3};
-use bevy_mesh::{Mesh, Mesh3d, PrimitiveTopology};
-use bevy_pbr::{Lightmap, StandardMaterial};
+use bevy_mesh::{Mesh, Mesh3d, MeshTag};
+use bevy_open_vat::{
+    asset::RemapInfo,
+    data::{VatAnimator, VatInstanceData, VatMaterialReady},
+    material::{OpenVatExtension, VatStandardMaterial},
+    plugin::OpenVatPlugin,
+};
+use bevy_pbr::{ExtendedMaterial, Lightmap, StandardMaterial};
 use bevy_reflect::Reflect;
-use bevy_render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy_render::{
+    render_resource::{Extent3d, TextureDimension, TextureFormat},
+    storage::ShaderBuffer,
+};
 use bevy_tasks::ConditionalSendFuture;
 use bevy_transform::components::Transform;
 use bevy_world_serialization::WorldAsset;
 use seismon_utils::model::ModelFlags;
 use serde::{Deserialize, Serialize};
 use snafu::{OptionExt as _, Snafu};
-use std::{cell::OnceCell, collections::HashSet, io};
+use std::{collections::HashSet, io};
 
 pub use qbsp::Palette;
 
 use crate::{
-    anim::{AnimMeshFrame, AnimMeshes, MeshAnimPlayer},
+    anim::{MdlAnimPlayer, MdlFrameAnim, MdlPose},
     read::{Animation, Texture},
+    vat::pose_clip,
 };
 
 pub mod anim;
 pub mod read;
+pub mod vat;
 
 #[non_exhaustive]
 #[derive(Default)]
@@ -45,10 +57,13 @@ pub struct MdlPlugin {}
 
 impl Plugin for MdlPlugin {
     fn build(&self, app: &mut bevy_app::App) {
+        if !app.is_plugin_added::<OpenVatPlugin>() {
+            app.add_plugins(OpenVatPlugin);
+        }
+
         app.init_asset::<Mdl>()
-            .init_asset::<AnimMeshes>()
             .register_type::<MdlSettings>()
-            .register_type::<MeshAnimPlayer>()
+            .register_type::<MdlAnimPlayer>()
             .register_type::<MdlFlagRocket>()
             .register_type::<MdlFlagGrenade>()
             .register_type::<MdlFlagGib>()
@@ -60,7 +75,10 @@ impl Plugin for MdlPlugin {
             .register_asset_loader(MdlLoader::default())
             .add_systems(
                 PostUpdate,
-                (propagate_mdl_settings, update_mdls, anim::animate_mesh_animations).chain(),
+                (propagate_mdl_settings, setup_mdl_vats, update_mdls, anim::animate_mdl_poses)
+                    .chain()
+                    // Clip changes must be written to the instance buffers this frame.
+                    .before(bevy_open_vat::system::update_instance_data),
             );
     }
 }
@@ -83,6 +101,11 @@ pub enum MdlFileError {
     InvalidTextureHeight { height: i32 },
     #[snafu(display("Invalid vertex count: {count}"))]
     InvalidVertexCount { count: i32 },
+    #[snafu(display(
+        "Too many vertices for a vertex animation texture: {count} (max {})",
+        vat::MAX_VAT_WIDTH
+    ))]
+    TooManyVertices { count: u32 },
     #[snafu(display("Invalid polygon count: {count}"))]
     InvalidPolygonCount { count: i32 },
     #[snafu(display("Invalid keyframe count: {count}"))]
@@ -168,7 +191,7 @@ impl EntityCommand for MdlFlag {
 pub struct MdlFrameInfo {
     /// The name of the frame (for a group, of its first pose).
     pub name: String,
-    /// How long the frame lasts: the sum of a group's pose intervals, or 0 for a single pose.
+    /// How long the frame lasts: the length of one cycle of a group's poses, or 0 for a single pose.
     pub duration_secs: f32,
     /// The bounds of the frame, relative to the model's origin.
     pub min: Vec3,
@@ -182,9 +205,11 @@ pub struct Mdl {
     transform: Transform,
     lightmap: Handle<Image>,
     textures: Vec<Handle<GenericMaterial>>,
-    animations: Vec<Handle<AnimMeshes>>,
+    frame_anims: Vec<MdlFrameAnim>,
     flags: HashSet<MdlFlag>,
-    default_mesh: Handle<Mesh>,
+    mesh: Handle<Mesh>,
+    vat_texture: Handle<Image>,
+    remap: Handle<RemapInfo>,
 }
 
 impl Mdl {
@@ -262,54 +287,65 @@ async fn load_mdl(
 
     let raw = crate::read::load(reader).await.into_result()?;
 
+    let vat = vat::build_vat(
+        UVec2::new(raw.texture_width(), raw.texture_height()),
+        raw.texcoords(),
+        raw.polygons(),
+        raw.animations(),
+    )?;
+    let vat_rows = vat.rows;
+    let vat_texture = load_context.add_labeled_asset("vat".to_owned(), vat.image);
+    let remap = load_context.add_labeled_asset("remap".to_owned(), vat.remap);
+    let mesh = load_context.add_labeled_asset("mesh".to_owned(), vat.mesh);
+
+    let palette = settings.override_palette.as_ref().unwrap_or(&loader.default_palette);
+
+    // Every material gets its own instance buffer, as `bevy_open_vat` hands out instance slots
+    // per material.
+    let add_material = |load_context: &mut bevy_asset::LoadContext<'_>,
+                        label: String,
+                        indices: &[u8]|
+     -> Handle<VatStandardMaterial> {
+        let img = load_context.add_labeled_asset(
+            format!("img{label}"),
+            palette_image(indices, raw.texture_width(), raw.texture_height(), palette, None),
+        );
+        let instance = load_context.add_labeled_asset(
+            format!("instances{label}"),
+            ShaderBuffer::from(vec![VatInstanceData::default()]),
+        );
+        load_context.add_labeled_asset(
+            format!("stdmat{label}"),
+            ExtendedMaterial {
+                base: StandardMaterial {
+                    perceptual_roughness: 1.,
+                    lightmap_exposure: TRENCHBROOM_LIGHTMAP_EXPOSURE,
+                    ..StandardMaterial::from(img)
+                },
+                extension: OpenVatExtension {
+                    vat_texture: vat_texture.clone(),
+                    min_pos: Vec3::from(vat::VAT_MIN),
+                    max_pos: Vec3::from(vat::VAT_MAX),
+                    frame_count: vat_rows,
+                    instance,
+                },
+            },
+        )
+    };
+
     let textures = raw
         .textures()
         .iter()
         .enumerate()
         .filter_map(|(i, tex)| match tex {
             Texture::Static(static_texture) => {
-                let img = load_context.add_labeled_asset(
-                    format!("img{i}"),
-                    palette_image(
-                        static_texture.indices(),
-                        raw.texture_width(),
-                        raw.texture_height(),
-                        settings.override_palette.as_ref().unwrap_or(&loader.default_palette),
-                        None,
-                    ),
-                );
-                let mat = load_context.add_labeled_asset(
-                    format!("stdmat{i}"),
-                    StandardMaterial {
-                        perceptual_roughness: 1.,
-                        lightmap_exposure: TRENCHBROOM_LIGHTMAP_EXPOSURE,
-                        ..StandardMaterial::from(img)
-                    },
-                );
+                let mat = add_material(load_context, format!("{i}"), static_texture.indices());
 
                 Some(load_context.add_labeled_asset(format!("tex{i}"), GenericMaterial::new(mat)))
             }
             Texture::Animated(animated_texture) if animated_texture.frames().len() <= 1 => {
                 let static_texture = animated_texture.frames().first()?;
-
-                let img = load_context.add_labeled_asset(
-                    format!("img{i}"),
-                    palette_image(
-                        static_texture.indices(),
-                        raw.texture_width(),
-                        raw.texture_height(),
-                        settings.override_palette.as_ref().unwrap_or(&loader.default_palette),
-                        None,
-                    ),
-                );
-                let mat = load_context.add_labeled_asset(
-                    format!("stdmat{i}"),
-                    StandardMaterial {
-                        perceptual_roughness: 1.,
-                        lightmap_exposure: TRENCHBROOM_LIGHTMAP_EXPOSURE,
-                        ..StandardMaterial::from(img)
-                    },
-                );
+                let mat = add_material(load_context, format!("{i}"), static_texture.indices());
 
                 Some(load_context.add_labeled_asset(format!("tex{i}"), GenericMaterial::new(mat)))
             }
@@ -323,30 +359,13 @@ async fn load_mdl(
                     .iter()
                     .enumerate()
                     .map(|(frame_idx, tex)| {
-                        let img = load_context.add_labeled_asset(
-                            format!("img{i}frame{frame_idx}"),
-                            palette_image(
-                                tex.indices(),
-                                raw.texture_width(),
-                                raw.texture_height(),
-                                settings
-                                    .override_palette
-                                    .as_ref()
-                                    .unwrap_or(&loader.default_palette),
-                                None,
-                            ),
-                        );
-
                         (
                             frame_idx,
                             tex,
-                            load_context.add_labeled_asset(
-                                format!("stdmat{i}frame{frame_idx}"),
-                                StandardMaterial {
-                                    perceptual_roughness: 1.,
-                                    lightmap_exposure: TRENCHBROOM_LIGHTMAP_EXPOSURE,
-                                    ..StandardMaterial::from(img)
-                                },
+                            add_material(
+                                load_context,
+                                format!("{i}frame{frame_idx}"),
+                                tex.indices(),
                             ),
                         )
                     })
@@ -403,8 +422,6 @@ async fn load_mdl(
         })
         .collect();
 
-    let mut default_mesh = OnceCell::<Handle<Mesh>>::new();
-
     let frame_info = raw
         .animations()
         .iter()
@@ -424,106 +441,31 @@ async fn load_mdl(
         })
         .collect();
 
-    let animations = raw
+    let frame_anims = raw
         .animations()
         .iter()
+        .zip(&vat.frames)
         .enumerate()
-        .map(|(i, anim)| match anim {
-            Animation::Static(raw_mesh) => {
-                let mut mesh =
-                    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+        .map(|(i, (anim, &rows))| {
+            let durations = match anim {
+                Animation::Static(_) => vec![f64::INFINITY],
+                Animation::Animated(group) => {
+                    group.frames().iter().map(|f| f.duration().as_secs_f64()).collect()
+                }
+            };
+            let poses = durations
+                .into_iter()
+                .enumerate()
+                .map(|(pose, duration_secs)| MdlPose {
+                    duration_secs,
+                    clip: load_context.add_labeled_asset(
+                        format!("frame{i}pose{pose}"),
+                        pose_clip(rows.pose_row(pose)),
+                    ),
+                })
+                .collect();
 
-                mesh.insert_attribute(
-                    Mesh::ATTRIBUTE_POSITION,
-                    raw.polygons()
-                        .iter()
-                        .flat_map(|poly| poly.indices().map(|i| raw_mesh.vertices()[i as usize]))
-                        .collect::<Vec<_>>(),
-                );
-                let uvs = raw
-                    .polygons()
-                    .iter()
-                    .flat_map(|poly| {
-                        poly.indices().map(|i| {
-                            let coord = &raw.texcoords()[i as usize];
-                            coord.to_bevy(
-                                UVec2::new(raw.texture_width(), raw.texture_height()),
-                                poly.faces_front(),
-                            )
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs.clone());
-                // TODO: Doesn't seem to be possible to configure lightmap UVs?
-                mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, uvs);
-
-                let mesh_handle = load_context.add_labeled_asset(format!("anim{i}mesh"), mesh);
-
-                let _ = default_mesh.set(mesh_handle.clone());
-
-                load_context.add_labeled_asset(
-                    format!("anim{i}"),
-                    AnimMeshes {
-                        frames: vec![AnimMeshFrame {
-                            duration_secs: f64::INFINITY,
-                            mesh: mesh_handle,
-                        }],
-                    },
-                )
-            }
-            Animation::Animated(animated_mesh) => {
-                let frames = animated_mesh
-                    .frames()
-                    .iter()
-                    .enumerate()
-                    .map(|(frame_idx, raw_mesh)| {
-                        let mut mesh = Mesh::new(
-                            PrimitiveTopology::TriangleList,
-                            RenderAssetUsages::RENDER_WORLD,
-                        );
-
-                        mesh.insert_attribute(
-                            Mesh::ATTRIBUTE_POSITION,
-                            raw.polygons()
-                                .iter()
-                                .flat_map(|poly| {
-                                    poly.indices().map(|i| raw_mesh.vertices()[i as usize])
-                                })
-                                .collect::<Vec<_>>(),
-                        );
-
-                        let uvs = raw
-                            .polygons()
-                            .iter()
-                            .flat_map(|poly| {
-                                poly.indices().map(|i| {
-                                    let coord = &raw.texcoords()[i as usize];
-                                    coord.to_bevy(
-                                        UVec2::new(raw.texture_width(), raw.texture_height()),
-                                        poly.faces_front(),
-                                    )
-                                })
-                            })
-                            .collect::<Vec<_>>();
-                        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs.clone());
-                        // TODO: Doesn't seem to be possible to configure lightmap UVs?
-                        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, uvs);
-
-                        let mesh_handle = load_context
-                            .add_labeled_asset(format!("anim{i}frame{frame_idx}"), mesh);
-
-                        let _ = default_mesh.set(mesh_handle.clone());
-
-                        AnimMeshFrame {
-                            duration_secs: raw_mesh.duration().as_secs_f64(),
-                            mesh: mesh_handle,
-                        }
-                    })
-                    .collect();
-
-                // TODO: Handle durations (this is only needed server-side)
-                load_context.add_labeled_asset(format!("anim{i}"), AnimMeshes { frames })
-            }
+            MdlFrameAnim { rows, poses }
         })
         .collect();
 
@@ -543,9 +485,11 @@ async fn load_mdl(
         transform: raw.transform(),
         radius: raw.radius(),
         frames: frame_info,
-        default_mesh: default_mesh.take().context(NoMeshesSnafu)?,
+        mesh,
+        vat_texture,
+        remap,
         textures,
-        animations,
+        frame_anims,
         flags: raw
             .flags()
             .iter()
@@ -584,11 +528,9 @@ async fn load_mdl_as_scene(
 
     let transform = mdl.transform;
 
-    let anim_player = MeshAnimPlayer::new(mdl.animations.first().context(NoMeshesSnafu)?.clone());
-
     let texture = GenericMaterial3d(mdl.textures.first().context(NoSkinsSnafu)?.clone());
 
-    let mesh = Mesh3d(Handle::default());
+    let mesh = Mesh3d(mdl.mesh.clone());
 
     let mut world = World::new();
 
@@ -606,7 +548,7 @@ async fn load_mdl_as_scene(
                 uv_rect: Rect::new(0., 0., 1., 1.),
                 bicubic_sampling: false,
             },
-            anim_player,
+            MdlAnimPlayer::new(0),
             texture,
             mesh,
         ))
@@ -675,9 +617,33 @@ pub(crate) fn propagate_mdl_settings(
     }
 }
 
+/// Adds the `bevy_open_vat` components to newly spawned models.
+///
+/// These aren't reflected, so they can't be part of the model's [`WorldAsset`].
+fn setup_mdl_vats(
+    mut commands: Commands,
+    entities: Query<(Entity, &CalculatedMdlSettings), Without<VatAnimator>>,
+    mdls: Res<Assets<Mdl>>,
+) {
+    for (entity, settings) in &entities {
+        let Some(mdl) = mdls.get(&settings.mdl) else {
+            continue;
+        };
+        let Some(clip) = mdl.frame_anims.first().and_then(|frame| frame.poses.first()) else {
+            continue;
+        };
+
+        commands.entity(entity).insert((
+            VatAnimator::new(mdl.remap.clone(), mdl.vat_texture.clone(), clip.clip.clone()),
+            VatMaterialReady,
+            MeshTag::new(0),
+        ));
+    }
+}
+
 fn update_mdls(
     entities: Query<
-        (&mut CalculatedMdlSettings, &mut MeshAnimPlayer, &mut GenericMaterial3d),
+        (&mut CalculatedMdlSettings, &mut MdlAnimPlayer, &mut GenericMaterial3d),
         Changed<CalculatedMdlSettings>,
     >,
     mdls: Res<Assets<Mdl>>,
@@ -691,13 +657,13 @@ fn update_mdls(
 
         'set_anim: {
             if settings.frame != settings.cur_animation {
-                let Some(anim_mesh) = mdl.animations.get(settings.frame as usize) else {
+                if mdl.frame_anims.get(settings.frame as usize).is_none() {
                     error!("Missing animation {}", settings.frame);
                     break 'set_anim;
-                };
+                }
 
                 settings.cur_animation = settings.frame;
-                player.set_anim_meshes(anim_mesh.clone());
+                player.select_frame(settings.frame as usize);
             }
         }
 

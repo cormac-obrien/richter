@@ -60,7 +60,6 @@ lined = { version = "0.1.0", path = "crates/lined" }
 
 bevy = { version = "0.20" }
 bevy_asset = { version = "0.20" }
-bevy_animation = { version = "0.20" }
 bevy_app = { version = "0.20" }
 bevy_camera = { version = "0.20" }
 bevy_color = { version = "0.20" }
@@ -84,6 +83,7 @@ arrayvec = "0.7"
 beef = "0.5"
 bevy_hanabi = { version = "0.20", default-features = false, features = ["3d"] }
 bevy_materialize = "0.12"
+bevy_open_vat = { version = "0.20", default-features = false }
 bevy_mod_scripting = { version = "0.24", default-features = false }
 bevy_billboard = "0.1"
 bitflags = "2.4"
