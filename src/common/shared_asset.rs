@@ -19,9 +19,9 @@ use bevy::{
     platform::collections::HashMap,
     prelude::*,
 };
-use bevy_trenchbroom::bsp::Bsp;
 use event_listener::Event;
 use qbsp::BspData;
+use seismon_bsp::bsp::Bsp;
 use snafu::Snafu;
 
 /// An asset that other worlds can load as a [`Shared<Self>`] without loading it again.

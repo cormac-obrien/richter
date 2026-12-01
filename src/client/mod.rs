@@ -78,9 +78,9 @@ use bevy_mod_billboard::plugin::BillboardPlugin;
 use bevy_mod_commands::{
     Cmd, CommandsSystems, ConsoleError, CvarCache, CvarCacheExt as _, PendingCommands, RunCmd,
 };
-use bevy_trenchbroom::{TrenchBroomPlugins, config::WriteTrenchBroomConfigOnStartPlugin};
 use input::InputFocus;
 use menu::Menu;
+use seismon_bsp::BspLoaderPlugins;
 use seismon_utils::{QAngles, QString};
 use serde::Deserialize;
 use snafu::Snafu;
@@ -474,11 +474,7 @@ where
             .add_plugins(InventoryPlugin::default())
             .add_plugins(particles::ParticlesPlugin)
             .add_plugins(temp_entity::TempEntityPlugin)
-            .add_plugins(
-                TrenchBroomPlugins(sky::configure_sky(Default::default()))
-                    .build()
-                    .disable::<WriteTrenchBroomConfigOnStartPlugin>(),
-            )
+            .add_plugins(BspLoaderPlugins(sky::configure_sky(Default::default())))
             .add_plugins(sky::SkyPlugin)
             .add_plugins(BillboardPlugin);
 
@@ -1069,8 +1065,8 @@ fn connecting_or_in_game() -> impl SystemCondition<()> {
 
 mod systems {
     use bevy::window::{CursorGrabMode, CursorOptions};
-    use bevy_trenchbroom::bsp::Bsp;
     use common::net::MessageKind;
+    use seismon_bsp::bsp::Bsp;
 
     use crate::{
         client::{input::MouseDelta, state::Worldspawn, view::MouseVars},

@@ -6,8 +6,6 @@ mod manifest;
 pub use manifest::*;
 mod tb_types;
 pub use tb_types::*;
-mod writing;
-pub use writing::*;
 
 pub use crate::bevy_materialize::load::simple::SimpleGenericMaterialLoader;
 use bevy::{

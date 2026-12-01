@@ -57,7 +57,7 @@ use self::{precache::Precache, rng::ServerRng};
 use anyhow::bail;
 use arrayvec::ArrayVec;
 use bevy::prelude::*;
-use bevy_trenchbroom::bsp::Bsp;
+use seismon_bsp::bsp::Bsp;
 
 use crate::common::shared_asset::{Shared, SharedAssetPlugin};
 use hashbrown::HashMap;

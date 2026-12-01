@@ -62,9 +62,6 @@ impl PluginGroup for BspLoaderPlugins {
 		#[cfg(feature = "bsp")]
 		let builder = builder.add(bsp::BspPlugin);
 
-		#[cfg(all(not(target_family = "wasm"), feature = "client"))]
-		let builder = builder.add(config::WriteTrenchBroomConfigOnStartPlugin);
-
 		#[cfg(any(feature = "avian_f32", feature = "avian_f64"))]
 		let builder = builder.add(physics::TrenchBroomPhysicsPlugin::new(physics_avian::AvianPhysicsBackend));
 

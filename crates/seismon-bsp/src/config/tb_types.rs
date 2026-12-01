@@ -93,21 +93,6 @@ impl TrenchBroomTag {
 			..default()
 		}
 	}
-
-	pub(crate) fn to_json(&self, match_type: &str) -> jzon::JsonValue {
-		let mut json = jzon::object! {
-			"name": self.name.clone(),
-			"attribs": self.attributes.iter().copied().map(TrenchBroomTagAttribute::config_str).collect::<Vec<_>>(),
-			"match": match_type,
-			"pattern": self.pattern.clone(),
-		};
-
-		if let Some(material) = &self.material {
-			json.insert("material", material.clone()).unwrap();
-		}
-
-		json
-	}
 }
 
 /// Attribute for [`TrenchBroomTag`], currently the only option is `Transparent`.

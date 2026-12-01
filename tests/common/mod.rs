@@ -11,10 +11,6 @@ use bevy::{
 };
 use bevy_mod_commands::{Cmd, RunCmd};
 use bevy_mod_pakfile::PakfilePlugin;
-use bevy_trenchbroom::{
-    TrenchBroomPlugins,
-    config::{TrenchBroomConfig, WriteTrenchBroomConfigOnStartPlugin},
-};
 use seismon::{
     common::net::{ClientCmd, ClientMessage, MessageKind},
     server::{
@@ -23,6 +19,7 @@ use seismon::{
         spawn_server,
     },
 };
+use seismon_bsp::{BspLoaderPlugins, config::BspLoaderConfig};
 
 /// The server's tick length and snapshot interval in tests.
 pub const TICK: Duration = Duration::from_millis(50);
@@ -84,12 +81,8 @@ pub fn build_app_in(mode: ServerMode, game_dirs: impl IntoIterator<Item = PathBu
     ))
     // The BSP loader creates materials, but nothing renders them.
     .init_asset::<StandardMaterial>()
-    .init_asset::<bevy_trenchbroom::bsp::lighting::AnimatedLighting>()
-    .add_plugins(
-        TrenchBroomPlugins(TrenchBroomConfig { no_bsp_lighting: true, ..default() })
-            .build()
-            .disable::<WriteTrenchBroomConfigOnStartPlugin>(),
-    )
+    .init_asset::<seismon_bsp::bsp::lighting::AnimatedLighting>()
+    .add_plugins(BspLoaderPlugins(BspLoaderConfig { no_bsp_lighting: true, ..default() }))
     // Every `update` advances exactly one server tick.
     .insert_resource(TimeUpdateStrategy::ManualDuration(TICK));
 

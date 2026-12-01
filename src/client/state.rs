@@ -37,9 +37,9 @@ use bevy::{
 };
 use bevy_mod_mdl::MdlSettings;
 use bevy_seedling::sample::AudioSample;
-use bevy_trenchbroom::bsp::Bsp;
 use bitvec::vec::BitVec;
 use hashbrown::{HashMap, hash_map::Entry};
+use seismon_bsp::bsp::Bsp;
 use seismon_utils::{QAngles, QString, write_if_neq};
 
 /// The baseline state of a server entity, as sent by `SpawnBaseline`. Entity updates are diffs

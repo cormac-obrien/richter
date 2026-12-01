@@ -16,7 +16,6 @@ use std::{io::BufReader, sync::Arc};
 
 use bevy::prelude::*;
 use bevy_mod_commands::Cmd;
-use bevy_trenchbroom::bsp::Bsp;
 use common::{MAX_LOAD_FRAMES, ServerMode, TestApp, build_app_in, quake_dir};
 use seismon::{
     common::{
@@ -25,6 +24,7 @@ use seismon::{
     },
     server::{Client, HostRequest, ServerEvent, Session, parity},
 };
+use seismon_bsp::bsp::Bsp;
 
 #[test]
 #[ignore = "needs the Quake data in SEISMON_QUAKE_DIR"]
