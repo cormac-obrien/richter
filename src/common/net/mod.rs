@@ -4,5 +4,5 @@
 pub use seismon_net::*;
 pub use seismon_net_nq::{
     BlockingMode, FITZQUAKE, FitzQuake, GAME_NAME, NETQUAKE, NetQuake, NqProtocolPlugin, QSocket,
-    connect, protocol_for_version,
+    RMQ, Rmq, connect, protocol_for_version,
 };

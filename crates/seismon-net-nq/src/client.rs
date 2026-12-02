@@ -40,13 +40,7 @@ where
                 code(out, ClientCmdCode::Move);
                 // Delta time is in ms for this field.
                 write_f32(out, seismon_utils::duration_to_f32(delta_time) * 1000.);
-                if V::FITZQUAKE {
-                    for angle in angles.to_array() {
-                        write_angle16(out, angle);
-                    }
-                } else {
-                    write_angle_vector3(out, angles);
-                }
+                V::MOVE_ANGLE.write_vector3(out, angles);
                 write_i16(out, sat_i16(fwd_move));
                 write_i16(out, sat_i16(side_move));
                 write_i16(out, sat_i16(up_move));
@@ -79,11 +73,7 @@ where
             ClientCmdCode::Move => {
                 let delta_time =
                     seismon_utils::duration_from_f32(reader.read_f32::<LittleEndian>()? / 1000.);
-                let angles = if V::FITZQUAKE {
-                    [read_angle16(reader)?, read_angle16(reader)?, read_angle16(reader)?].into()
-                } else {
-                    read_angle_vector3(reader)?
-                };
+                let angles = V::MOVE_ANGLE.read_vector3(reader)?;
                 let fwd_move = reader.read_i16::<LittleEndian>()? as i32;
                 let side_move = reader.read_i16::<LittleEndian>()? as i32;
                 let up_move = reader.read_i16::<LittleEndian>()? as i32;

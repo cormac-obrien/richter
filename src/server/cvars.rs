@@ -53,7 +53,7 @@ pub fn register_cvars(app: &mut EntityWorldMut) {
         .cvar("sv_friction", "4", "Set the player's air friction")
         .cvar("sv_seed", "0", "Seed for the server's random number generator, applied when a level starts")
         .cvar("sv_novis", "0", "1 to send every entity to every client, instead of only the ones they might be able to see")
-        .cvar("sv_protocol", "666", "The network protocol for new levels: 15 (NetQuake) or 666 (FitzQuake)")
+        .cvar("sv_protocol", "666", "The network protocol for new levels: 15 (NetQuake), 666 (FitzQuake) or 999 (RMQ)")
         .cvar("sv_skipprotocol", "1", "1 to send messages to clients in the same process without encoding them, 0 to always encode them")
         .cvar("edgefriction", "2", "Friction multiplier when the player is about to walk off an edge")
         .cvar_on_set(

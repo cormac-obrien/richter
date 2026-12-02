@@ -10,6 +10,8 @@ pub enum NetError {
     InvalidData { msg: String, backtrace: Backtrace },
     #[snafu(display("Unrecognized protocol version {version}"))]
     UnrecognizedProtocol { version: i32, backtrace: Backtrace },
+    #[snafu(display("Unsupported flags {flags:#x} for protocol {version}"))]
+    UnsupportedProtocolFlags { version: i32, flags: u32, backtrace: Backtrace },
     #[snafu(display("{msg}"))]
     Other { msg: String, backtrace: Backtrace },
 }

@@ -627,9 +627,169 @@ fn decoder_switches_protocol_on_server_info() {
     decoder.decode(&mut &encode(&NETQUAKE, &ServerCmd::Version { version: 15 })[..]).unwrap();
     assert_eq!(decoder.protocol().id(), "15");
     assert!(matches!(
-        decoder.decode(&mut &encode(&NETQUAKE, &ServerCmd::Version { version: 999 })[..]),
-        Err(NetError::UnrecognizedProtocol { version: 999, .. })
+        decoder.decode(&mut &encode(&NETQUAKE, &ServerCmd::Version { version: 1000 })[..]),
+        Err(NetError::UnrecognizedProtocol { version: 1000, .. })
     ));
+}
+
+/// QuakeSpasm's protocol flags for protocol 999: `PRFL_INT32COORD | PRFL_SHORTANGLE`.
+const QS_FLAGS: [u8; 4] = [0x82, 0, 0, 0];
+
+#[test]
+fn rmq_server_info_golden() {
+    let (_, cmd, netquake_bytes) =
+        golden_server().into_iter().find(|(n, ..)| *n == "server_info").unwrap();
+    // As NetQuake, with the version and then the protocol flags.
+    let mut bytes = vec![11, 0xE7, 0x03, 0, 0];
+    bytes.extend(QS_FLAGS);
+    bytes.extend(&netquake_bytes[5..]);
+
+    assert_eq!(encode(&RMQ, &cmd), bytes);
+    assert_eq!(decode_one(&NETQUAKE, &bytes), cmd);
+}
+
+#[test]
+fn rmq_coords_and_angles_golden() {
+    // Angles are shorts (`PRFL_SHORTANGLE`).
+    let set_angle = ServerCmd::SetAngle { angles: [90.0, -90.0, 45.0].into() };
+    let bytes = [10, 0x00, 0x40, 0x00, 0xC0, 0x00, 0x20];
+    assert_eq!(encode(&RMQ, &set_angle), bytes);
+    assert_eq!(decode_one(&RMQ, &bytes), set_angle);
+
+    // Coords are 28.4 fixed-point ints (`PRFL_INT32COORD`).
+    let particle = ServerCmd::Particle {
+        origin: ORIGIN,
+        direction: Vec3::new(1.0, -0.5, 0.25),
+        count: 20,
+        color: 73,
+    };
+    let bytes = [18, 16, 0, 0, 0, 224, 255, 255, 255, 56, 0, 0, 0, 16, 248, 4, 20, 73];
+    assert_eq!(encode(&RMQ, &particle), bytes);
+    assert_eq!(decode_one(&RMQ, &bytes), particle);
+
+    // Entity updates use both.
+    let update = ServerCmd::FastUpdate(EntityUpdate {
+        origin_x: Some(1.0),
+        yaw: Some(90.0),
+        ..EntityUpdate::empty(5)
+    });
+    // SIGNAL | ORIGIN_X | YAW
+    let bytes = [0x92, 5, 16, 0, 0, 0, 0x00, 0x40];
+    assert_eq!(encode(&RMQ, &update), bytes);
+    assert_eq!(decode_one(&RMQ, &bytes), update);
+
+    // ...as does QuakeC's `WriteCoord` and `WriteAngle`.
+    let mut out = Vec::new();
+    RMQ.write_coord(&mut out, -2.0);
+    RMQ.write_angle(&mut out, -90.0);
+    assert_eq!(out, [224, 255, 255, 255, 0x00, 0xC0]);
+}
+
+#[test]
+fn rmq_is_fitzquake_superset() {
+    for (name, cmd, _) in golden_server() {
+        let decoded = decode_one(&RMQ, &encode(&RMQ, &cmd));
+        // Values that survive FitzQuake's quantisation survive RMQ's.
+        if decode_one(&FITZQUAKE, &encode(&FITZQUAKE, &cmd)) == cmd {
+            assert_eq!(decoded, cmd, "{name}");
+        }
+    }
+
+    for (name, cmd) in [
+        ("skybox", ServerCmd::Skybox { name: QString::from("mysky") }),
+        ("bonus_flash", ServerCmd::BonusFlash),
+        (
+            "large_sound",
+            ServerCmd::Sound {
+                volume: None,
+                attenuation: None,
+                entity_id: 9000,
+                channel: 2,
+                sound_id: 300,
+                position: ORIGIN,
+            },
+        ),
+        (
+            "extended_update",
+            ServerCmd::FastUpdate(EntityUpdate {
+                model_id: Some(300),
+                alpha: Some(0.5),
+                ..EntityUpdate::empty(5)
+            }),
+        ),
+    ] {
+        assert_eq!(
+            decode_one(&RMQ, &encode(&RMQ, &cmd)),
+            decode_one(&FITZQUAKE, &encode(&FITZQUAKE, &cmd)),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn rmq_move_angles() {
+    // As FitzQuake: `PRFL_SHORTANGLE` doesn't change `clc_move`, which already uses shorts.
+    assert_eq!(encode_client(&RMQ, &client_move()), encode_client(&FITZQUAKE, &client_move()));
+}
+
+#[test]
+fn rmq_decoder_switches_on_server_info() {
+    let server_info = ServerCmd::ServerInfo {
+        max_clients: 1,
+        game_type: GameType::CoOp,
+        message: QString::from("level"),
+        model_precache: vec!["maps/start.bsp".into()],
+        sound_precache: vec![],
+    };
+    let particle = ServerCmd::Particle {
+        origin: Vec3::new(5000.0, -0.0625, 0.0),
+        direction: Vec3::ZERO,
+        count: 1,
+        color: 0,
+    };
+
+    let mut bytes = encode(&RMQ, &server_info);
+    bytes.extend(encode(&RMQ, &particle));
+
+    let mut decoder = ServerCmdDecoder::new(&NETQUAKE);
+    let mut cmds = Vec::new();
+    decoder.decode_all(&bytes, &mut cmds).unwrap();
+    // The coords are out of range and too precise for NetQuake's encoding.
+    assert_eq!(cmds, [server_info, particle]);
+    assert_eq!(decoder.protocol().id(), "999");
+}
+
+#[test]
+fn rmq_protocol_flags() {
+    let cmd = ServerCmd::ServerInfo {
+        max_clients: 1,
+        game_type: GameType::CoOp,
+        message: QString::from("level"),
+        model_precache: vec![],
+        sound_precache: vec![],
+    };
+    let with_flags = |flags: u32| {
+        let mut bytes = encode(&RMQ, &cmd);
+        bytes[5..9].copy_from_slice(&flags.to_le_bytes());
+        bytes
+    };
+
+    // `PRFL_EDICTSCALE` and `PRFL_ALPHASANITY` don't change the encoding.
+    for flags in [0x82, 0x82 | 0x20, 0x82 | 0x40] {
+        decode_one(&NETQUAKE, &with_flags(flags));
+    }
+
+    // TODO: Only QuakeSpasm's protocol flags are supported for now.
+    // None, `PRFL_FLOATANGLE`, `PRFL_24BITCOORD`, `PRFL_FLOATCOORD`, `PRFL_MOREFLAGS`
+    for flags in [0, 0x84, 0x8A, 0x92, 0x8000_0082] {
+        assert!(
+            matches!(
+                ServerCmdDecoder::new(&NETQUAKE).decode(&mut &with_flags(flags)[..]),
+                Err(NetError::UnsupportedProtocolFlags { version: 999, flags: f, .. }) if f == flags
+            ),
+            "{flags:#x}"
+        );
+    }
 }
 
 mod buf {

@@ -14,7 +14,9 @@ use crate::{
     Nq, NqVariant,
     codec::*,
     consts::*,
-    flags::{BaselineFlags, ClientUpdateFlags, SoundFlags, UpdateFlags},
+    flags::{
+        BaselineFlags, ClientUpdateFlags, ProtocolFlags, QS_PROTOCOL_FLAGS, SoundFlags, UpdateFlags,
+    },
     protocol_for_version,
 };
 
@@ -88,6 +90,12 @@ enum TempEntityCode {
     Teleport = 11,
     ColorExplosion = 12,
     Grapple = 13,
+}
+
+/// The protocol flags that `protocol` sends in `svc_serverinfo`, if it sends any.
+fn protocol_flags(protocol: &dyn seismon_net::NetProtocol) -> Option<u32> {
+    // TODO: Only QuakeSpasm's protocol flags are supported, see `QS_PROTOCOL_FLAGS`.
+    protocol.is(&crate::RMQ).then_some(QS_PROTOCOL_FLAGS.bits())
 }
 
 fn invalid<T>(what: &str, value: impl std::fmt::Debug) -> Result<T, NetError> {
@@ -174,7 +182,7 @@ where
                     write_u8(out, sound_id as u8);
                 }
 
-                write_coord_vector3(out, position);
+                write_coord_vector3::<V>(out, position);
             }
 
             ServerCmd::Time { time } => {
@@ -194,7 +202,7 @@ where
 
             ServerCmd::SetAngle { angles } => {
                 code(out, Code::SetAngle);
-                write_angle_vector3(out, angles);
+                write_angle_vector3::<V>(out, angles);
             }
 
             ServerCmd::ServerInfo {
@@ -212,6 +220,9 @@ where
 
                 code(out, Code::ServerInfo);
                 write_i32(out, V::VERSION);
+                if let Some(flags) = V::PROTOCOL_FLAGS {
+                    write_u32(out, flags);
+                }
                 write_u8(out, sat_u8(max_clients));
                 write_u8(out, game_type as u8);
                 write_string(out, &message.raw);
@@ -267,7 +278,7 @@ where
 
             ServerCmd::Particle { origin, direction, count, color } => {
                 code(out, Code::Particle);
-                write_coord_vector3(out, origin);
+                write_coord_vector3::<V>(out, origin);
 
                 for i in 0..3 {
                     write_i8(
@@ -288,7 +299,7 @@ where
                 code(out, Code::Damage);
                 write_u8(out, sat_u8(armor));
                 write_u8(out, sat_u8(blood));
-                write_coord_vector3(out, source);
+                write_coord_vector3::<V>(out, source);
             }
 
             ServerCmd::SpawnStatic { ref state } => {
@@ -335,7 +346,7 @@ where
                 }
 
                 code(out, if large_sound { Code::StaticSound2 } else { Code::StaticSound });
-                write_coord_vector3(out, origin);
+                write_coord_vector3::<V>(out, origin);
                 if large_sound {
                     write_u16(out, Self::u16(sound_id, "a sound index above 65535")?);
                 } else {
@@ -482,7 +493,7 @@ where
                     reader.read_u8()? as u32
                 };
 
-                let position = read_coord_vector3(reader)?;
+                let position = read_coord_vector3::<V>(reader)?;
 
                 ServerCmd::Sound { volume, attenuation, entity_id, channel, sound_id, position }
             }
@@ -490,7 +501,7 @@ where
             Code::Time => ServerCmd::Time { time: reader.read_f32::<LittleEndian>()? },
             Code::Print => ServerCmd::Print { text: read_string(reader)? },
             Code::StuffText => ServerCmd::StuffText { text: read_string(reader)? },
-            Code::SetAngle => ServerCmd::SetAngle { angles: read_angle_vector3(reader)? },
+            Code::SetAngle => ServerCmd::SetAngle { angles: read_angle_vector3::<V>(reader)? },
 
             Code::ServerInfo => {
                 let version = reader.read_i32::<LittleEndian>()?;
@@ -500,6 +511,19 @@ where
                         backtrace: snafu::Backtrace::capture(),
                     });
                 };
+
+                if let Some(expected) = protocol_flags(protocol) {
+                    let flags = reader.read_u32::<LittleEndian>()?;
+                    // `EDICTSCALE` and `ALPHASANITY` don't change the encoding.
+                    let ignored = (ProtocolFlags::EDICT_SCALE | ProtocolFlags::ALPHA_SANITY).bits();
+                    if flags & !ignored != expected {
+                        return Err(NetError::UnsupportedProtocolFlags {
+                            version,
+                            flags,
+                            backtrace: snafu::Backtrace::capture(),
+                        });
+                    }
+                }
 
                 let max_clients = reader.read_u8()? as u32;
                 let game_type_code = reader.read_u8()?;
@@ -571,7 +595,7 @@ where
             }
 
             Code::Particle => {
-                let origin = read_coord_vector3(reader)?;
+                let origin = read_coord_vector3::<V>(reader)?;
 
                 let mut direction = Vec3::ZERO;
                 for i in 0..3 {
@@ -587,7 +611,7 @@ where
             Code::Damage => {
                 let armor = reader.read_u8()? as u32;
                 let blood = reader.read_u8()? as u32;
-                let source = read_coord_vector3(reader)?;
+                let source = read_coord_vector3::<V>(reader)?;
 
                 ServerCmd::Damage { armor, blood, source }
             }
@@ -634,7 +658,7 @@ where
             Code::FoundSecret => ServerCmd::FoundSecret,
 
             Code::StaticSound | Code::StaticSound2 => {
-                let origin = read_coord_vector3(reader)?;
+                let origin = read_coord_vector3::<V>(reader)?;
                 let sound_id = match code {
                     Code::StaticSound2 => reader.read_u16::<LittleEndian>()? as u32,
                     _ => reader.read_u8()? as u32,
@@ -939,8 +963,8 @@ where
         write_u8(out, low_byte(state.skin_id));
 
         for i in 0..3 {
-            write_coord(out, state.origin[i]);
-            write_angle(out, state.angles[i]);
+            write_coord::<V>(out, state.origin[i]);
+            write_angle::<V>(out, state.angles[i]);
         }
 
         if bits.contains(BaselineFlags::ALPHA) {
@@ -969,8 +993,8 @@ where
         let mut origin = Vec3::ZERO;
         let mut angles = Vec3::ZERO;
         for i in 0..3 {
-            origin[i] = read_coord(reader)?;
-            angles[i] = read_angle(reader)?;
+            origin[i] = read_coord::<V>(reader)?;
+            angles[i] = read_angle::<V>(reader)?;
         }
 
         let alpha = match bits.contains(BaselineFlags::ALPHA) {
@@ -1082,8 +1106,8 @@ where
             write_u8(out, effects.bits());
         }
 
-        let coord = |out: &mut Vec<u8>, v: Option<f32>| v.map(|v| write_coord(out, v));
-        let angle = |out: &mut Vec<u8>, v: Option<f32>| v.map(|v| write_angle(out, v));
+        let coord = |out: &mut Vec<u8>, v: Option<f32>| v.map(|v| write_coord::<V>(out, v));
+        let angle = |out: &mut Vec<u8>, v: Option<f32>| v.map(|v| write_angle::<V>(out, v));
         coord(out, origin_x);
         angle(out, pitch);
         coord(out, origin_y);
@@ -1150,10 +1174,10 @@ where
         };
 
         let coord = |reader: Reader, flag: F| -> Result<Option<f32>, NetError> {
-            Ok(if flags.contains(flag) { Some(read_coord(reader)?) } else { None })
+            Ok(if flags.contains(flag) { Some(read_coord::<V>(reader)?) } else { None })
         };
         let angle = |reader: Reader, flag: F| -> Result<Option<f32>, NetError> {
-            Ok(if flags.contains(flag) { Some(read_angle(reader)?) } else { None })
+            Ok(if flags.contains(flag) { Some(read_angle::<V>(reader)?) } else { None })
         };
 
         let origin_x = coord(reader, F::ORIGIN_X)?;
@@ -1224,7 +1248,7 @@ where
                 };
 
                 write_u8(out, code as u8);
-                write_coord_vector3(out, origin);
+                write_coord_vector3::<V>(out, origin);
 
                 // `TE_EXPLOSION2`: the colours come after the origin.
                 if let Pk::ColorExplosion { color_start, color_len } = kind {
@@ -1248,8 +1272,8 @@ where
 
                 write_u8(out, code as u8);
                 write_i16(out, entity_id);
-                write_coord_vector3(out, start);
-                write_coord_vector3(out, end);
+                write_coord_vector3::<V>(out, start);
+                write_coord_vector3::<V>(out, end);
             }
         }
 
@@ -1266,14 +1290,14 @@ where
         };
 
         let point = |reader: Reader, kind| -> Result<TempEntity, NetError> {
-            Ok(Point { kind, origin: read_coord_vector3(reader)? })
+            Ok(Point { kind, origin: read_coord_vector3::<V>(reader)? })
         };
         let beam = |reader: Reader, kind| -> Result<TempEntity, NetError> {
             Ok(Beam {
                 kind,
                 entity_id: reader.read_i16::<LittleEndian>()? as i32,
-                start: read_coord_vector3(reader)?,
-                end: read_coord_vector3(reader)?,
+                start: read_coord_vector3::<V>(reader)?,
+                end: read_coord_vector3::<V>(reader)?,
             })
         };
 
@@ -1288,7 +1312,7 @@ where
             Code::LavaSplash => point(reader, PointEntityKind::LavaSplash)?,
             Code::Teleport => point(reader, PointEntityKind::Teleport)?,
             Code::ColorExplosion => {
-                let origin = read_coord_vector3(reader)?;
+                let origin = read_coord_vector3::<V>(reader)?;
                 let color_start = reader.read_u8()? as u32;
                 let color_len = reader.read_u8()? as u32;
 

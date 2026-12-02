@@ -6,7 +6,7 @@ authors = [
     "Eira Fransham <eira.fransham@gmail.com>",
     "Cormac O'Brien <cormac@c-obrien.org>",
 ]
-description = "The NetQuake network protocol and its derivatives (FitzQuake), as used by Seismon"
+description = "The NetQuake network protocol and its derivatives (FitzQuake, RMQ), as used by Seismon"
 license.workspace = true
 repository.workspace = true
 

@@ -89,3 +89,29 @@ bitflags! {
         const SCALE = 1 << 3;
     }
 }
+
+bitflags! {
+    /// `PRFL_*`, Remake Quake's (protocol 999's) protocol flags, sent in `svc_serverinfo`.
+    ///
+    /// We only support [`QS_PROTOCOL_FLAGS`] (QuakeSpasm's flags) for now, but it's easy
+    /// to just include everything.
+    #[derive(Copy, Clone, Ord, Debug, Eq, PartialOrd, PartialEq)]
+    pub(crate) struct ProtocolFlags: u32 {
+        const SHORT_ANGLE = 1 << 1;
+        const FLOAT_ANGLE = 1 << 2;
+        const COORD_24BIT = 1 << 3;
+        const FLOAT_COORD = 1 << 4;
+        const EDICT_SCALE = 1 << 5;
+        const ALPHA_SANITY = 1 << 6;
+        const INT32_COORD = 1 << 7;
+        const MORE_FLAGS = 1 << 31;
+    }
+}
+
+/// The protocol flags that QuakeSpasm always uses for protocol 999.
+///
+/// TODO: Protocol flags are currently hardcoded to these, for both encoding and decoding. Supporting
+/// other combinations (float and 24-bit coords, float angles) means making the coord and angle
+/// encodings depend on flags chosen at runtime, rather than on the protocol variant alone.
+pub(crate) const QS_PROTOCOL_FLAGS: ProtocolFlags =
+    ProtocolFlags::INT32_COORD.union(ProtocolFlags::SHORT_ANGLE);

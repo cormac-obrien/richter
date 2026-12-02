@@ -8,34 +8,101 @@ use bevy_math::Vec3;
 use byteorder::{LittleEndian, ReadBytesExt};
 use seismon_utils::{QAngles, QString};
 
+use crate::NqVariant;
+
 pub(crate) type Reader<'a, 'b> = &'a mut &'b [u8];
 
-pub(crate) fn read_coord(reader: Reader) -> io::Result<f32> {
-    Ok(reader.read_i16::<LittleEndian>()? as f32 / 8.0)
+/// How a protocol encodes coordinates (`MSG_WriteCoord`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum CoordEncoding {
+    /// A 13.3 fixed-point short.
+    Short,
+    /// A 28.4 fixed-point int, see `PRFL_INT32COORD` in Remake Quake.
+    Int32,
 }
 
-pub(crate) fn read_coord_vector3(reader: Reader) -> io::Result<Vec3> {
-    Ok(Vec3::new(read_coord(reader)?, read_coord(reader)?, read_coord(reader)?))
-}
+impl CoordEncoding {
+    pub(crate) fn read(self, reader: Reader) -> io::Result<f32> {
+        Ok(match self {
+            Self::Short => reader.read_i16::<LittleEndian>()? as f32 / 8.0,
+            Self::Int32 => reader.read_i32::<LittleEndian>()? as f32 / 16.0,
+        })
+    }
 
-pub(crate) fn write_coord(out: &mut Vec<u8>, coord: f32) {
-    // Wraps, like `MSG_WriteShort`.
-    out.extend_from_slice(&((coord * 8.0) as i32 as i16).to_le_bytes());
-}
-
-pub(crate) fn write_coord_vector3(out: &mut Vec<u8>, coords: Vec3) {
-    for coord in coords.to_array() {
-        write_coord(out, coord);
+    pub(crate) fn write(self, out: &mut Vec<u8>, coord: f32) {
+        match self {
+            // Wraps, like `MSG_WriteShort`.
+            Self::Short => out.extend_from_slice(&((coord * 8.0) as i32 as i16).to_le_bytes()),
+            // Equivalent to `MSG_WriteCoord32f`.
+            Self::Int32 => out.extend_from_slice(&round_to_int(coord * 16.0).to_le_bytes()),
+        }
     }
 }
 
-/// Map from `0..256` to `0..360`
-pub(crate) fn read_angle(reader: Reader) -> io::Result<f32> {
-    Ok(reader.read_i8()? as f32 * (360.0 / 256.0))
+/// How a protocol encodes angles (`MSG_WriteAngle`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum AngleEncoding {
+    /// `0..256` maps to `0..360`.
+    Byte,
+    /// `0..65536` maps to `0..360`, as `MSG_WriteAngle16` and RMQ's `PRFL_SHORTANGLE`.
+    Short,
 }
 
-pub(crate) fn read_angle_vector3(reader: Reader) -> io::Result<QAngles> {
-    Ok([read_angle(reader)?, read_angle(reader)?, read_angle(reader)?].into())
+impl AngleEncoding {
+    pub(crate) fn read(self, reader: Reader) -> io::Result<f32> {
+        match self {
+            Self::Byte => Ok(reader.read_i8()? as f32 * (360.0 / 256.0)),
+            Self::Short => read_angle16(reader),
+        }
+    }
+
+    pub(crate) fn write(self, out: &mut Vec<u8>, angle: f32) {
+        match self {
+            Self::Byte => out.push(write_angle_byte(angle)),
+            Self::Short => write_angle16(out, angle),
+        }
+    }
+
+    pub(crate) fn read_vector3(self, reader: Reader) -> io::Result<QAngles> {
+        Ok([self.read(reader)?, self.read(reader)?, self.read(reader)?].into())
+    }
+
+    pub(crate) fn write_vector3(self, out: &mut Vec<u8>, angles: QAngles) {
+        for angle in angles.to_array() {
+            self.write(out, angle);
+        }
+    }
+}
+
+/// Equivalent to `Q_rint`: rounds half away from zero, wrapping like a C float-to-int cast.
+fn round_to_int(f: f32) -> i32 {
+    f.round() as i64 as i32
+}
+
+pub(crate) fn read_coord<V: NqVariant>(reader: Reader) -> io::Result<f32> {
+    V::COORD.read(reader)
+}
+
+pub(crate) fn read_coord_vector3<V: NqVariant>(reader: Reader) -> io::Result<Vec3> {
+    Ok(Vec3::new(read_coord::<V>(reader)?, read_coord::<V>(reader)?, read_coord::<V>(reader)?))
+}
+
+pub(crate) fn write_coord<V: NqVariant>(out: &mut Vec<u8>, coord: f32) {
+    V::COORD.write(out, coord);
+}
+
+pub(crate) fn write_coord_vector3<V: NqVariant>(out: &mut Vec<u8>, coords: Vec3) {
+    for coord in coords.to_array() {
+        write_coord::<V>(out, coord);
+    }
+}
+
+pub(crate) fn read_angle<V: NqVariant>(reader: Reader) -> io::Result<f32> {
+    V::ANGLE.read(reader)
+}
+
+pub(crate) fn read_angle_vector3<V: NqVariant>(reader: Reader) -> io::Result<QAngles> {
+    V::ANGLE.read_vector3(reader)
 }
 
 /// Converts an angle in degrees to a byte.
@@ -47,14 +114,12 @@ pub fn write_angle_byte(angle: f32) -> u8 {
     (((angle as i32) * 256 / 360) & 255) as u8
 }
 
-pub(crate) fn write_angle(out: &mut Vec<u8>, angle: f32) {
-    out.push(write_angle_byte(angle));
+pub(crate) fn write_angle<V: NqVariant>(out: &mut Vec<u8>, angle: f32) {
+    V::ANGLE.write(out, angle);
 }
 
-pub(crate) fn write_angle_vector3(out: &mut Vec<u8>, angles: QAngles) {
-    for angle in angles.to_array() {
-        write_angle(out, angle);
-    }
+pub(crate) fn write_angle_vector3<V: NqVariant>(out: &mut Vec<u8>, angles: QAngles) {
+    V::ANGLE.write_vector3(out, angles);
 }
 
 /// Equivalent to `MSG_ReadAngle16`.
@@ -167,7 +232,7 @@ mod tests {
         // `write_angle` used to cast with `as i8`, which saturates
         for angle in [270., 370., 540., -200., 1000., -1000.] {
             let mut buf = Vec::new();
-            write_angle(&mut buf, angle);
+            AngleEncoding::Byte.write(&mut buf, angle);
             assert_eq!(buf, [write_angle_byte(angle)], "angle {angle}");
         }
         // 1000 truncates to 711 byte units, which wraps to 199 (~280deg).
@@ -183,6 +248,45 @@ mod tests {
             write_angle16(&mut buf, angle);
             let read = read_angle16(&mut buf.as_slice()).unwrap();
             assert!((read - angle).abs() < 0.01, "{angle} -> {read}");
+        }
+    }
+
+    #[test]
+    fn coord_encodings_round_trip() {
+        for coord in [0., 1., -2., 3.5, 4095.875, -4096.] {
+            for encoding in [CoordEncoding::Short, CoordEncoding::Int32] {
+                let mut buf = Vec::new();
+                encoding.write(&mut buf, coord);
+                assert_eq!(encoding.read(&mut buf.as_slice()).unwrap(), coord, "{encoding:?}");
+            }
+        }
+
+        // Out of range for a short.
+        let mut buf = Vec::new();
+        CoordEncoding::Int32.write(&mut buf, 50_000.5);
+        assert_eq!(CoordEncoding::Int32.read(&mut buf.as_slice()).unwrap(), 50_000.5);
+    }
+
+    #[test]
+    fn int32_coord_rounds() {
+        // Like `Q_rint`: to nearest, with halves away from zero.
+        for (coord, sixteenths) in
+            [(0.03, 0), (0.04, 1), (-0.04, -1), (1.0 / 32.0, 1), (-1.0 / 32.0, -1)]
+        {
+            let mut buf = Vec::new();
+            CoordEncoding::Int32.write(&mut buf, coord);
+            assert_eq!(buf, i32::to_le_bytes(sixteenths), "{coord}");
+        }
+    }
+
+    #[test]
+    fn angle_encodings_round_trip() {
+        for angle in [0., 90., -90., 45.] {
+            for encoding in [AngleEncoding::Byte, AngleEncoding::Short] {
+                let mut buf = Vec::new();
+                encoding.write(&mut buf, angle);
+                assert_eq!(encoding.read(&mut buf.as_slice()).unwrap(), angle, "{encoding:?}");
+            }
         }
     }
 
