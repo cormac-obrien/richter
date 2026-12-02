@@ -1,4 +1,3 @@
-use arrayvec::ArrayVec;
 use bevy_mod_scripting_qcvm::QcString;
 use hashbrown::HashMap;
 use snafu::Snafu;
@@ -6,18 +5,14 @@ use snafu::Snafu;
 /// Maximum permitted length of a precache path.
 const MAX_PRECACHE_PATH: usize = 64;
 
-const MAX_PRECACHE_ENTRIES: usize = 256;
-
 #[derive(Snafu, Debug)]
 pub enum PrecacheError {
     #[snafu(display("Tried to precache the null string"))]
     NullString,
     #[snafu(display("precache name (\"{name}\") too long: max length is {MAX_PRECACHE_PATH}"))]
     NameTooLong { name: String },
-    #[snafu(display(
-        "cannot precache \"{name}\": precache is full ({MAX_PRECACHE_ENTRIES} entries)"
-    ))]
-    Full { name: String },
+    #[snafu(display("cannot precache \"{name}\": precache is full ({max} entries)"))]
+    Full { name: String, max: usize },
 }
 
 /// A list of resources to be loaded before entering the game.
@@ -25,23 +20,29 @@ pub enum PrecacheError {
 /// This is used by the server to inform clients which resources (sounds and
 /// models) they should load before joining. It also serves as the canonical
 /// mapping of resource IDs for a given level.
-// TODO: ideally, this is parameterized by the maximum number of entries, but
-// it's not currently possible to do { MAX_PRECACHE_PATH * N } where N is a
-// const generic parameter. In practice both models and sounds have a maximum
-// value of 256.
-#[derive(Debug, Default)]
+///
+/// The maximum number of entries comes from the protocol (see `ProtocolLimits`).
+#[derive(Debug)]
 pub struct Precache {
-    items: ArrayVec<QcString, MAX_PRECACHE_ENTRIES>,
+    items: Vec<QcString>,
     name_to_index: HashMap<QcString, usize>,
+    /// The maximum number of entries, not counting index 0.
+    max_entries: usize,
 }
 
 /// Offset the index in order to allow `0` to represent null.
 const OFFSET: usize = 1;
 
 impl Precache {
-    /// Creates a new empty `Precache`.
-    pub fn new() -> Precache {
-        Self::default()
+    /// Creates a new empty `Precache`, which can hold `max_entries` entries (not counting index 0,
+    /// which means "none").
+    pub fn new(max_entries: usize) -> Precache {
+        Precache { items: Vec::new(), name_to_index: HashMap::new(), max_entries }
+    }
+
+    /// The maximum number of entries, not counting index 0.
+    pub fn max_entries(&self) -> usize {
+        self.max_entries
     }
 
     /// Retrieves an item from the precache if the item exists.
@@ -79,9 +80,13 @@ impl Precache {
         match self.name_to_index.entry(item.clone()) {
             hashbrown::hash_map::Entry::Occupied(_) => {}
             hashbrown::hash_map::Entry::Vacant(vacant_entry) => {
-                self.items.try_push(item.clone()).map_err(|_| PrecacheError::Full {
-                    name: item.to_string_lossy().unwrap_or_default().into_owned(),
-                })?;
+                if self.items.len() >= self.max_entries {
+                    return Err(PrecacheError::Full {
+                        name: item.to_string_lossy().unwrap_or_default().into_owned(),
+                        max: self.max_entries,
+                    });
+                }
+                self.items.push(item.clone());
                 let new_idx = self.items.len();
                 vacant_entry.insert(new_idx);
             }
@@ -100,16 +105,18 @@ impl Precache {
 mod tests {
     use super::*;
 
+    const MAX_PRECACHE: usize = u8::MAX as usize;
+
     #[test]
     fn test_precache_empty() {
-        let p = Precache::new();
+        let p = Precache::new(MAX_PRECACHE);
         assert_eq!(QcString::NULL, p.get(0));
         assert_eq!(QcString::NULL, p.get(1));
     }
 
     #[test]
     fn test_precache_one() {
-        let mut p = Precache::new();
+        let mut p = Precache::new(MAX_PRECACHE);
 
         p.precache("hello").unwrap();
         assert_eq!(QcString::NULL, p.get(0));
@@ -120,7 +127,7 @@ mod tests {
 
     #[test]
     fn test_precache_several() {
-        let mut p = Precache::new();
+        let mut p = Precache::new(MAX_PRECACHE);
 
         let items = &["Quake", "is", "a", "1996", "first-person", "shooter"];
 
@@ -147,16 +154,18 @@ mod tests {
 
     #[test]
     fn test_precache_errors() {
-        let mut p = Precache::new();
+        let mut p = Precache::new(MAX_PRECACHE);
 
         assert!(matches!(
             p.precache(QcString::from("x".repeat(MAX_PRECACHE_PATH + 1).as_str())),
             Err(PrecacheError::NameTooLong { .. })
         ));
 
-        for i in 0..MAX_PRECACHE_ENTRIES {
+        for i in 0..p.max_entries() {
             p.precache(format!("{i}").as_str()).unwrap();
         }
+        // Indices must fit in a byte for NetQuake.
+        assert_eq!(p.find("254"), Some(MAX_PRECACHE));
 
         // Even if the precache is full, we should be able to call `precache` for
         // something that's already been precached.

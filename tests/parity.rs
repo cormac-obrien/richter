@@ -25,7 +25,7 @@ use seismon_utils::QAngles;
 
 mod common;
 
-use common::{MAX_LOAD_FRAMES, TICK, TestApp, build_app, send, string_cmd};
+use common::{MAX_LOAD_FRAMES, TICK, TestApp, build_app, payload_bytes, send, string_cmd};
 
 /// The scripted input for tick `tick`.
 ///
@@ -67,7 +67,7 @@ fn scripted_move(tick: usize) -> ClientCmd {
         up_move: 0,
         button_flags,
         // Switch between the axe and the shotgun now and then.
-        impulse: if t == 55 { (1 + cycle % 2) as u8 } else { 0 },
+        impulse: if t == 55 { (1 + cycle % 2) as u32 } else { 0 },
     }
 }
 
@@ -79,12 +79,15 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 /// Runs `map`, writing the full trace to `trace_path`, and returns the golden.
 fn run_map(quake_dir: PathBuf, map: &str, ticks: usize, trace_path: &std::path::Path) -> String {
     let mut app = build_app(quake_dir);
+    // The goldens are of NetQuake's protocol, and the client's moves are quantised by it.
+    app.run_cmd("sv_protocol 15");
+    app.run_cmd("sv_skipprotocol 0");
     app.run_cmd(&format!("map {map}"));
 
     let mut cursor = app.server_world().resource::<Messages<ServerMessage>>().get_cursor();
     let mut take_messages = |app: &mut TestApp| -> Vec<Vec<u8>> {
         let messages = app.server_world().resource::<Messages<ServerMessage>>();
-        cursor.read(messages).map(|msg| msg.packet.to_vec()).collect()
+        cursor.read(messages).map(payload_bytes).collect()
     };
 
     // Wait for the level to load and the server to spawn (it sends the sign-on data).

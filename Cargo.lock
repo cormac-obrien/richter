@@ -7926,6 +7926,7 @@ dependencies = [
  "seismon-bsp",
  "seismon-lq-downloader",
  "seismon-net",
+ "seismon-net-nq",
  "seismon-utils",
  "serde",
  "serde_json",
@@ -7997,10 +7998,26 @@ dependencies = [
  "bevy_log",
  "bevy_math",
  "bitflags 2.13.2",
+ "num-derive 0.4.2",
+ "num-traits",
+ "seismon-utils",
+ "snafu",
+]
+
+[[package]]
+name = "seismon-net-nq"
+version = "0.4.1"
+dependencies = [
+ "bevy_app",
+ "bevy_ecs",
+ "bevy_log",
+ "bevy_math",
+ "bitflags 2.13.2",
  "byteorder",
  "num",
  "num-derive 0.4.2",
  "num-traits",
+ "seismon-net",
  "seismon-utils",
  "snafu",
 ]

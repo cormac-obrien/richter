@@ -143,7 +143,7 @@ pub struct ClientState {
     pub worldspawn: Entity,
 
     /// The entity that we are viewing the world through.
-    pub view: Option<u16>,
+    pub view: Option<u32>,
 
     pub look_angles: QAngles,
 
@@ -161,7 +161,7 @@ pub struct ClientState {
     /// Sound precache.
     pub sounds: Box<[PrecacheSound]>,
 
-    pub server_entity_to_client_entity: HashMap<u16, Entity>,
+    pub server_entity_to_client_entity: HashMap<u32, Entity>,
 
     /// The current lightstyles, i.e. `cl_lightstyle`. Sized by [`max_lightstyles`] when the
     /// level starts; use its length rather than a constant as the limit.
@@ -175,7 +175,7 @@ pub struct ClientState {
 
     /// The number of player slots on the server.
     // TODO: Delegate to cvar
-    pub max_clients: u8,
+    pub max_clients: u32,
 
     /// Whether the server is running deathmatch (rather than coop).
     // TODO: Delegate to cvar
@@ -201,7 +201,7 @@ pub struct PlayerState {
 pub struct SentInventory {
     active_weapon_order: Option<usize>,
     /// Shells, nails, rockets and cells.
-    ammo: [u8; 4],
+    ammo: [u32; 4],
 }
 
 impl ClientState {
@@ -335,12 +335,12 @@ impl ClientState {
     /// If the entity for `ent_id` was disabled, returns it so that the caller can enable it.
     ///
     /// Its next update won't be interpolated.
-    pub fn enable_entity(&mut self, ent_id: u16) -> Option<Entity> {
-        if !take_bit(&mut self.disabled, ent_id.into()) {
+    pub fn enable_entity(&mut self, ent_id: u32) -> Option<Entity> {
+        if !take_bit(&mut self.disabled, ent_id as usize) {
             return None;
         }
 
-        set_bit(&mut self.reappeared, ent_id.into());
+        set_bit(&mut self.reappeared, ent_id as usize);
 
         self.server_entity_to_client_entity.get(&ent_id).copied()
     }
@@ -350,8 +350,8 @@ impl ClientState {
         self.server_entity_to_client_entity.get(&self.view?).copied()
     }
 
-    pub fn mark_entity_alive(&mut self, ent_id: u16) {
-        set_bit(&mut self.frame_keepalive, ent_id.into());
+    pub fn mark_entity_alive(&mut self, ent_id: u32) {
+        set_bit(&mut self.frame_keepalive, ent_id as usize);
     }
 
     /// Spawn an entity with the given ID, also spawning any uninitialized
@@ -362,7 +362,7 @@ impl ClientState {
     pub fn spawn_entities(
         &mut self,
         mut commands: Commands<'_, '_>,
-        id: u16,
+        id: u32,
         baseline: EntityState,
         msg_time: f64,
     ) {
@@ -372,7 +372,7 @@ impl ClientState {
             trace!("Spawning world: {baseline:?}");
         }
 
-        let model = if id == 0 { self.loaded_model(model_id.into()).cloned() } else { None };
+        let model = if id == 0 { self.loaded_model(model_id as usize).cloned() } else { None };
         let transform =
             Next { component: entity_state_transform(&baseline), elapsed_secs: msg_time };
         let baseline = Baseline(baseline);
@@ -449,16 +449,16 @@ impl ClientState {
         // CSQC sees as `STAT_ITEMS`).
         let view_height = player_data.view_height.unwrap_or(DEFAULT_VIEWHEIGHT);
         for (stat, value) in [
-            (stat::HEALTH, i32::from(player_data.health)),
-            (stat::WEAPON, player_data.weapon_model_id.map_or(0, i32::from)),
-            (stat::AMMO, i32::from(player_data.ammo)),
-            (stat::ARMOR, player_data.armor.map_or(0, i32::from)),
-            (stat::WEAPONFRAME, player_data.weapon_frame.map_or(0, i32::from)),
-            (stat::SHELLS, i32::from(player_data.ammo_shells)),
-            (stat::NAILS, i32::from(player_data.ammo_nails)),
-            (stat::ROCKETS, i32::from(player_data.ammo_rockets)),
-            (stat::CELLS, i32::from(player_data.ammo_cells)),
-            (stat::ACTIVEWEAPON, i32::from(player_data.active_weapon)),
+            (stat::HEALTH, player_data.health),
+            (stat::WEAPON, player_data.weapon_model_id.map_or(0, |v| v as i32)),
+            (stat::AMMO, player_data.ammo as i32),
+            (stat::ARMOR, player_data.armor.map_or(0, |v| v as i32)),
+            (stat::WEAPONFRAME, player_data.weapon_frame.map_or(0, |v| v as i32)),
+            (stat::SHELLS, player_data.ammo_shells as i32),
+            (stat::NAILS, player_data.ammo_nails as i32),
+            (stat::ROCKETS, player_data.ammo_rockets as i32),
+            (stat::CELLS, player_data.ammo_cells as i32),
+            (stat::ACTIVEWEAPON, player_data.active_weapon as i32),
             (stat::ITEMS, player_data.items.bits() as i32),
             (stat::VIEWHEIGHT, view_height as i32),
         ] {
@@ -509,7 +509,7 @@ impl ClientState {
         let weapon_model = player_data
             .weapon_model_id
             .filter(|&id| id != 0)
-            .and_then(|id| state.loaded_model(id.into()).cloned());
+            .and_then(|id| state.loaded_model(id as usize).cloned());
         let viewmodel_visibility =
             if weapon_model.is_some() && player_data.health > 0 && intermission.0.is_none() {
                 Visibility::Visible
@@ -764,7 +764,7 @@ impl ClientState {
 
             // Like Quake's `forcelink`, an entity the server stopped sending for a while appears
             // where it is now, instead of sliding there from where it was last seen.
-            let reappeared = take_bit(&mut self.reappeared, update.ent_id.into());
+            let reappeared = take_bit(&mut self.reappeared, update.ent_id as usize);
 
             let interpolate = !(update.no_lerp || teleported || reappeared);
             if interpolate == no_interpolation {
@@ -775,7 +775,7 @@ impl ClientState {
                 }
             }
 
-            if let Some(model) = self.loaded_model(full.model_id.into())
+            if let Some(model) = self.loaded_model(full.model_id as usize)
                 && scene.map(|s| &s.0) != Some(model)
             {
                 ent.insert(WorldAssetRoot(model.clone()));
@@ -814,7 +814,7 @@ impl ClientState {
                 ChildOf(self.worldspawn),
             ));
 
-            if let Some(model) = self.loaded_model(full.model_id.into()) {
+            if let Some(model) = self.loaded_model(full.model_id as usize) {
                 ent.insert((
                     WorldAssetRoot(model.clone()),
                     MdlSettings { frame: full.frame_id, skin: full.skin_id },
@@ -887,8 +887,8 @@ pub(crate) fn enable_recursive(mut entity: EntityWorldMut) {
 
 /// See [`ClientState::disable_dead_entities`].
 fn disable_dead(
-    entities: &HashMap<u16, Entity>,
-    view: Option<u16>,
+    entities: &HashMap<u32, Entity>,
+    view: Option<u32>,
     keepalive: &mut BitVec,
     disabled: &mut BitVec,
     mut disable: impl FnMut(Entity),
@@ -896,11 +896,11 @@ fn disable_dead(
     for (&id, &entity) in entities {
         // The view entity is never disabled: like `cl_entities[cl.viewentity]` in Quake its state
         // (and the camera parented to it) must persist even if the server stops sending it.
-        if Some(id) == view || bit(keepalive, id.into()) || bit(disabled, id.into()) {
+        if Some(id) == view || bit(keepalive, id as usize) || bit(disabled, id as usize) {
             continue;
         }
 
-        set_bit(disabled, id.into());
+        set_bit(disabled, id as usize);
         disable(entity);
     }
 
@@ -919,9 +919,9 @@ mod tests {
         let [view, a, b] = [(); 3].map(|()| world.spawn_empty().id());
         let entities = HashMap::from_iter([(1, view), (2, a), (9, b)]);
         let (mut keepalive, mut disabled) = (BitVec::new(), BitVec::new());
-        let mut frame = |alive: &[u16], disabled: &mut BitVec| {
+        let mut frame = |alive: &[u32], disabled: &mut BitVec| {
             for &id in alive {
-                set_bit(&mut keepalive, id.into());
+                set_bit(&mut keepalive, id as usize);
             }
             let mut newly_dead = Vec::new();
             disable_dead(&entities, Some(1), &mut keepalive, disabled, |e| newly_dead.push(e));

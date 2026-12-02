@@ -17,7 +17,10 @@ use seismon_utils::QAngles;
 
 mod common;
 
-use common::{MAX_LOAD_FRAMES, TICK, TestApp, build_app_with_dirs, quake_dir, send, string_cmd};
+use common::{
+    MAX_LOAD_FRAMES, MessageDecoder, TICK, TestApp, build_app_with_dirs, quake_dir, send,
+    string_cmd,
+};
 
 fn run_cmd(app: &mut TestApp, cmd: &str) {
     app.run_cmd(cmd);
@@ -161,13 +164,9 @@ fn save_and_load_restores_the_level() {
 
     // The client resets its view angles for each level, so the server has to tell it where the
     // saved player was looking.
-    let set_angles = cursor
-        .read(app.server_world().resource::<Messages<ServerMessage>>())
-        .flat_map(|msg| {
-            let mut packet = &msg.packet[..];
-            std::iter::from_fn(move || ServerCmd::deserialize(&mut packet).ok().flatten())
-                .collect::<Vec<_>>()
-        })
+    let set_angles = MessageDecoder::new(&app)
+        .decode(cursor.read(app.server_world().resource::<Messages<ServerMessage>>()))
+        .into_iter()
         .filter_map(|cmd| match cmd {
             ServerCmd::SetAngle { angles } => Some(angles),
             _ => None,

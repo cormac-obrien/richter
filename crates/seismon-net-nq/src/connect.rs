@@ -5,7 +5,12 @@ use std::{
     time::Duration,
 };
 
-use crate::{MAX_MESSAGE, NetError, QSocket};
+use seismon_net::{NetError, ProtocolLimits};
+
+use crate::QSocket;
+
+/// The maximum size of a connection packet.
+const MAX_CONNECT_PACKET: usize = 8192;
 
 use byteorder::{LittleEndian, NetworkEndian, ReadBytesExt, WriteBytesExt};
 use num::FromPrimitive;
@@ -517,7 +522,7 @@ impl ConnectListener {
     pub fn recv_request(&self) -> Result<(Request, SocketAddr), NetError> {
         // Original engine receives connection requests in `net_message`,
         // allocated at https://github.com/id-Software/Quake/blob/master/WinQuake/net_main.c#L851
-        let mut recv_buf = [0u8; MAX_MESSAGE];
+        let mut recv_buf = [0u8; MAX_CONNECT_PACKET];
         let (len, remote) = self.socket.recv_from(&mut recv_buf)?;
         let mut reader = BufReader::new(&recv_buf[..len]);
 
@@ -599,8 +604,8 @@ impl ConnectSocket {
         Ok(ConnectSocket { socket })
     }
 
-    pub fn into_qsocket(self, remote: SocketAddr) -> QSocket {
-        QSocket::new(self.socket, remote)
+    pub fn into_qsocket(self, remote: SocketAddr, limits: &ProtocolLimits) -> QSocket {
+        QSocket::new(self.socket, remote, limits)
     }
 
     /// Send a `Request` to the server at the specified address.
@@ -617,7 +622,7 @@ impl ConnectSocket {
         &mut self,
         timeout: Option<Duration>,
     ) -> Result<Option<(Response, SocketAddr)>, NetError> {
-        let mut recv_buf = [0u8; MAX_MESSAGE];
+        let mut recv_buf = [0u8; MAX_CONNECT_PACKET];
 
         // if a timeout was specified, apply it for this recv
         self.socket.set_read_timeout(timeout)?;

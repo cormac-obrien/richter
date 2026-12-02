@@ -53,7 +53,7 @@ impl Item {
 #[derive(Component, Reflect, Default)]
 #[reflect(Component)]
 pub struct Ammo {
-    pub amount: u8,
+    pub amount: u32,
 }
 
 #[derive(Component, Reflect)]
@@ -135,12 +135,12 @@ where
 
 pub struct UpdateAmmoCount<T> {
     owner: Entity,
-    new_count: u8,
+    new_count: u32,
     _phantom: PhantomData<T>,
 }
 
 impl<T: ItemType> UpdateAmmoCount<T> {
-    pub fn new(owner: Entity, new_count: u8) -> Self {
+    pub fn new(owner: Entity, new_count: u32) -> Self {
         Self { owner, new_count, _phantom: PhantomData }
     }
 }
@@ -181,15 +181,15 @@ impl<T: ItemType> Command for UpdateAmmoCount<T> {
 }
 
 #[derive(Component)]
-pub struct Health(pub i16);
+pub struct Health(pub i32);
 
 /// The armor value of the player (`STAT_ARMOR`).
 #[derive(Component, Default, Debug, PartialEq, Eq, Clone, Copy)]
-pub struct Armor(pub u8);
+pub struct Armor(pub u32);
 
 /// The amount of ammo for the current weapon (`STAT_AMMO`).
 #[derive(Component, Default, Debug, PartialEq, Eq, Clone, Copy)]
-pub struct CurrentAmmo(pub u8);
+pub struct CurrentAmmo(pub u32);
 
 /// Until when the "pain" face should be shown on the HUD (`cl.faceanimtime`), in seconds of
 /// virtual (client) time.

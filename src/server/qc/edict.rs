@@ -60,17 +60,19 @@ impl EdictTable {
         self.get(0).expect("Worldspawn should always exist")
     }
 
-    /// Finds the slot to allocate a new entity in.
-    pub fn vacant_slot(&mut self) -> u16 {
+    /// Finds the slot to allocate a new entity in, or `None` if there are already `max_edicts`
+    /// slots and they're all taken.
+    pub fn vacant_slot(&mut self, max_edicts: usize) -> Option<u16> {
         let slot = match self.slots.iter().position(|slot| *slot == Slot::Vacant) {
             Some(slot) => slot,
-            None => {
+            None if self.slots.len() < max_edicts => {
                 self.slots.push(Slot::Vacant);
                 self.slots.len() - 1
             }
+            None => return None,
         };
 
-        slot.try_into().expect("Too many edicts")
+        slot.try_into().ok()
     }
 
     /// Finds the first slot reserved for a client.
@@ -152,21 +154,23 @@ mod tests {
         Entity::from_raw_u32(i).unwrap()
     }
 
+    const MAX: usize = 8192;
+
     #[test]
     fn allocation_matches_quake() {
         let mut table = EdictTable::new(entity(1), 2);
 
         // World is slot 0 and clients are reserved, so the first entity is after them.
-        let a = table.vacant_slot();
+        let a = table.vacant_slot(MAX).unwrap();
         assert_eq!(a, 3);
         table.occupy(a, entity(10));
-        let b = table.vacant_slot();
+        let b = table.vacant_slot(MAX).unwrap();
         assert_eq!(b, 4);
         table.occupy(b, entity(11));
 
         // Freed slots are reused lowest-first, and reported as recycled.
         table.free(a);
-        assert_eq!(table.vacant_slot(), 3);
+        assert_eq!(table.vacant_slot(MAX), Some(3));
         assert_eq!(table.take_recycled().collect::<Vec<_>>(), [3]);
 
         // Reserved slots are used for clients.
@@ -182,5 +186,23 @@ mod tests {
         assert_eq!(table.range(2..).collect::<Vec<_>>(), [(4, entity(11))]);
         assert_eq!(table.get(3), None);
         assert_eq!(table.get(2), None);
+    }
+
+    /// Like `ED_Alloc`, allocation fails once every edict the protocol can address is taken.
+    #[test]
+    fn allocation_is_limited() {
+        let mut table = EdictTable::new(entity(1), 0);
+        // More than the slots that the table starts with, so it has to grow.
+        let max = MAX_ENTITIES + 2;
+        let mut count = 0;
+        while let Some(slot) = table.vacant_slot(max) {
+            table.occupy(slot, entity(count + 10));
+            count += 1;
+        }
+        // Every slot but worldspawn's.
+        assert_eq!(count as usize, max - 1);
+
+        table.free(5);
+        assert_eq!(table.vacant_slot(max), Some(5));
     }
 }

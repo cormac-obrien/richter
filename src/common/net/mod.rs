@@ -1,28 +1,8 @@
-//! Networking. The wire protocol lives in the [`seismon_net`] crate and is re-exported here;
-//! this module adds the in-process message types used between the local client and server.
+//! Networking. The protocol-independent messages live in [`seismon_net`], and the NetQuake-family
+//! wire protocols in [`seismon_net_nq`]; both are re-exported here.
 
 pub use seismon_net::*;
-
-use std::sync::Arc;
-
-use bevy::prelude::*;
-
-#[derive(Clone, Message, Debug)]
-pub struct ServerMessage {
-    pub client_id: usize,
-    pub packet: Arc<[u8]>,
-}
-
-#[derive(PartialEq, Eq, Copy, Clone, Hash, Default, Debug)]
-pub enum MessageKind {
-    #[default]
-    Reliable,
-    Unreliable,
-}
-
-#[derive(Message, Default, Clone, Debug)]
-pub struct ClientMessage {
-    pub client_id: usize,
-    pub packet: Arc<[u8]>,
-    pub kind: MessageKind,
-}
+pub use seismon_net_nq::{
+    BlockingMode, FITZQUAKE, FitzQuake, GAME_NAME, NETQUAKE, NetQuake, NqProtocolPlugin, QSocket,
+    connect, protocol_for_version,
+};

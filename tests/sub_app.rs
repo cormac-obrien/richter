@@ -12,14 +12,17 @@
 #[allow(dead_code)]
 mod common;
 
-use std::{io::BufReader, sync::Arc};
+use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy_mod_commands::Cmd;
 use common::{MAX_LOAD_FRAMES, ServerMode, TestApp, build_app_in, quake_dir};
 use seismon::{
     common::{
-        net::{ClientCmd, ClientMessage, MessageKind, ServerCmd, ServerMessage, SignOnStage},
+        net::{
+            ClientCmd, ClientMessage, ClientPayload, MessageKind, NETQUAKE, ServerCmd,
+            ServerCmdDecoder, ServerMessage, SignOnStage,
+        },
         shared_asset::Shared,
     },
     server::{Client, HostRequest, ServerEvent, Session, parity},
@@ -37,16 +40,14 @@ fn update(app: &mut TestApp) {
     app.update();
 }
 
-/// Sign-on stages that the server sent in `packets`.
-fn sign_on_stages(packets: &[u8]) -> Vec<SignOnStage> {
-    let mut reader = BufReader::new(packets);
-    let mut stages = Vec::new();
-    while let Ok(Some(cmd)) = ServerCmd::deserialize(&mut reader) {
-        if let ServerCmd::SignOnStage { stage } = cmd {
-            stages.push(stage);
-        }
-    }
-    stages
+/// Sign-on stages that the server sent in `cmds`.
+fn sign_on_stages(cmds: &[ServerCmd]) -> Vec<SignOnStage> {
+    cmds.iter()
+        .filter_map(|cmd| match cmd {
+            ServerCmd::SignOnStage { stage } => Some(*stage),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Starts a level through the host's world, and checks what the host and server see. The server's
@@ -68,6 +69,8 @@ fn host_starts_level(mode: ServerMode) {
     let mut server_messages = app.world().resource::<Messages<ServerMessage>>().get_cursor();
     let mut bsp_events = app.world().resource::<Messages<AssetEvent<Bsp>>>().get_cursor();
     let (mut started, mut handled, mut sent) = (false, false, Vec::new());
+    // The server starts the level with NetQuake's protocol or switches to it in `ServerInfo`.
+    let mut decoder = ServerCmdDecoder::new(&NETQUAKE);
     let (mut bsp_loads, mut shared_checked) = (0, false);
     for frame in 0.. {
         assert!(frame < MAX_LOAD_FRAMES, "start didn't load");
@@ -104,7 +107,9 @@ fn host_starts_level(mode: ServerMode) {
             }
         }
         let messages = app.world().resource::<Messages<ServerMessage>>();
-        sent.extend(server_messages.read(messages).flat_map(|msg| msg.packet.to_vec()));
+        for msg in server_messages.read(messages) {
+            msg.payload.decode_into(&mut decoder, &mut sent);
+        }
 
         if started && handled && !sent.is_empty() {
             break;
@@ -118,15 +123,13 @@ fn host_starts_level(mode: ServerMode) {
     }
 
     // The sign-on data reached the host's world.
-    let mut reader = BufReader::new(sent.as_slice());
-    let title = loop {
-        match ServerCmd::deserialize(&mut reader) {
-            Ok(Some(ServerCmd::ServerInfo { message, .. })) => break message.raw.into_owned(),
-            Ok(Some(_)) => {}
-            Ok(None) => panic!("the server didn't send ServerInfo"),
-            Err(e) => panic!("failed parsing the sign-on data: {e}"),
-        }
-    };
+    let title = sent
+        .into_iter()
+        .find_map(|cmd| match cmd {
+            ServerCmd::ServerInfo { message, .. } => Some(message.raw.into_owned()),
+            _ => None,
+        })
+        .expect("the server didn't send ServerInfo");
     assert_eq!(title, b"Introduction");
 
     // The map was loaded once, by the host, and the server used the host's data.
@@ -134,19 +137,21 @@ fn host_starts_level(mode: ServerMode) {
     assert!(shared_checked || !in_sub_app, "the server never had the shared map");
 
     // Client messages written in the host's world reach the server, even between ticks.
-    let mut packet = Vec::new();
-    ClientCmd::StringCmd { cmd: "prespawn".into() }.serialize(&mut packet).unwrap();
     app.world_mut().write_message(ClientMessage {
         client_id: 0,
-        packet: packet.into(),
         kind: MessageKind::Reliable,
+        payload: ClientPayload::Structured(
+            [ClientCmd::StringCmd { cmd: "prespawn".into() }].into(),
+        ),
     });
     let mut reply = Vec::new();
     for frame in 0.. {
         assert!(frame < MAX_LOAD_FRAMES, "the server didn't reply to `prespawn`");
         update(&mut app);
         let messages = app.world().resource::<Messages<ServerMessage>>();
-        reply.extend(server_messages.read(messages).flat_map(|msg| msg.packet.to_vec()));
+        for msg in server_messages.read(messages) {
+            msg.payload.decode_into(&mut decoder, &mut reply);
+        }
         if sign_on_stages(&reply).contains(&SignOnStage::ClientInfo) {
             break;
         }

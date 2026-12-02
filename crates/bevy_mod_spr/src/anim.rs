@@ -17,9 +17,9 @@ use crate::{Sprite, SpriteFrame};
 #[derive(Component, Reflect)]
 #[reflect(Component)]
 pub(crate) struct CalculatedSprSettings {
-    animation: u8,
+    animation: u32,
     sprite: Handle<Sprite>,
-    cur_animation: u8,
+    cur_animation: u32,
 }
 
 impl From<Handle<Sprite>> for CalculatedSprSettings {

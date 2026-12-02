@@ -13,10 +13,8 @@
 // Not every helper is used here.
 mod common;
 
-use std::io::BufReader;
-
 use bevy::prelude::*;
-use common::{MAX_LOAD_FRAMES, build_app, quake_dir};
+use common::{MAX_LOAD_FRAMES, MessageDecoder, build_app, quake_dir};
 use seismon::{
     common::net::{ServerCmd, ServerMessage},
     server::parity::{self, Snapshot},
@@ -40,27 +38,26 @@ fn load(map: &str, cvars: &[&str]) -> Loaded {
     app.run_cmd(&format!("map {map}"));
 
     let mut cursor = app.server_world().resource::<Messages<ServerMessage>>().get_cursor();
+    let mut decoder = MessageDecoder::new(&app);
     let mut sent = Vec::new();
     for frame in 0.. {
         assert!(frame < MAX_LOAD_FRAMES, "{map} didn't load");
         app.update();
         let messages = app.server_world().resource::<Messages<ServerMessage>>();
-        sent.extend(cursor.read(messages).flat_map(|msg| msg.packet.to_vec()));
+        sent.extend(decoder.decode(cursor.read(messages)));
         if !sent.is_empty() {
             break;
         }
     }
     assert_eq!(parity::map_path(app.server_world()), Some(format!("maps/{map}.bsp").as_str()));
 
-    let mut reader = BufReader::new(sent.as_slice());
-    let title = loop {
-        match ServerCmd::deserialize(&mut reader) {
-            Ok(Some(ServerCmd::ServerInfo { message, .. })) => break message.raw.into_owned(),
-            Ok(Some(_)) => {}
-            Ok(None) => panic!("the server didn't send ServerInfo"),
-            Err(e) => panic!("failed parsing the sign-on data: {e}"),
-        }
-    };
+    let title = sent
+        .into_iter()
+        .find_map(|cmd| match cmd {
+            ServerCmd::ServerInfo { message, .. } => Some(message.raw.into_owned()),
+            _ => None,
+        })
+        .expect("the server didn't send ServerInfo");
 
     Loaded { snapshot: parity::snapshot(app.server_world()).expect("a level is loaded"), title }
 }

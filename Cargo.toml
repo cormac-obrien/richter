@@ -26,6 +26,7 @@ pkg-fmt = "zip"
 members = [
     "crates/seismon-utils",
     "crates/seismon-net",
+    "crates/seismon-net-nq",
     "crates/lined",
     "crates/bevy_mod_mdl",
     "crates/bevy_mod_pakfile",
@@ -46,6 +47,7 @@ repository = "https://github.com/eira-fransham/seismon"
 [workspace.dependencies]
 seismon-utils = { version = "0.4.0", path = "crates/seismon-utils" }
 seismon-net = { version = "0.4.0", path = "crates/seismon-net" }
+seismon-net-nq = { version = "0.4.0", path = "crates/seismon-net-nq" }
 bevy_mod_mdl = { version = "0.1.0", path = "crates/bevy_mod_mdl" }
 bevy_mod_spr = { version = "0.1.0", path = "crates/bevy_mod_spr" }
 bevy_mod_pakfile = { version = "0.2.0", path = "crates/bevy_mod_pakfile" }
@@ -113,6 +115,7 @@ ron = "0.12"
 anyhow.workspace = true
 seismon-utils.workspace = true
 seismon-net.workspace = true
+seismon-net-nq.workspace = true
 seismon-bsp.workspace = true
 bevy_mod_mdl.workspace = true
 bevy_mod_spr.workspace = true

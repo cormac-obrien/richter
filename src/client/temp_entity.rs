@@ -61,7 +61,7 @@ impl FromWorld for TempEntityAssets {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BeamKey {
     /// A server entity, by its entity number.
-    Server(i16),
+    Server(i32),
     /// A CSQC entity.
     Csqc(Entity),
 }
@@ -195,7 +195,7 @@ pub fn temp_entity_effects(
         TempEntity::Beam { kind, start, end, .. } => {
             let model = match kind {
                 BeamEntityKind::Lightning { model_id } => {
-                    assets.bolts[usize::from(model_id.clamp(1, 3)) - 1].clone()
+                    assets.bolts[model_id.clamp(1, 3) as usize - 1].clone()
                 }
                 BeamEntityKind::Grapple => assets.beam.clone(),
             };

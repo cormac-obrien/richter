@@ -142,14 +142,14 @@ pub struct GlobalMixer {
 /// Represents a single audio channel, capable of playing one sound at a time.
 #[derive(Clone, Debug, Component)]
 pub struct Channel {
-    channel: i8,
+    channel: i32,
 }
 
 #[derive(Debug, Clone)]
 pub struct StartSound {
     pub entity: Entity,
     pub src: Handle<AudioSample>,
-    pub ent_channel: i8,
+    pub ent_channel: i32,
     pub volume: f32,
     pub attenuation: f32,
     pub origin: Vec3,
@@ -158,7 +158,7 @@ pub struct StartSound {
 #[derive(Debug, Clone, Copy)]
 pub struct StopSound {
     pub entity: Entity,
-    pub ent_channel: i8,
+    pub ent_channel: i32,
 }
 
 #[derive(Debug, Clone)]
@@ -211,7 +211,7 @@ mod systems {
         children: &Query<&Children>,
         channels: &Query<&Channel, With<Sound>>,
         entity: Entity,
-        channel: i8,
+        channel: i32,
     ) {
         let Ok(children) = children.get(entity) else {
             return;
@@ -337,7 +337,7 @@ mod tests {
         app
     }
 
-    fn start(app: &mut App, entity: Entity, ent_channel: i8) {
+    fn start(app: &mut App, entity: Entity, ent_channel: i32) {
         app.world_mut().write_message(MixerMessage::StartSound(StartSound {
             entity,
             src: Handle::default(),
@@ -349,7 +349,7 @@ mod tests {
         app.update();
     }
 
-    fn channels(app: &mut App, entity: Entity) -> Vec<i8> {
+    fn channels(app: &mut App, entity: Entity) -> Vec<i32> {
         let mut query = app.world_mut().query::<(&Channel, &ChildOf)>();
         let mut channels = query
             .iter(app.world())

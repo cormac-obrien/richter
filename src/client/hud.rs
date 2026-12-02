@@ -453,7 +453,7 @@ fn number_glyphs(value: i32, digits: usize) -> (usize, Vec<NumGlyph>) {
 }
 
 /// The text of an ammo counter on the inventory bar (`"%3i"`, using the small gold digits).
-fn ammo_counter_text(amount: u8) -> [u8; 3] {
+fn ammo_counter_text(amount: u32) -> [u8; 3] {
     let mut out = [b' '; 3];
     let text = format!("{amount: >3}");
 
@@ -488,7 +488,7 @@ enum FaceId {
 }
 
 /// Port of the face selection in `Sbar_DrawFace`.
-fn face_for(items: ItemFlags, health: i16, pain: bool) -> FaceId {
+fn face_for(items: ItemFlags, health: i32, pain: bool) -> FaceId {
     if items.contains(ItemFlags::INVISIBILITY | ItemFlags::INVULNERABILITY) {
         FaceId::InvisInvuln
     } else if items.contains(ItemFlags::QUAD) {
@@ -908,7 +908,7 @@ mod systems {
         mut numbers: Query<Mut<HudNumber>>,
     ) {
         for (hud, Health(health)) in hud_owners {
-            set_number(&containers, &mut numbers, hud.0, (*health).into(), *health <= 25);
+            set_number(&containers, &mut numbers, hud.0, *health, *health <= 25);
         }
     }
 
@@ -934,7 +934,7 @@ mod systems {
                     .find(|(flag, _)| player.items.contains(**flag))
                     .map(|(_, image)| image.clone());
 
-                ((*armor).into(), *armor <= 25, icon)
+                (*armor as i32, *armor <= 25, icon)
             };
 
             set_number(&number_containers, &mut numbers, hud.0, value, alt);
@@ -982,7 +982,7 @@ mod systems {
                 .find(|(flag, _)| player.items.contains(**flag))
                 .map(|(_, image)| image.clone());
 
-            set_number(&number_containers, &mut numbers, hud.0, (*ammo).into(), *ammo <= 10);
+            set_number(&number_containers, &mut numbers, hud.0, *ammo as i32, *ammo <= 10);
             set_icon(&icon_containers, &mut icons, hud.0, icon);
         }
     }

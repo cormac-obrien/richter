@@ -13,7 +13,8 @@ mod common;
 
 use bevy::{prelude::*, time::TimeUpdateStrategy};
 use common::{
-    MAX_LOAD_FRAMES, TICK, TestApp, build_app, logged_errors, quake_dir, send, string_cmd,
+    MAX_LOAD_FRAMES, MessageDecoder, TICK, TestApp, build_app, logged_errors, quake_dir, send,
+    string_cmd,
 };
 use seismon::{
     common::net::{ButtonFlags, ClientCmd, ClientStat, ServerCmd, ServerMessage},
@@ -46,22 +47,22 @@ fn load(app: &mut TestApp, map: &str) -> Vec<ServerCmd> {
         }
     }
 
+    let mut decoder = MessageDecoder::new(app);
     let mut sent = Vec::new();
     for cmd in ["prespawn", "spawn", "begin"] {
         string_cmd(app, cmd);
         app.update();
         let messages = app.server_world().resource::<Messages<ServerMessage>>();
-        sent.extend(cursor.read(messages).flat_map(|msg| msg.packet.to_vec()));
+        sent.extend(decoder.decode(cursor.read(messages)));
     }
     assert_eq!(parity::map_path(app.server_world()), Some(format!("maps/{map}.bsp").as_str()));
 
-    let mut packet = &sent[..];
-    std::iter::from_fn(|| ServerCmd::deserialize(&mut packet).unwrap()).collect()
+    sent
 }
 
-/// Moves the player to the centre of brush model `model`, and returns the bytes sent to the
+/// Moves the player to the centre of brush model `model`, and returns the commands sent to the
 /// client over the next few ticks.
-fn walk_into(app: &mut TestApp, model: &str) -> Vec<u8> {
+fn walk_into(app: &mut TestApp, model: &str) -> Vec<ServerCmd> {
     let (min, max) = parity::model_bounds(app.server_world(), model)
         .unwrap_or_else(|| panic!("start has no model {model}"));
     let centre = (min + max) / 2.;
@@ -69,11 +70,12 @@ fn walk_into(app: &mut TestApp, model: &str) -> Vec<u8> {
     let mut cursor = app.server_world().resource::<Messages<ServerMessage>>().get_cursor();
     parity::move_edict(app.server_world_mut(), PLAYER, centre).unwrap();
 
+    let mut decoder = MessageDecoder::new(app);
     let mut sent = Vec::new();
     for _ in 0..5 {
         app.update();
         let messages = app.server_world().resource::<Messages<ServerMessage>>();
-        sent.extend(cursor.read(messages).flat_map(|msg| msg.packet.to_vec()));
+        sent.extend(decoder.decode(cursor.read(messages)));
     }
     sent
 }
@@ -111,7 +113,10 @@ fn start_root_linked_trigger() {
     let sent = walk_into(&mut app, "*21");
     let needle = b"Slipgate";
     assert!(
-        sent.windows(needle.len()).any(|window| window == needle),
+        sent.iter().any(|cmd| matches!(
+            cmd,
+            ServerCmd::CenterPrint { text } if text.raw.windows(needle.len()).any(|w| w == needle)
+        )),
         "the `*21` trigger_multiple didn't centerprint its message"
     );
 }

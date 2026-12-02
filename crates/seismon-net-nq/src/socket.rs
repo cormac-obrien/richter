@@ -13,7 +13,9 @@ use byteorder::{NetworkEndian, ReadBytesExt, WriteBytesExt};
 use num::FromPrimitive;
 use num_derive::FromPrimitive;
 
-use super::*;
+use seismon_net::{NetError, ProtocolLimits};
+
+use crate::consts::HEADER_SIZE;
 
 // the original engine treats these as bitflags, but all of them are mutually exclusive except for
 // NETFLAG_DATA (reliable message) and NETFLAG_EOM (end of reliable message).
@@ -52,11 +54,17 @@ pub struct QSocket {
     resend_count: usize,
 
     recv_sequence: u32,
-    recv_buf: [u8; MAX_MESSAGE],
+    recv_buf: Box<[u8]>,
+
+    /// The maximum size of a reliable message.
+    max_message: usize,
+    /// The maximum size of a packet's content: an unreliable message, or a fragment of a
+    /// reliable one.
+    max_datagram: usize,
 }
 
 impl QSocket {
-    pub fn new(socket: UdpSocket, remote: SocketAddr) -> QSocket {
+    pub fn new(socket: UdpSocket, remote: SocketAddr, limits: &ProtocolLimits) -> QSocket {
         QSocket {
             socket,
             remote,
@@ -74,7 +82,10 @@ impl QSocket {
             resend_count: 0,
 
             recv_sequence: 0,
-            recv_buf: [0; MAX_MESSAGE],
+            recv_buf: vec![0; HEADER_SIZE + limits.max_datagram].into(),
+
+            max_message: limits.max_reliable,
+            max_datagram: limits.max_datagram,
         }
     }
 
@@ -95,12 +106,14 @@ impl QSocket {
         }
 
         // check upper message length bound
-        if msg.len() > MAX_MESSAGE {
-            return Err(NetError::with_msg("begin_send_msg: Input data exceeds MAX_MESSAGE"));
+        if msg.len() > self.max_message {
+            return Err(NetError::with_msg(
+                "begin_send_msg: Input data exceeds the maximum message size",
+            ));
         }
 
         // split the message into chunks and enqueue them
-        for chunk in msg.chunks(MAX_DATAGRAM) {
+        for chunk in msg.chunks(self.max_datagram) {
             self.send_queue.push_back(chunk.to_owned().into_boxed_slice());
         }
 
@@ -134,7 +147,7 @@ impl QSocket {
         };
 
         // compose the packet
-        let mut compose = Vec::with_capacity(MAX_PACKET);
+        let mut compose = Vec::with_capacity(HEADER_SIZE + self.max_datagram);
         compose.write_u16::<NetworkEndian>(msg_kind as u16)?;
         compose.write_u16::<NetworkEndian>((HEADER_SIZE + content.len()) as u16)?;
         compose.write_u32::<NetworkEndian>(self.send_sequence)?;
@@ -164,14 +177,16 @@ impl QSocket {
             return Err(NetError::with_msg("Unreliable message has zero length"));
         }
 
-        if content.len() > MAX_DATAGRAM {
-            return Err(NetError::with_msg("Unreliable message length exceeds MAX_DATAGRAM"));
+        if content.len() > self.max_datagram {
+            return Err(NetError::with_msg(
+                "Unreliable message length exceeds the maximum datagram size",
+            ));
         }
 
         let packet_len = HEADER_SIZE + content.len();
 
         // compose the packet
-        let mut packet = Vec::with_capacity(MAX_PACKET);
+        let mut packet = Vec::with_capacity(HEADER_SIZE + self.max_datagram);
         packet.write_u16::<NetworkEndian>(MsgKind::Unreliable as u16)?;
         packet.write_u16::<NetworkEndian>(packet_len as u16)?;
         packet.write_u32::<NetworkEndian>(self.unreliable_send_sequence)?;
@@ -348,6 +363,7 @@ mod tests {
     use seismon_utils::QString;
 
     use super::*;
+    use crate::{NqVariant, V15};
 
     fn gen_qsocket_pair() -> (QSocket, QSocket) {
         let src_udp = UdpSocket::bind("localhost:0").unwrap();
@@ -356,7 +372,10 @@ mod tests {
         let dst_udp = UdpSocket::bind("localhost:0").unwrap();
         let dst_addr = dst_udp.local_addr().unwrap();
 
-        (QSocket::new(src_udp, dst_addr), QSocket::new(dst_udp, src_addr))
+        (
+            QSocket::new(src_udp, dst_addr, &V15::LIMITS),
+            QSocket::new(dst_udp, src_addr, &V15::LIMITS),
+        )
     }
 
     #[test]
@@ -395,7 +414,7 @@ mod tests {
     fn test_qsocket_send_msg_unreliable_exceeds_max_length_fails() {
         let (mut src, _) = gen_qsocket_pair();
 
-        let message = [0; MAX_DATAGRAM + 1];
+        let message = [0; V15::LIMITS.max_datagram + 1];
         src.send_msg_unreliable(&message).unwrap();
     }
 }

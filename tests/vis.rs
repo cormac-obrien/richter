@@ -9,45 +9,42 @@
 
 mod common;
 
-use std::{collections::BTreeSet, io::BufReader};
+use std::collections::BTreeSet;
 
 use bevy::prelude::*;
-use common::{MAX_LOAD_FRAMES, TICK, TestApp, build_app, quake_dir, send, string_cmd};
+use common::{
+    MAX_LOAD_FRAMES, MessageDecoder, TICK, TestApp, build_app, quake_dir, send, string_cmd,
+};
 use seismon::common::net::{ButtonFlags, ClientCmd, ServerCmd, ServerMessage};
 use seismon_utils::QAngles;
 
 /// The edict of the only client.
-const PLAYER: u16 = 1;
+const PLAYER: u32 = 1;
 
 /// The entities sent to the client by one snapshot.
 #[derive(Debug, Default)]
 struct Sent {
-    baselines: BTreeSet<u16>,
-    updates: BTreeSet<u16>,
+    baselines: BTreeSet<u32>,
+    updates: BTreeSet<u32>,
 }
 
-fn decode(packets: &[Vec<u8>], sent: &mut Sent) {
-    for packet in packets {
-        let mut reader = BufReader::new(packet.as_slice());
-        loop {
-            match ServerCmd::deserialize(&mut reader) {
-                Ok(Some(ServerCmd::SpawnBaseline { ent_id, .. })) => {
-                    sent.baselines.insert(ent_id);
-                }
-                Ok(Some(ServerCmd::FastUpdate(update))) => {
-                    sent.updates.insert(update.ent_id);
-                }
-                Ok(Some(_)) => {}
-                Ok(None) => break,
-                Err(e) => panic!("Failed parsing a server message: {e}"),
+fn decode(cmds: Vec<ServerCmd>, sent: &mut Sent) {
+    for cmd in cmds {
+        match cmd {
+            ServerCmd::SpawnBaseline { ent_id, .. } => {
+                sent.baselines.insert(ent_id);
             }
+            ServerCmd::FastUpdate(update) => {
+                sent.updates.insert(update.ent_id);
+            }
+            _ => {}
         }
     }
 }
 
 /// Signs a client on to `map` (after running `cvars`), standing still for `ticks` ticks, and
 /// returns everything it was sent since spawning, plus the updates of the last snapshot.
-fn run(map: &str, cvars: &[&str], ticks: usize) -> (Sent, BTreeSet<u16>) {
+fn run(map: &str, cvars: &[&str], ticks: usize) -> (Sent, BTreeSet<u32>) {
     let mut app = build_app(quake_dir());
     for cmd in cvars {
         app.run_cmd(cmd);
@@ -56,9 +53,10 @@ fn run(map: &str, cvars: &[&str], ticks: usize) -> (Sent, BTreeSet<u16>) {
     app.run_cmd(&format!("map {map}"));
 
     let mut cursor = app.server_world().resource::<Messages<ServerMessage>>().get_cursor();
-    let mut take_messages = |app: &mut TestApp| -> Vec<Vec<u8>> {
+    let mut decoder = MessageDecoder::new(&app);
+    let mut take_messages = |app: &mut TestApp| -> Vec<ServerCmd> {
         let messages = app.server_world().resource::<Messages<ServerMessage>>();
-        cursor.read(messages).map(|msg| msg.packet.to_vec()).collect()
+        decoder.decode(cursor.read(messages))
     };
 
     for frame in 0.. {
@@ -73,7 +71,7 @@ fn run(map: &str, cvars: &[&str], ticks: usize) -> (Sent, BTreeSet<u16>) {
     for cmd in ["prespawn", "spawn", "begin"] {
         string_cmd(&mut app, cmd);
         app.update();
-        decode(&take_messages(&mut app), &mut sent);
+        decode(take_messages(&mut app), &mut sent);
     }
 
     let mut last = Sent::default();
@@ -97,7 +95,7 @@ fn run(map: &str, cvars: &[&str], ticks: usize) -> (Sent, BTreeSet<u16>) {
         }
 
         last = Sent::default();
-        decode(&messages, &mut last);
+        decode(messages, &mut last);
         sent.baselines.extend(&last.baselines);
         sent.updates.extend(&last.updates);
     }

@@ -90,8 +90,8 @@ impl ServerCtx<'_> {
         const ALIAS_MODEL_HALF_SIZE: f32 = 16.;
 
         let model_id = self.level().model_index(model_name.clone()).unwrap_or_else(|e| {
-            warn!("{e}");
-            usize::MAX
+            error!("{e}");
+            0
         });
 
         let mut render = self.render_mut(ent_id)?;
@@ -1095,15 +1095,14 @@ impl ServerCtx<'_> {
         let position = ent.origin + 0.5 * (ent.mins + ent.maxs);
         let entity_id = self.edict(entity)?;
 
-        ServerCmd::Sound {
+        self.level_mut().broadcast.push(ServerCmd::Sound {
             volume: Some(volume),
             attenuation: Some(attenuation),
             entity_id: entity_id as _,
-            channel,
+            channel: channel.into(),
             sound_id: sound_id as _,
             position,
-        }
-        .serialize(&mut self.level_mut().broadcast)?;
+        });
 
         Ok(())
     }

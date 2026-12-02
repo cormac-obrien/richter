@@ -1,0 +1,26 @@
+[package]
+name = "seismon-net-nq"
+version.workspace = true
+edition = "2024"
+authors = [
+    "Eira Fransham <eira.fransham@gmail.com>",
+    "Cormac O'Brien <cormac@c-obrien.org>",
+]
+description = "The NetQuake network protocol and its derivatives (FitzQuake), as used by Seismon"
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+seismon-net.workspace = true
+seismon-utils.workspace = true
+
+bevy_app.workspace = true
+bevy_ecs.workspace = true
+bevy_log.workspace = true
+bevy_math.workspace = true
+bitflags.workspace = true
+byteorder.workspace = true
+num.workspace = true
+num-derive.workspace = true
+num-traits.workspace = true
+snafu.workspace = true

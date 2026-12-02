@@ -63,6 +63,7 @@ use snafu::Snafu;
 
 use crate::common::{
     console::ConsolePrint,
+    net::{NETQUAKE, NetProtocol, NetProtocols, ServerCmdDecoder, ServerMessageBuf},
     qc::ext::buffers::QcStringBuffers,
     script::{ScriptFn, ScriptSchema},
 };
@@ -204,9 +205,13 @@ pub struct SavedLevel {
     pub lightstyles: Vec<SavedString>,
     pub model_precache: Vec<String>,
     pub sound_precache: Vec<String>,
-    /// The messages sent to clients on sign-on. Static entities (`makestatic`) and ambient sounds
-    /// only exist as these messages.
+    /// The messages sent to clients on sign-on, encoded with `protocol`. Static entities
+    /// (`makestatic`) and ambient sounds only exist as these messages.
     pub init: Vec<u8>,
+    /// The id of the protocol that `init` is encoded with. Saves from before protocols were
+    /// selectable don't have one, and use NetQuake.
+    #[serde(default)]
+    pub protocol: Option<String>,
     pub string_buffers: Option<QcStringBuffers>,
 }
 
@@ -567,7 +572,8 @@ fn snapshot(world: &mut World) -> Result<(), SaveError> {
             .iter()
             .map(|s| s.to_string_lossy().unwrap_or_default().into_owned())
             .collect(),
-        init: level.init.clone(),
+        init: level.init.to_bytes(level.protocol()),
+        protocol: Some(level.protocol().id().to_owned()),
         string_buffers: world.get::<QcStringBuffers>(worldspawn).cloned(),
     };
 
@@ -896,10 +902,16 @@ pub(super) fn restore(world: &mut World, save: SaveGame) -> anyhow::Result<()> {
         let mut level = world.resource_mut::<LevelState>();
         level.time = saved_level.time;
         level.lightstyles = saved_level.lightstyles.iter().map(SavedString::to_qc).collect();
-        level.model_precache = restore_precache(&saved_level.model_precache);
-        level.sound_precache = restore_precache(&saved_level.sound_precache);
-        level.init = saved_level.init;
+        let max_models = level.model_precache.max_entries();
+        let max_sounds = level.sound_precache.max_entries();
+        level.model_precache = restore_precache(&saved_level.model_precache, max_models);
+        level.sound_precache = restore_precache(&saved_level.sound_precache, max_sounds);
     }
+    let init_protocol = saved_level.protocol.as_deref().unwrap_or(NETQUAKE.id());
+    let init_protocol = world.resource::<NetProtocols>().get(init_protocol).ok_or_else(|| {
+        anyhow::anyhow!("The save's messages use an unknown protocol, \"{init_protocol}\"")
+    })?;
+    world.resource_mut::<LevelState>().init = restore_messages(&saved_level.init, init_protocol);
     if let Some(buffers) = saved_level.string_buffers {
         world.entity_mut(worldspawn).insert(buffers);
     }
@@ -916,8 +928,29 @@ pub(super) fn restore(world: &mut World, save: SaveGame) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn restore_precache(names: &[String]) -> Precache {
-    let mut precache = Precache::new();
+/// Decodes messages saved by [`snapshot`], so that they can be sent with the current protocol.
+///
+/// Anything that can't be decoded is kept as raw bytes.
+fn restore_messages(mut bytes: &[u8], protocol: &'static dyn NetProtocol) -> ServerMessageBuf {
+    let mut decoder = ServerCmdDecoder::new(protocol);
+    let mut messages = ServerMessageBuf::new();
+    loop {
+        let remaining = bytes;
+        match decoder.decode(&mut bytes) {
+            Ok(Some(cmd)) => messages.push(cmd),
+            Ok(None) => break,
+            Err(e) => {
+                warn!("Can't decode saved sign-on messages, sending them as they are: {e}");
+                messages.extend_raw(remaining);
+                break;
+            }
+        }
+    }
+    messages
+}
+
+fn restore_precache(names: &[String], max_entries: usize) -> Precache {
+    let mut precache = Precache::new(max_entries);
     for name in names {
         if let Err(e) = precache.precache(&name[..]) {
             error!("{e}");

@@ -55,15 +55,15 @@ use crate::{
         self, Template,
         console::{ConsoleOutput, StuffCmds, TextAsset, TextLoader, register_core_commands},
         net::{
-            self, BlockingMode, ClientCmd, ClientMessage, EntityState, EntityUpdate, NetError,
-            QSocket, ServerCmd, ServerMessage, SignOnStage,
+            self, BlockingMode, ClientCmd, ClientMessage, ClientPayload, EntityUpdate, FITZQUAKE,
+            NETQUAKE, NetError, NetProtocol as _, QSocket, ServerCmd, ServerCmdDecoder,
+            ServerMessage, ServerPayload, SignOnStage,
             connect::{CONNECT_PROTOCOL_VERSION, ConnectSocket, Request, Response},
         },
         wad::{Palette, PaletteLoader, QPicLoader, Wad, WadLoader},
     },
 };
 
-use beef::Cow;
 use bevy::{
     asset::{AssetServer, LoadState},
     camera::visibility::{Layer, RenderLayers},
@@ -94,7 +94,7 @@ const MAX_CONNECT_ATTEMPTS: usize = 3;
 // TODO
 // const MAX_STATS: usize = 32;
 
-const DEFAULT_SOUND_PACKET_VOLUME: u8 = 255;
+const DEFAULT_SOUND_PACKET_VOLUME: u32 = 255;
 const DEFAULT_SOUND_PACKET_ATTENUATION: f32 = 1.0;
 
 pub struct SeismonClientPlugin<
@@ -635,18 +635,26 @@ enum ConnectionTarget {
         /// The socket used to communicate with the server.
         reader: MessageCursor<ServerMessage>,
 
-        /// Messages from the server that haven't been parsed yet.
-        pending: Vec<u8>,
+        /// Commands from the server that haven't been executed yet.
+        pending: Vec<ServerCmd>,
 
-        /// The client's packet composition buffer.
-        compose: Vec<u8>,
+        /// Decodes the server's messages. Its protocol is the one negotiated with the server.
+        decoder: ServerCmdDecoder,
+
+        /// Commands to send to the server at the end of the frame.
+        compose: Vec<ClientCmd>,
 
         /// How far we are through the sign-on process.
         stage: ConnectionStage,
     },
 
     /// A demo server.
-    Demo(DemoServer),
+    Demo {
+        server: DemoServer,
+        /// Decodes the demo's messages, which start in NetQuake's protocol until the demo says
+        /// otherwise.
+        decoder: ServerCmdDecoder,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -658,7 +666,7 @@ struct ServerUpdate<T = ServerCmd> {
 
 impl ServerUpdate {
     /// Override angles for view entity and CD track, for demos.
-    fn into_cmd(self, view_id: Option<u16>) -> ServerCmd {
+    fn into_cmd(self, view_id: Option<u32>) -> ServerCmd {
         match self.message {
             ServerCmd::CdTrack { track, loop_ } => {
                 ServerCmd::CdTrack { track: self.track_override.unwrap_or(track), loop_ }
@@ -686,32 +694,18 @@ impl ServerUpdate {
     }
 }
 
-impl ServerUpdate<Cow<'_, [u8]>> {
-    pub fn into_owned(self) -> ServerUpdate<Vec<u8>> {
-        ServerUpdate {
-            message: self.message.into_owned(),
-            angles: self.angles,
-            track_override: self.track_override,
-        }
-    }
-}
-
-impl Default for ServerUpdate<Cow<'_, [u8]>> {
-    fn default() -> Self {
-        Self { message: (&[][..]).into(), angles: None, track_override: None }
-    }
-}
-
 // TODO: `Result<Result<..>>` is ugly here.
-type RecvResult<'a> = Result<Result<ServerUpdate<Cow<'a, [u8]>>, ConnectionStatus>, ClientError>;
+type RecvResult = Result<Result<ServerUpdate<Vec<ServerCmd>>, ConnectionStatus>, ClientError>;
 
 impl ConnectionTarget {
-    fn recv<'a>(&mut self, assets: &AssetServer, demos: &'a Assets<Demo>) -> RecvResult<'a> {
+    fn recv(&mut self, assets: &AssetServer, demos: &Assets<Demo>) -> RecvResult {
         match self {
-            Self::Server { pending, .. } => {
-                Ok(Ok(ServerUpdate { message: std::mem::take(pending).into(), ..default() }))
-            }
-            Self::Demo(demo_srv) => {
+            Self::Server { pending, .. } => Ok(Ok(ServerUpdate {
+                message: std::mem::take(pending),
+                angles: None,
+                track_override: None,
+            })),
+            Self::Demo { server: demo_srv, decoder } => {
                 match assets.load_state(demo_srv.demo()) {
                     LoadState::Loaded => {}
                     LoadState::Loading => return Ok(Err(ConnectionStatus::Maintain)),
@@ -730,8 +724,13 @@ impl ConnectionTarget {
                     }
                 };
 
+                let mut message = Vec::new();
+                if let Err(e) = decoder.decode_all(msg_view.message, &mut message) {
+                    error!("Malformed demo message: {e}");
+                }
+
                 Ok(Ok(ServerUpdate {
-                    message: msg_view.message.into(),
+                    message,
                     angles: Some(msg_view.view_angles),
                     track_override: msg_view.track_override,
                 }))
@@ -804,6 +803,8 @@ impl From<&NewConnection> for Connection {
                 target: ConnectionTarget::Server {
                     reader: default(),
                     pending: default(),
+                    // NetQuake-family servers announce their protocol in `svc_serverinfo`.
+                    decoder: ServerCmdDecoder::new(&NETQUAKE),
                     compose: default(),
                     stage: *connection_state,
                 },
@@ -813,7 +814,10 @@ impl From<&NewConnection> for Connection {
                 connected: false,
             },
             NewConnection::Demo(demo) => Connection {
-                target: ConnectionTarget::Demo(demo.clone().into()),
+                target: ConnectionTarget::Demo {
+                    server: demo.clone().into(),
+                    decoder: ServerCmdDecoder::new(&NETQUAKE),
+                },
                 client_state: default(),
                 prev_msg_time: Duration::ZERO,
                 last_msg_time: Duration::ZERO,
@@ -830,7 +834,7 @@ impl Connection {
 
     /// Whether this is a demo being played back rather than a server.
     pub fn is_demo(&self) -> bool {
-        matches!(self.target, ConnectionTarget::Demo(_))
+        matches!(self.target, ConnectionTarget::Demo { .. })
     }
 
     /// The state of the current level, if there is one.
@@ -863,29 +867,28 @@ impl Connection {
         match new_stage {
             S::Not => (), // TODO this is an error (invalid value)
             S::Prespawn => {
-                ClientCmd::StringCmd { cmd: "prespawn".into() }.serialize(compose)?;
+                compose.push(ClientCmd::StringCmd { cmd: "prespawn".into() });
             }
             S::ClientInfo => {
                 // TODO: fill in client info here
-                ClientCmd::StringCmd { cmd: format!("name \"{}\"\n", client_vars.name).into() }
-                    .serialize(compose)?;
-                ClientCmd::StringCmd {
+                compose.push(ClientCmd::StringCmd {
+                    cmd: format!("name \"{}\"\n", client_vars.name).into(),
+                });
+                compose.push(ClientCmd::StringCmd {
                     cmd: format!(
                         "color {} {}",
                         client_vars.color >> 4,
                         client_vars.color & ((1 << 4) - 1)
                     )
                     .into(),
-                }
-                .serialize(compose)?;
-                ClientCmd::StringCmd {
+                });
+                compose.push(ClientCmd::StringCmd {
                     // TODO: need default spawn parameters?
                     cmd: "spawn".into(),
-                }
-                .serialize(compose)?;
+                });
             }
             S::Begin => {
-                ClientCmd::StringCmd { cmd: "begin".into() }.serialize(compose)?;
+                compose.push(ClientCmd::StringCmd { cmd: "begin".into() });
             }
             S::Done => {
                 debug!("SignOn complete");
@@ -1006,7 +1009,8 @@ where
     new_addr.set_port(port);
 
     // we're done with the connection socket, so turn it into a QSocket with the new address
-    let qsock = con_sock.into_qsocket(new_addr);
+    // FitzQuake's limits are a superset of NetQuake's.
+    let qsock = con_sock.into_qsocket(new_addr, FITZQUAKE.limits());
 
     Ok((qsock, ConnectionStage::SignOn(SignOnStage::Prespawn)))
 }
@@ -1262,12 +1266,12 @@ mod systems {
             Some(ClientCmd::Move {
                 delta_time: frame_time,
                 angles: *look_angles,
-                fwd_move: forwardmove as i16,
-                side_move: sidemove as i16,
-                up_move: upmove as i16,
+                fwd_move: forwardmove as i32,
+                side_move: sidemove as i32,
+                up_move: upmove as i32,
                 button_flags,
                 // TODO: Is `impulse 0` correct?
-                impulse: impulse.unwrap_or_default(),
+                impulse: impulse.map(u32::from).unwrap_or_default(),
             })
         }
 
@@ -1309,12 +1313,10 @@ mod systems {
             return Ok(());
         };
 
-        let mut msg = Vec::new();
-        move_cmd.serialize(&mut msg)?;
         client_events.write(ClientMessage {
             client_id: 0,
-            packet: msg.into(),
             kind: MessageKind::Unreliable,
+            payload: ClientPayload::Structured([move_cmd].into()),
         });
 
         // TODO: Refresh input (e.g. mouse movement)
@@ -1357,28 +1359,44 @@ mod systems {
         mut server_events: MessageWriter<ServerMessage>,
         mut client_events: MessageReader<ClientMessage>,
     ) -> Result<(), NetError> {
-        let blocking_mode = match &state.target {
+        let (blocking_mode, decoder) = match &state.target {
             // if we're in the game, don't block waiting for messages
-            ConnectionTarget::Server { stage: ConnectionStage::Connected, .. } => {
-                BlockingMode::NonBlocking
+            ConnectionTarget::Server { stage: ConnectionStage::Connected, decoder, .. } => {
+                (BlockingMode::NonBlocking, decoder)
             }
 
             // otherwise, give the server some time to respond
             // TODO: might make sense to make this a future or something
-            ConnectionTarget::Server { stage: ConnectionStage::SignOn(_), .. } => {
-                BlockingMode::Timeout(Duration::from_secs(5))
+            ConnectionTarget::Server { stage: ConnectionStage::SignOn(_), decoder, .. } => {
+                (BlockingMode::Timeout(Duration::from_secs(5)), decoder)
             }
 
             _ => return Ok(()),
         };
 
-        server_events
-            .write(ServerMessage { client_id: 0, packet: qsock.recv_msg(blocking_mode)?.into() });
+        server_events.write(ServerMessage {
+            client_id: 0,
+            kind: MessageKind::Reliable,
+            payload: ServerPayload::Encoded(qsock.recv_msg(blocking_mode)?.into()),
+        });
 
+        let protocol = decoder.protocol();
         for event in client_events.read() {
+            let packet = match &event.payload {
+                ClientPayload::Structured(cmds) => {
+                    let mut packet = Vec::new();
+                    for cmd in cmds.iter() {
+                        if let Err(e) = protocol.encode_client_cmd(cmd, &mut packet) {
+                            warn_once!("Dropping client command: {e}");
+                        }
+                    }
+                    packet
+                }
+                ClientPayload::Encoded(packet) => packet.to_vec(),
+            };
             match event.kind {
-                MessageKind::Unreliable => qsock.send_msg_unreliable(&event.packet)?,
-                MessageKind::Reliable => qsock.begin_send_msg(&event.packet)?,
+                MessageKind::Unreliable => qsock.send_msg_unreliable(&packet)?,
+                MessageKind::Reliable => qsock.begin_send_msg(&packet)?,
             }
         }
 
@@ -1483,18 +1501,18 @@ mod systems {
         ) -> Result<ConnectionStatus, ClientError> {
             // Collect the server's messages every frame, even while fast-forwarding, because they
             // only live for a short while.
-            if let ConnectionTarget::Server { reader, pending, .. } = &mut conn.target {
-                for ServerMessage { client_id, packet } in reader.read(&server_events) {
+            if let ConnectionTarget::Server { reader, pending, decoder, .. } = &mut conn.target {
+                for ServerMessage { client_id, payload, .. } in reader.read(&server_events) {
                     // TODO: Actually use correct client id
                     if *client_id == 0 {
-                        pending.extend_from_slice(packet);
+                        payload.decode_into(decoder, pending);
                     }
                 }
             }
 
             // Wait until the demo catches up with the last message. A server's messages are read as
             // they arrive instead, and the client's time follows them (see `follow_server_time`).
-            if matches!(conn.target, ConnectionTarget::Demo(_))
+            if matches!(conn.target, ConnectionTarget::Demo { .. })
                 && *state.get() == ClientGameState::InGame
                 && time.elapsed() < conn.last_msg_time
             {
@@ -1507,27 +1525,12 @@ mod systems {
                 Err(status) => return Ok(status),
             };
 
-            let ServerUpdate { message, angles, track_override } = server_update.into_owned();
+            let ServerUpdate { message, angles, track_override } = server_update;
+            let view_id = conn.client_state.as_ref().and_then(|s| s.view);
 
-            // no data available at this time
-            if message.is_empty() {
-                return Ok(ConnectionStatus::Maintain);
-            }
-
-            let reader = &mut &message[..];
-
-            let cmd_iter = std::iter::from_fn(|| match ServerCmd::deserialize(reader) {
-                Err(e) => {
-                    error!("{}", e);
-                    None
-                }
-                Ok(Some(cmd)) => Some(
-                    ServerUpdate { message: cmd, angles, track_override }
-                        .into_cmd(conn.client_state.as_ref().and_then(|s| s.view)),
-                ),
-                Ok(None) => None,
-            });
-            server_cmds.write_batch(cmd_iter);
+            server_cmds.write_batch(message.into_iter().map(|cmd| {
+                ServerUpdate { message: cmd, angles, track_override }.into_cmd(view_id)
+            }));
 
             Ok(ConnectionStatus::Maintain)
         }
@@ -1585,7 +1588,6 @@ mod systems {
 
                 match cmd {
                     ServerCmd::ServerInfo {
-                        protocol_version,
                         max_clients,
                         game_type,
                         message,
@@ -1593,7 +1595,6 @@ mod systems {
                         sound_precache,
                     } => {
                         ctx.server_info(
-                            protocol_version,
                             max_clients,
                             game_type,
                             message,
@@ -1606,16 +1607,13 @@ mod systems {
 
                     ServerCmd::Disconnect => {
                         return Ok(match &ctx.conn.target {
-                            ConnectionTarget::Demo(_) => S::NextDemo,
+                            ConnectionTarget::Demo { .. } => S::NextDemo,
                             ConnectionTarget::Server { .. } => S::Disconnect,
                         });
                     }
 
-                    ServerCmd::Version { version } => {
-                        if version != net::PROTOCOL_VERSION as i32 {
-                            return UnrecognizedProtocolSnafu { version }.fail();
-                        }
-                    }
+                    // The decoder switches protocol on `svc_version`, and fails on unknown ones.
+                    ServerCmd::Version { .. } => {}
 
                     ServerCmd::Bad => warn!("Invalid command from server"),
                     ServerCmd::NoOp | ServerCmd::SetPause { .. } => {}
@@ -1656,29 +1654,10 @@ mod systems {
                     ServerCmd::UpdateStat { stat, value } => ctx.update_stat(stat, value),
 
                     ServerCmd::FastUpdate(ent_update) => ctx.fast_update(ent_update),
-                    ServerCmd::SpawnBaseline {
-                        ent_id,
-                        model_id,
-                        frame_id,
-                        colormap,
-                        skin_id,
-                        origin,
-                        angles,
-                    } => ctx.spawn_baseline(
-                        ent_id,
-                        EntityState {
-                            origin,
-                            angles,
-                            model_id,
-                            frame_id,
-                            colormap,
-                            skin_id,
-                            // TODO
-                            effects: Default::default(),
-                        },
-                    ),
-                    ServerCmd::SpawnStatic { model_id, origin, angles, .. } => {
-                        ctx.spawn_static(model_id, origin, angles)
+                    ServerCmd::SpawnBaseline { ent_id, state } => ctx.spawn_baseline(ent_id, state),
+                    // TODO: Render the static entity's frame, skin and FitzQuake's alpha.
+                    ServerCmd::SpawnStatic { state } => {
+                        ctx.spawn_static(state.model_id, state.origin, state.angles)
                     }
                     ServerCmd::SetAngle { angles } => ctx.set_angle(angles),
                     ServerCmd::SetView { ent_id } => ctx.set_view(ent_id),
@@ -1710,14 +1689,21 @@ mod systems {
                     ServerCmd::UpdateColors { player_id, new_colors } => {
                         ctx.update_player_info(player_id, |player| player.colors = new_colors)
                     }
-                    ServerCmd::UpdateFrags { player_id, new_frags } => ctx
-                        .update_player_info(player_id, |player| {
-                            player.frags = i32::from(new_frags)
-                        }),
+                    ServerCmd::UpdateFrags { player_id, new_frags } => {
+                        ctx.update_player_info(player_id, |player| player.frags = new_frags)
+                    }
                     ServerCmd::UpdateName { player_id, new_name } => {
                         ctx.update_player_info(player_id, |player| player.name = new_name)
                     }
                     ServerCmd::SellScreen => msg_todo!("Display upsell screen"),
+                    ServerCmd::BonusFlash => ctx.stuff_text("bf\n".into()),
+                    // TODO: Render skyboxes and fog. Needs a design for the renderer.
+                    ServerCmd::Skybox { name } => {
+                        warn_once!("TODO: Skybox ({name})");
+                    }
+                    ServerCmd::Fog { .. } => {
+                        warn_once!("TODO: Fog");
+                    }
                 }
             };
 
@@ -1741,8 +1727,11 @@ mod systems {
             if let ConnectionTarget::Server { compose, .. } = &mut conn.target {
                 // respond to the server
                 if !compose.is_empty() {
-                    to_server
-                        .write(ClientMessage { packet: compose.drain(..).collect(), ..default() });
+                    to_server.write(ClientMessage {
+                        client_id: 0,
+                        kind: MessageKind::Reliable,
+                        payload: ClientPayload::Structured(compose.drain(..).collect()),
+                    });
                 }
             }
 
@@ -1785,6 +1774,7 @@ mod tests {
     use seismon_bsp::bsp::Bsp;
 
     use super::*;
+    use crate::common::net::EntityState;
 
     #[test]
     fn new_connections_restart_sign_on() {
@@ -1810,9 +1800,9 @@ mod tests {
     }
 
     /// The server ID of the entity in [`EntityApp`].
-    const ENT: u16 = 5;
+    const ENT: u32 = 5;
     /// The precached model it uses.
-    const MODEL: u8 = 2;
+    const MODEL: u32 = 2;
 
     /// A client connected to a fake server, which is sent server messages directly.
     struct EntityApp(App);
