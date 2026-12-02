@@ -98,7 +98,8 @@ pub fn register(world: &mut World) {
         with_ctx(|ctx| {
             let entity = entity(&e)?;
             if sample.is_null() {
-                return Err(ServerError::with_msg("invalid sound"));
+                debug!("Tried to start null sound");
+                return Ok(());
             }
             let sample_name = sample.0.to_string_lossy().unwrap_or_default().into_owned();
 
