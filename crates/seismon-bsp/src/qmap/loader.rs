@@ -5,6 +5,7 @@ use bevy::{
     platform::collections::hash_map::Entry,
     tasks::ConditionalSendFuture,
 };
+use bevy_mesh::MeshCompressionArgs;
 use brush::{BrushSurfacePolygon, ConvexHull, generate_mesh_from_brush_polygons};
 use config::TextureLoadView;
 use geometry::{Brushes, BrushesAsset, MapGeometryTexture};
@@ -168,6 +169,13 @@ impl AssetLoader for QuakeMapLoader {
                         let mesh_entity = world
                             .spawn((Name::new(texture.to_string()), Transform::default()))
                             .id();
+
+                        let mesh = mesh
+                            .compressed_mesh(&MeshCompressionArgs::regular())
+                            .unwrap_or_else(|(mesh, errs)| {
+                                warn!("Could not compress map mesh: {errs:?}");
+                                mesh
+                            });
 
                         meshes.push((
                             mesh_entity,

@@ -3,7 +3,7 @@
 use std::{collections::HashSet, sync::Arc};
 
 use bevy::{
-    log::debug,
+    log::{debug, warn},
     math::{FloatExt as _, Vec3},
 };
 use num::FromPrimitive as _;
@@ -561,10 +561,13 @@ impl BrushModel {
                 BspNodeRef::Node(n) => BspCollisionNodeChild::Node(n as usize),
                 BspNodeRef::Leaf(l) => {
                     let contents = -!(l as i32);
-                    BspCollisionNodeChild::Contents(
-                        BspLeafContents::from_i32(contents)
-                            .context(InvalidClipContentsSnafu { contents })?,
-                    )
+
+                    let leaf_contents = BspLeafContents::from_i32(contents).unwrap_or_else(|| {
+                        warn!("Unknown clip contents: {contents:b}, defaulting to solid");
+                        BspLeafContents::Solid
+                    });
+
+                    BspCollisionNodeChild::Contents(leaf_contents)
                 }
             })
         };

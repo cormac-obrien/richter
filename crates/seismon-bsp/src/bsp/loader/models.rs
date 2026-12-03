@@ -3,7 +3,7 @@ use crate::{
     brush::{Brush, BrushPlane, BrushSurface, BrushUV},
     *,
 };
-use bevy_mesh::{Indices, PrimitiveTopology};
+use bevy_mesh::{Indices, MeshCompressionArgs, PrimitiveTopology};
 use bsp::*;
 use qbsp::data::{BspLeaf, BspNodeRef, ModelBrushes};
 use special_textures::AnimatedTextureName;
@@ -100,6 +100,13 @@ pub async fn compute_models<'a, 'lc: 'a>(
                         .find_map(|alt| embedded_textures.textures.get(alt.as_str()))
                 })
                 .map(|alt| alt.material.clone());
+
+            let mesh = mesh.compressed_mesh(&MeshCompressionArgs::regular()).unwrap_or_else(
+                |(mesh, errs)| {
+                    warn!("Could not compress map mesh: {errs:?}");
+                    mesh
+                },
+            );
 
             model.meshes.push(InternalModelMesh {
                 alternate_material,

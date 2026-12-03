@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use bevy_asset::RenderAssetUsages;
 use bevy_image::Image;
 use bevy_math::{UVec2, Vec3};
-use bevy_mesh::{Indices, Mesh, PrimitiveTopology};
+use bevy_mesh::{Indices, Mesh, MeshCompressionArgs, PrimitiveTopology};
 use bevy_open_vat::asset::{OsRemap, RemapInfo, VatAnimationClip};
 use bevy_reflect::Reflect;
 use bevy_render::render_resource::{Extent3d, TextureDimension, TextureFormat};
@@ -200,6 +200,11 @@ pub fn build_vat(
         (0..width).map(|c| [(c as f32 + 0.5) / width as f32, 0.5 / height]).collect::<Vec<_>>(),
     );
     mesh.insert_indices(Indices::U32(indices));
+    let mesh =
+        mesh.compressed_mesh(&MeshCompressionArgs::regular()).unwrap_or_else(|(mesh, errs)| {
+            bevy_log::warn!("Could not compress mdl: {errs:?}");
+            mesh
+        });
 
     Ok(VatBuild {
         mesh,
