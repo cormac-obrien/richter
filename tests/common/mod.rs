@@ -239,6 +239,15 @@ pub fn quake_dir() -> PathBuf {
     })
 }
 
+/// The LibreQuake `id1` directory, for the few tests that need something that the shareware data
+/// doesn't have.
+#[allow(dead_code, reason = "Only some test binaries need LibreQuake")]
+pub fn librequake_dir() -> PathBuf {
+    std::env::var_os("SEISMON_LIBREQUAKE_DIR").map(PathBuf::from).unwrap_or_else(|| {
+        panic!("Set `SEISMON_LIBREQUAKE_DIR` to the path of LibreQuake's `id1` directory to run this test")
+    })
+}
+
 /// The messages of every `ERROR` event logged in this test binary since it started, from any
 /// thread (so tests that run in parallel see each other's errors).
 ///

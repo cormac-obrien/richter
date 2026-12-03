@@ -8,13 +8,15 @@
 //! ```sh
 //! SEISMON_QUAKE_DIR=/path/to/quake/id1 cargo test --test triggers -- --ignored
 //! ```
+//!
+//! Tests of LibreQuake maps also need `SEISMON_LIBREQUAKE_DIR`, the path of LibreQuake's `id1`.
 
 mod common;
 
 use bevy::{prelude::*, time::TimeUpdateStrategy};
 use common::{
-    MAX_LOAD_FRAMES, MessageDecoder, TICK, TestApp, build_app, logged_errors, quake_dir, send,
-    string_cmd,
+    MAX_LOAD_FRAMES, MessageDecoder, TICK, TestApp, build_app, librequake_dir, logged_errors,
+    quake_dir, send, string_cmd,
 };
 use seismon::{
     common::net::{ButtonFlags, ClientCmd, ClientStat, ServerCmd, ServerMessage},
@@ -322,4 +324,82 @@ fn e1m1_door_opens() {
     // A closed door is where the map put it, which for a brush entity is the origin. Something
     // else may have opened it already, which is just as good.
     assert_ne!(origin, Vec3::ZERO, "the door didn't open");
+}
+
+/// The edicts whose field `name` is `value`, as `parity::snapshot` formats it.
+fn edicts_where(app: &TestApp, name: &str, value: &str) -> Vec<u16> {
+    let snapshot = parity::snapshot(app.server_world()).expect("there is no level");
+    snapshot
+        .edicts
+        .iter()
+        .filter(|(_, fields)| fields.iter().any(|(field, v)| field == name && v == value))
+        .map(|&(edict, _)| edict)
+        .collect()
+}
+
+/// Walks the player into the front of `func_button` brush model `model`, which is pressed towards
+/// `yaw`, from just outside it.
+fn press_button(app: &mut TestApp, model: &str, yaw: f32) {
+    /// How far the player starts from the button, beyond touching it.
+    const GAP: f32 = 8.;
+    /// The player's half-width.
+    const HALF_WIDTH: f32 = 16.;
+
+    let (min, max) = parity::model_bounds(app.server_world(), model)
+        .unwrap_or_else(|| panic!("there is no model {model}"));
+    let centre = (min + max) / 2.;
+    let forward = Vec2::from_angle(yaw.to_radians());
+    let half_depth = ((max - min).truncate() / 2.).dot(forward.abs());
+    let start = centre.truncate() - forward * (half_depth + HALF_WIDTH + GAP);
+    parity::move_edict(app.server_world_mut(), PLAYER, start.extend(centre.z)).unwrap();
+
+    for _ in 0..10 {
+        send(
+            app,
+            ClientCmd::Move {
+                delta_time: TICK,
+                angles: QAngles { pitch_deg: 0., yaw_deg: yaw, roll_deg: 0. },
+                fwd_move: 200,
+                side_move: 0,
+                up_move: 0,
+                button_flags: ButtonFlags::empty(),
+                impulse: 0,
+            },
+        );
+        app.update();
+    }
+}
+
+/// `lq_e1m1`'s three-button door is blocked by two invisible doors, which a `trigger_relay` that it
+/// shares a targetname with removes with `killtarget`. `SUB_UseTargets` removes each one it finds
+/// before it calls `find` again from it, so `find` has to carry on from a removed entity.
+#[test]
+#[ignore = "needs the LibreQuake data, see the module docs"]
+fn lq_e1m1_killtarget_removes_every_match() {
+    const BLOCKERS: &str = "\"three_button_door_backside\"";
+
+    let mut app = build_app(librequake_dir());
+    load(&mut app, "lq_e1m1");
+    // Long enough for the doors to have been linked.
+    for _ in 0..20 {
+        app.update();
+    }
+    assert_eq!(edicts_where(&app, "targetname", BLOCKERS).len(), 2);
+
+    for (model, yaw) in [("*4", -90.), ("*5", -90.), ("*6", 90.)] {
+        press_button(&mut app, model, yaw);
+    }
+
+    for model in ["*4", "*5", "*6"] {
+        let [button] = edicts_where(&app, "model", &format!("\"{model}\""))[..] else {
+            panic!("there is no button {model}");
+        };
+        let origin = parity::edict_origin(app.server_world_mut(), button).unwrap();
+        assert_ne!(origin, Vec3::ZERO, "button {model} wasn't pressed");
+    }
+    assert_eq!(
+        edicts_where(&app, "targetname", BLOCKERS),
+        [0u16; 0],
+        "the blockers weren't all removed"
+    );
 }

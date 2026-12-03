@@ -17,9 +17,11 @@ use bevy_mod_scripting_qcvm::QcString;
 use dashmap::DashSet;
 
 use super::{
-    QcValue, QcVmCtx, qc_error,
+    QcValue, QcVmCtx,
+    ext::entities::edict_of,
+    qc_error,
     storage::ref_entity,
-    stub::{Ent, Fld, S, Vec3Arg, string, todo_builtin, var_string},
+    stub::{Ent, Fld, MaybeRemoved, S, Vec3Arg, string, todo_builtin, var_string},
     with_vm_ctx,
 };
 use crate::{
@@ -112,9 +114,11 @@ pub fn core_builtins<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
         })
     })
     .register("remove", |e: Ent| with_vm_ctx(|ctx| ctx.storage.free(ctx.world, ref_entity(&e)?)))
-    .register("find", |e: Ent, field: Fld, matching: S| {
+    // `start` may have just been removed, e.g. by `SUB_UseTargets`' killtarget loop:
+    // `t = find (t, targetname, self.killtarget); remove (t);`
+    .register("find", |start: MaybeRemoved, field: Fld, matching: S| {
         with_vm_ctx(|ctx| {
-            let entity = find(ctx, ref_entity(&e)?, field.0.0, string(&matching))?;
+            let entity = find(ctx, ref_entity(&start.0)?, field.0.0, string(&matching))?;
             Ok(ctx.entity_ref(entity))
         })
     })
@@ -189,9 +193,9 @@ pub fn core_builtins<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
             Ok(())
         })
     })
-    .register("nextent", |e: Ent| {
+    .register("nextent", |e: MaybeRemoved| {
         with_vm_ctx(|ctx| {
-            let e = next_ent(ctx, ref_entity(&e)?);
+            let e = next_ent(ctx, ref_entity(&e.0)?);
             Ok(ctx.entity_ref(e))
         })
     })
@@ -229,7 +233,8 @@ fn find(
         return Ok(ctx.root);
     };
 
-    let mut edict = ctx.storage.edict(ctx.world, start).unwrap_or_default();
+    // A removed `start` continues from the edict it had, as `PF_Find` does.
+    let mut edict = edict_of(ctx, start);
     while let Some((next, ent)) = ctx.storage.next_edict(ctx.world, edict) {
         edict = next;
         let Ok(QcValue::String(s)) = ctx.storage.get_field(ctx.world, ent, field) else {
@@ -292,14 +297,9 @@ fn find_radius(
 
 /// Equivalent to `PF_nextent`.
 fn next_ent(ctx: &mut QcVmCtx<'_>, start: Entity) -> Entity {
-    // QuakeC often calls `nextent` on an entity it has just removed, so fall back to the edict
-    // number that the entity had before it was freed.
-    let start = ctx
-        .storage
-        .edict(ctx.world, start)
-        .or_else(|| ctx.storage.freed_edict(ctx.world, start))
-        .unwrap_or(0);
-
+    // QuakeC often calls `nextent` on an entity it has just removed, so this continues from the
+    // edict number that the entity had before it was freed.
+    let start = edict_of(ctx, start);
     ctx.storage.next_edict(ctx.world, start).map(|(_, ent)| ent).unwrap_or(ctx.root)
 }
 

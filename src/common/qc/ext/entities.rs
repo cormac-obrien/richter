@@ -12,7 +12,7 @@ use super::{AnyArg, qc_string, strings};
 use crate::common::qc::{
     QcValue, QcVmCtx, qc_error,
     storage::ref_entity,
-    stub::{Any, Ent, Fld, S, string},
+    stub::{Any, Ent, Fld, MaybeRemoved, S, string},
     text::com_parse,
     with_vm_ctx,
 };
@@ -231,11 +231,11 @@ pub fn parse_entity_data(
 }
 
 pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
-    ns.register("findfloat", |start: Ent, field: Fld, matching: Any| {
+    ns.register("findfloat", |start: MaybeRemoved, field: Fld, matching: Any| {
         let matching = AnyArg::decode(&matching)?;
         with_vm_ctx(|ctx| {
             let name = field_name(ctx, &field)?;
-            let start = ref_entity(&start)?;
+            let start = ref_entity(&start.0)?;
             for entity in entities_after(ctx, start) {
                 let found = match (ctx.get_field(entity, &name)?, &matching) {
                     (QcValue::Entity(e), AnyArg::Entity(m)) => e == *m,
@@ -252,10 +252,10 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
             Ok(ctx.entity_ref(ctx.root))
         })
     })
-    .register("findflags", |start: Ent, field: Fld, flags: f32| {
+    .register("findflags", |start: MaybeRemoved, field: Fld, flags: f32| {
         with_vm_ctx(|ctx| {
             let name = field_name(ctx, &field)?;
-            let start = ref_entity(&start)?;
+            let start = ref_entity(&start.0)?;
             let found = entities_after(ctx, start)
                 .into_iter()
                 .find(|&entity| has_flags(ctx, entity, &name, flags))

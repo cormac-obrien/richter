@@ -4,8 +4,13 @@
 //! [`Vec3Arg`], entities are references to their `QcEntity` component ([`Ent`]), strings are
 //! [`S`], field references are [`Fld`] and functions are [`Func`]. Types that QuakeC can't
 //! represent natively (FTEQW's `int`, `__uint`, `__variant` etc.) are [`Any`] for now.
+//!
+//! Builtins that are passed a removed entity don't run and return zero, unless they take it as a
+//! [`MaybeRemoved`]. That's for builtins that only use the entity as an edict number to continue
+//! from, like `find` and `nextent`.
 
 use bevy_mod_scripting::bindings::{DynamicScriptFunction, ReflectReference, ScriptValue, V};
+pub use bevy_mod_scripting_qcvm::MaybeRemoved;
 use bevy_mod_scripting_qcvm::{QcField, QcString};
 use seismon_utils::QString;
 
