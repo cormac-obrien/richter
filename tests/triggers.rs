@@ -12,17 +12,21 @@
 mod common;
 
 use bevy::{prelude::*, time::TimeUpdateStrategy};
-use common::{MAX_LOAD_FRAMES, TestApp, build_app, quake_dir, string_cmd};
+use common::{
+    MAX_LOAD_FRAMES, TICK, TestApp, build_app, logged_errors, quake_dir, send, string_cmd,
+};
 use seismon::{
-    common::net::{ClientStat, ServerCmd, ServerMessage},
+    common::net::{ButtonFlags, ClientCmd, ClientStat, ServerCmd, ServerMessage},
     server::{clock::DEFAULT_TICK, parity},
 };
+use seismon_utils::QAngles;
 
 /// The player's edict.
 const PLAYER: u16 = 1;
 
 /// Runs `map start` and signs on a client.
 fn start() -> TestApp {
+    logged_errors();
     let mut app = build_app(quake_dir());
     load(&mut app, "start");
     app
@@ -120,6 +124,132 @@ fn start_e1m1_slipgate() {
     let mut app = start();
     walk_into(&mut app, "*14");
     assert_eq!(changing_to(&app), Some("maps/e1m1.bsp"));
+}
+
+/// The number of errors so far that say QuakeC was given an entity that isn't its own (e.g. one
+/// from the previous level, or one that has been removed).
+fn stale_entity_errors() -> usize {
+    logged_errors().iter().filter(|e| e.contains("belongs to a different QuakeC VM")).count()
+}
+
+/// Waits for the level change to `map` to finish, signs on to the new level, and plays it for a
+/// while.
+fn sign_on_after_change(app: &mut TestApp, map: &str) {
+    let path = format!("maps/{map}.bsp");
+    assert_eq!(changing_to(app), Some(path.as_str()));
+
+    // Wait for the new level to start talking to the client, as `load` does.
+    let mut cursor = app.server_world().resource::<Messages<ServerMessage>>().get_cursor();
+    cursor.read(app.server_world().resource::<Messages<ServerMessage>>()).for_each(drop);
+    for frame in 0.. {
+        assert!(frame < MAX_LOAD_FRAMES, "{map} didn't load");
+        app.update();
+        let loaded = parity::map_path(app.server_world()) == Some(path.as_str());
+        let messages = app.server_world().resource::<Messages<ServerMessage>>();
+        if cursor.read(messages).count() > 0 && loaded {
+            break;
+        }
+    }
+
+    for cmd in ["prespawn", "spawn", "begin"] {
+        string_cmd(app, cmd);
+        app.update();
+    }
+    assert!(
+        parity::edict_origin(app.server_world_mut(), PLAYER).is_ok(),
+        "the player didn't spawn in {map}"
+    );
+
+    for _ in 0..200 {
+        app.update();
+    }
+}
+
+/// Taking the `e1m1` slipgate changes level straight away. Signing on to the new level and playing
+/// it must not hand QuakeC any entity that isn't its own.
+#[test]
+#[ignore = "needs the Quake data, see the module docs"]
+fn start_e1m1_changelevel_signs_on_cleanly() {
+    let before = stale_entity_errors();
+
+    let mut app = start();
+    walk_into(&mut app, "*14");
+    sign_on_after_change(&mut app, "e1m1");
+
+    assert_eq!(stale_entity_errors(), before, "{:#?}", logged_errors());
+}
+
+/// The end of `e1m1` goes through the intermission first: the level only changes once the player
+/// presses a button.
+#[test]
+#[ignore = "needs the Quake data, see the module docs"]
+fn e1m1_e1m2_changelevel_signs_on_cleanly() {
+    logged_errors();
+    let before = stale_entity_errors();
+
+    let mut app = build_app(quake_dir());
+    load(&mut app, "e1m1");
+    for _ in 0..20 {
+        app.update();
+    }
+
+    // `InitTrigger` clears the trigger's model, so go by its bounds.
+    let snapshot = parity::snapshot(app.server_world()).expect("e1m1 has no level");
+    let fields = snapshot
+        .edicts
+        .iter()
+        .map(|(_, fields)| fields)
+        .find(|fields| {
+            fields
+                .iter()
+                .any(|(name, value)| name == "classname" && value == "\"trigger_changelevel\"")
+        })
+        .expect("e1m1 has no trigger_changelevel");
+    let vector = |name: &str| {
+        let (_, value) = fields.iter().find(|(field, _)| field == name).unwrap();
+        let [x, y, z] = value
+            .trim_matches(['[', ']'])
+            .split(',')
+            .map(|c| c.parse::<f32>().unwrap())
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("{name} isn't a vector: {value}")
+        };
+        Vec3::new(x, y, z)
+    };
+    let centre = (vector("absmin") + vector("absmax")) / 2.;
+    parity::move_edict(app.server_world_mut(), PLAYER, centre).unwrap();
+    for _ in 0..5 {
+        app.update();
+    }
+
+    // Press fire until the intermission ends.
+    for tick in 0.. {
+        assert!(tick < 1000, "the intermission didn't end");
+        if changing_to(&app) == Some("maps/e1m2.bsp") {
+            break;
+        }
+        send(
+            &mut app,
+            ClientCmd::Move {
+                delta_time: TICK,
+                angles: QAngles::default(),
+                fwd_move: 0,
+                side_move: 0,
+                up_move: 0,
+                button_flags: if tick % 2 == 0 {
+                    ButtonFlags::ATTACK
+                } else {
+                    ButtonFlags::empty()
+                },
+                impulse: 0,
+            },
+        );
+        app.update();
+    }
+    sign_on_after_change(&mut app, "e1m2");
+
+    assert_eq!(stale_entity_errors(), before, "{:#?}", logged_errors());
 }
 
 /// QuakeC's `func_door` links doors into teams in `LinkDoors`, 0.1 seconds after it spawns. Until

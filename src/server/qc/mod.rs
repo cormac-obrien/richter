@@ -16,7 +16,7 @@ use bevy::prelude::*;
 use bevy_mod_scripting::bindings::InteropError;
 pub use bevy_mod_scripting_qcvm::QcScriptingPlugin;
 use bevy_mod_scripting_qcvm::{
-    QcVmConfig,
+    QcVmConfig, RemovedEntities,
     qcvm::{MissingArguments, VmOptions},
 };
 use qcvm_defs_quake1::Quake1;
@@ -77,11 +77,15 @@ pub fn level_vm(world: &World, tables: &QcTables) -> Option<bevy_mod_scripting_q
 
 /// The configuration of the server's VM, for the worldspawn that `progs.dat` is attached to.
 pub fn vm_config() -> QcVmConfig {
-    QcVmConfig::new::<SsqcBuiltins>(&Quake1).with_options(VmOptions {
-        // `id1/progs.dat` relies on stale parameters: `ogre_smash12` calls `ai_charge()`
-        // without its argument, so it gets whatever the last call left in `OFS_PARM0`.
-        missing_arguments: MissingArguments::Stale,
-    })
+    QcVmConfig::new::<SsqcBuiltins>(&Quake1)
+        .with_options(VmOptions {
+            // `id1/progs.dat` relies on stale parameters: `ogre_smash12` calls `ai_charge()`
+            // without its argument, so it gets whatever the last call left in `OFS_PARM0`.
+            missing_arguments: MissingArguments::Stale,
+        })
+        // `remove` despawns entities, but QuakeC can still have them in fields and globals. In
+        // Quake they are freed edicts, which read as zero, rather than errors.
+        .with_removed_entities(RemovedEntities::Zero)
 }
 
 /// The storage of the server's VM: the components in [`fields`] and [`globals::QcGlobals`],

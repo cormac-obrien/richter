@@ -187,3 +187,60 @@ pub fn quake_dir() -> PathBuf {
         panic!("Set `SEISMON_QUAKE_DIR` to the path of the `id1` directory to run this test")
     })
 }
+
+/// The messages of every `ERROR` event logged in this test binary since it started, from any
+/// thread (so tests that run in parallel see each other's errors).
+///
+/// The first call installs a global `tracing` subscriber that records them. Call this before
+/// building the app: `LogPlugin` (with `SEISMON_TEST_LOG`) then fails to install its own, so this
+/// one also prints `WARN` and above to stderr in that case.
+#[allow(dead_code, reason = "Only some test binaries check logged errors")]
+pub fn logged_errors() -> Vec<String> {
+    use std::sync::{Mutex, OnceLock};
+
+    use bevy::log::{
+        Level,
+        tracing::{
+            Event, Subscriber,
+            field::{Field, Visit},
+        },
+        tracing_subscriber::{self, Layer, filter::LevelFilter, layer::Context, prelude::*},
+    };
+
+    static ERRORS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+
+    struct Capture;
+
+    impl<S: Subscriber> Layer<S> for Capture {
+        fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
+            struct Message(String);
+            impl Visit for Message {
+                fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+                    if field.name() == "message" {
+                        self.0 = format!("{value:?}");
+                    }
+                }
+            }
+
+            if *event.metadata().level() > Level::WARN {
+                return;
+            }
+            let mut message = Message(String::new());
+            event.record(&mut message);
+            if let Some(errors) = ERRORS.get() {
+                errors.lock().unwrap().push(message.0);
+            }
+        }
+    }
+
+    ERRORS.get_or_init(|| {
+        let print = std::env::var("SEISMON_TEST_LOG").is_ok_and(|enabled| !enabled.is_empty());
+        let subscriber = tracing_subscriber::registry()
+            .with(Capture)
+            .with(print.then(|| tracing_subscriber::fmt::layer().with_filter(LevelFilter::WARN)));
+        bevy::log::tracing::subscriber::set_global_default(subscriber)
+            .expect("Nothing else should set the global subscriber before this");
+        Mutex::new(Vec::new())
+    });
+    ERRORS.get().unwrap().lock().unwrap().clone()
+}
