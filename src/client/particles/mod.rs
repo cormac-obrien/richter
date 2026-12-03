@@ -88,7 +88,11 @@ impl ParticleEvent {
             PointEntityKind::Explosion => ParticleEvent::Explosion { origin },
             PointEntityKind::TarExplosion => ParticleEvent::BlobExplosion { origin },
             PointEntityKind::ColorExplosion { color_start, color_len } => {
-                ParticleEvent::ColorExplosion { origin, color_start, color_len }
+                ParticleEvent::ColorExplosion {
+                    origin,
+                    color_start: color_start as u8,
+                    color_len: color_len as u8,
+                }
             }
             PointEntityKind::LavaSplash => ParticleEvent::LavaSplash { origin },
             PointEntityKind::Teleport => ParticleEvent::TeleportSplash { origin },

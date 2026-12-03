@@ -112,6 +112,11 @@ pub fn map_path(world: &World) -> Option<&str> {
     Some(&world.get_resource::<LevelState>()?.map_path)
 }
 
+/// The network protocol of the current level, if there is one.
+pub fn protocol(world: &World) -> Option<&'static dyn crate::common::net::NetProtocol> {
+    Some(world.get_resource::<LevelState>()?.protocol())
+}
+
 /// The path of the map that is being loaded, if any.
 pub fn pending_map_path(world: &World) -> Option<&str> {
     Some(&world.get_resource::<PendingLevel>()?.map_name)

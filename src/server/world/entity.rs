@@ -164,6 +164,8 @@ pub fn entity_state(render: &EntRender, phys: &EntPhysics) -> Option<EntityState
         effects: EntityEffects::from_bits(render.effects as _)?,
         origin: phys.origin,
         angles: phys.angles,
+        // TODO: FitzQuake's `alpha` and `scale` fields.
+        ..EntityState::uninitialized()
     })
 }
 

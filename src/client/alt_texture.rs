@@ -65,7 +65,7 @@ mod tests {
         alternate: Handle<GenericMaterial>,
     }
 
-    fn setup(frame: u8) -> Setup {
+    fn setup(frame: u32) -> Setup {
         let mut materials = Assets::<GenericMaterial>::default();
         let primary = materials.add(GenericMaterial::new(Handle::<StandardMaterial>::default()));
         let alternate = materials.add(GenericMaterial::new(Handle::<StandardMaterial>::default()));

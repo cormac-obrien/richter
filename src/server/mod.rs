@@ -30,7 +30,11 @@ use bevy_mod_scripting_qcvm::{QcOwnedBy, QcString};
 use crate::{
     common::{
         console::{ConsolePrint, SeismonConsoleCorePlugin, register_core_commands},
-        net::{ClientCmd, ClientMessage, EntityState, ServerCmd, ServerMessage},
+        net::{
+            ClientCmd, ClientMessage, ClientPayload, EntityState, FITZQUAKE, MessageKind,
+            NetProtocol, NetProtocols, NqProtocolPlugin, ServerCmd, ServerMessage,
+            ServerMessageBuf, ServerPayload,
+        },
         script::ScriptFn,
     },
     server::{
@@ -175,6 +179,8 @@ impl Plugin for SeismonServerPlugin {
             app.add_plugins(SharedAssetPlugin::<Bsp>::default());
         }
 
+        app.add_plugins(NqProtocolPlugin);
+
         qc::build(app);
 
         clock::build(app);
@@ -182,7 +188,8 @@ impl Plugin for SeismonServerPlugin {
         app.cache_cvars::<Server, ServerVars>()
             .cache_cvars::<Server, PlayerVars>()
             .cache_cvars::<Server, PauseVars>()
-            .cache_cvars::<Server, VisVars>();
+            .cache_cvars::<Server, VisVars>()
+            .cache_cvars::<Server, NetVars>();
 
         app.init_resource::<ClientMessageQueue>()
             .add_systems(
@@ -213,7 +220,7 @@ impl Plugin for SeismonServerPlugin {
 
 /// [`ClientMessage`]s received since the last tick, as `(client_id, packet)`.
 #[derive(Resource, Default)]
-pub struct ClientMessageQueue(Vec<(usize, std::sync::Arc<[u8]>)>);
+pub struct ClientMessageQueue(Vec<(usize, ClientPayload)>);
 
 impl ClientMessageQueue {
     pub fn clear(&mut self) {
@@ -671,6 +678,52 @@ struct VisVars {
     no_vis: u8,
 }
 
+/// Cvars controlling the network protocol.
+#[derive(Copy, Clone, Deserialize)]
+struct NetVars {
+    /// If nonzero, messages to clients in the same process aren't encoded.
+    #[serde(rename(deserialize = "sv_skipprotocol"))]
+    skip_protocol: u8,
+}
+
+/// The protocol used when no level is running, or `sv_protocol` is invalid.
+pub const DEFAULT_PROTOCOL: &dyn NetProtocol = &FITZQUAKE;
+
+/// The protocol of the current level, or [`DEFAULT_PROTOCOL`] if there is none.
+fn current_protocol(world: &World) -> &'static dyn NetProtocol {
+    world.get_resource::<LevelState>().map_or(DEFAULT_PROTOCOL, |level| level.protocol)
+}
+
+/// Whether `server` skips encoding messages for clients in the same process (`sv_skipprotocol`).
+///
+/// Every client is in the same process for now, as there's no way for remote clients to connect.
+fn skip_protocol(world: &World, server: Entity) -> bool {
+    cached_cvars::<NetVars>(world, server).is_ok_and(|vars| vars.skip_protocol != 0)
+}
+
+/// The payload of a message from `server` to a client.
+fn server_payload(world: &World, server: Entity, buf: ServerMessageBuf) -> ServerPayload {
+    ServerPayload::new(current_protocol(world), buf, skip_protocol(world, server))
+}
+
+/// The protocol for a new level on `server`, chosen by `sv_protocol`.
+fn level_protocol(world: &World, server: Entity) -> &'static dyn NetProtocol {
+    let id = server_registry(world, server).read_cvar::<String>("sv_protocol").unwrap_or_default();
+    let protocol = world.get_resource::<NetProtocols>().and_then(|protocols| protocols.get(&id));
+
+    protocol.unwrap_or_else(|| {
+        let known = world
+            .get_resource::<NetProtocols>()
+            .map(|protocols| protocols.iter().map(|p| p.id()).collect::<Vec<_>>().join(", "))
+            .unwrap_or_default();
+        error!(
+            "Unknown protocol \"{id}\" (known protocols: {known}), using {}",
+            DEFAULT_PROTOCOL.id()
+        );
+        DEFAULT_PROTOCOL
+    })
+}
+
 /// Reads `T` from the cvars of `server`, from its [`CvarCache`] if it has one.
 fn cached_cvars<T>(world: &World, server: Entity) -> Result<T, ConsoleError>
 where
@@ -721,22 +774,25 @@ pub struct LevelState {
     /// The path of the map, e.g. `maps/e1m1.bsp`.
     map_path: String,
 
+    /// The protocol that clients are sent messages in. Fixed for the level, like `sv.protocol`.
+    protocol: &'static dyn NetProtocol,
+
     sound_precache: Precache,
     model_precache: Precache,
-    /// One entry per lightstyle, sized by [`max_lightstyles`] when the level is created.
+    /// One entry per lightstyle, up to the protocol's `max_lightstyles`.
     lightstyles: Vec<QcString>,
 
     /// Amount of time the current level has been active.
     time: Duration,
 
     /// Reliable messages sent to one client.
-    frame_client_messages: HashMap<Entity, Vec<u8>>,
+    frame_client_messages: HashMap<Entity, ServerMessageBuf>,
 
     /// Unreliable messages sent to all clients with the next snapshot.
-    broadcast: Vec<u8>,
+    broadcast: ServerMessageBuf,
 
-    /// Persistent bytestring to append to the message sent to clients on sign-on.
-    init: Vec<u8>,
+    /// Persistent messages to append to the message sent to clients on sign-on.
+    init: ServerMessageBuf,
 
     /// The maximum number of clients. Client entities are `1..=max_clients`.
     max_clients: usize,
@@ -764,9 +820,16 @@ pub struct LevelState {
 }
 
 impl LevelState {
-    pub fn new(map_path: &str, max_clients: usize, models: &[world::model::Model]) -> LevelState {
-        let sound_precache = Precache::new();
-        let mut model_precache = Precache::new();
+    pub fn new(
+        map_path: &str,
+        max_clients: usize,
+        models: &[world::model::Model],
+        protocol: &'static dyn NetProtocol,
+    ) -> LevelState {
+        // Index 0 is reserved for "none".
+        let limits = protocol.limits();
+        let sound_precache = Precache::new(limits.max_sounds - 1);
+        let mut model_precache = Precache::new(limits.max_models - 1);
 
         if let Err(e) = model_precache.precache(map_path) {
             error!("{e}");
@@ -783,6 +846,7 @@ impl LevelState {
 
         LevelState {
             map_path: map_path.to_owned(),
+            protocol,
             sound_precache,
             model_precache,
             frame_client_messages: default(),
@@ -796,6 +860,11 @@ impl LevelState {
             check_pvs: default(),
             changelevel_issued: false,
         }
+    }
+
+    /// The protocol that clients are sent messages in.
+    pub fn protocol(&self) -> &'static dyn NetProtocol {
+        self.protocol
     }
 
     pub fn sound_id(&self, name: QcString) -> Option<usize> {
@@ -1028,8 +1097,15 @@ impl<'w> ServerCtx<'w> {
     }
 
     /// Allocates a new entity in the lowest free edict slot, with every field zero.
+    ///
+    /// Fails if every edict that the level's protocol can address is taken, like `ED_Alloc`.
     pub fn alloc_uninitialized(&mut self) -> Result<Entity, ServerError> {
-        let edict = self.world.resource_mut::<EdictTable>().vacant_slot();
+        let max_edicts = self.level().protocol().limits().max_edicts;
+        let edict = self
+            .world
+            .resource_mut::<EdictTable>()
+            .vacant_slot(max_edicts)
+            .ok_or(world::EntityError::NoVacantSlots)?;
         Ok(self.spawn_in_slot(edict))
     }
 
@@ -1068,7 +1144,7 @@ impl<'w> ServerCtx<'w> {
     /// Returns the buffer of reliable messages for the client controlling `entity`.
     ///
     /// Returns `None` if `entity` isn't a client entity.
-    fn client_message(&mut self, entity: Entity) -> Option<Mut<'_, Vec<u8>>> {
+    fn client_message(&mut self, entity: Entity) -> Option<Mut<'_, ServerMessageBuf>> {
         if !self.is_client_entity(entity) {
             return None;
         }
@@ -1088,7 +1164,11 @@ impl<'w> ServerCtx<'w> {
     }
 
     /// Writes `Damage` if QuakeC has recorded any damage taken by `ent_id` since the last call.
-    fn write_damage(&mut self, ent_id: Entity, packet: &mut Vec<u8>) -> Result<(), ServerError> {
+    fn write_damage(
+        &mut self,
+        ent_id: Entity,
+        packet: &mut ServerMessageBuf,
+    ) -> Result<(), ServerError> {
         let ai = self.ai(ent_id)?;
         let (take, save, inflictor) = (ai.dmg_take, ai.dmg_save, ai.dmg_inflictor);
         if take == 0. && save == 0. {
@@ -1100,7 +1180,7 @@ impl<'w> ServerCtx<'w> {
             .phys(inflictor)
             .map_or(Vec3::ZERO, |phys| phys.origin + 0.5 * (phys.mins + phys.maxs));
 
-        ServerCmd::Damage { armor: save as _, blood: take as _, source }.serialize(packet)?;
+        packet.push(ServerCmd::Damage { armor: save as _, blood: take as _, source });
 
         let mut ai = self.ai_mut(ent_id)?;
         ai.dmg_take = 0.;
@@ -1114,13 +1194,13 @@ impl<'w> ServerCtx<'w> {
     fn write_client_data(
         &mut self,
         ent_id: Entity,
-        packet: &mut Vec<u8>,
+        packet: &mut ServerMessageBuf,
     ) -> Result<(), ServerError> {
         self.write_damage(ent_id, packet)?;
 
         if self.player(ent_id)?.fixangle != 0. {
-            ServerCmd::SetAngle { angles: self.phys(ent_id)?.angles.to_array().into() }
-                .serialize(packet)?;
+            packet
+                .push(ServerCmd::SetAngle { angles: self.phys(ent_id)?.angles.to_array().into() });
             self.player_mut(ent_id)?.fixangle = 0.;
         }
 
@@ -1150,9 +1230,9 @@ impl<'w> ServerCtx<'w> {
             self.level().model_id(weapon_name).map(|m| m as _)
         };
 
-        use crate::common::net::{ItemFlags, PlayerData};
+        use crate::common::net::{DEFAULT_ALPHA, ItemFlags, PlayerData};
 
-        ServerCmd::PlayerData(PlayerData {
+        packet.push(ServerCmd::PlayerData(PlayerData {
             on_ground,
             in_water: water_level >= 2.,
             view_height: Some(view_ofs.z),
@@ -1167,16 +1247,16 @@ impl<'w> ServerCtx<'w> {
             weapon_frame: Some(weapon_frame as _),
             armor: Some(armor as _),
             weapon_model_id,
-            // Truncating, like vanilla's `MSG_WriteShort`.
-            health: health as i16,
+            health: health as _,
             ammo: ammo as _,
             ammo_shells: ammo_shells as _,
             ammo_nails: ammo_nails as _,
             ammo_rockets: ammo_rockets as _,
             ammo_cells: ammo_cells as _,
             active_weapon: active_weapon as _,
-        })
-        .serialize(packet)?;
+            // TODO: FitzQuake's weapon alpha, from the player's `alpha` field.
+            weapon_alpha: DEFAULT_ALPHA,
+        }));
 
         Ok(())
     }
@@ -1252,8 +1332,9 @@ impl ServerCtx<'_> {
             bail!("No such client {}", slot);
         }
 
-        ServerCmd::UpdateName { player_id: slot as _, new_name: name.clone() }
-            .serialize(&mut self.level_mut().broadcast)?;
+        self.level_mut()
+            .broadcast
+            .push(ServerCmd::UpdateName { player_id: slot as _, new_name: name.clone() });
 
         if let Some(mut client) = self.client_mut(slot) {
             client.name = name;
@@ -1342,7 +1423,7 @@ impl ServerCtx<'_> {
         client_id: usize,
         name: &str,
         args: &[String],
-        out_packet: &mut Vec<u8>,
+        out_packet: &mut ServerMessageBuf,
     ) -> anyhow::Result<()> {
         // Like Quake, ignore any extra arguments.
         let warn_extra_args = |expected: usize| {
@@ -1357,7 +1438,7 @@ impl ServerCtx<'_> {
 
                 self.clientcmd_prespawn(client_id)?;
 
-                ServerCmd::SignOnStage { stage: SignOnStage::ClientInfo }.serialize(out_packet)?;
+                out_packet.push(ServerCmd::SignOnStage { stage: SignOnStage::ClientInfo });
             }
             "name" => {
                 warn_extra_args(1);
@@ -1380,7 +1461,7 @@ impl ServerCtx<'_> {
             "spawn" => {
                 self.clientcmd_spawn(client_id)?;
 
-                ServerCmd::SignOnStage { stage: SignOnStage::Begin }.serialize(out_packet)?;
+                out_packet.push(ServerCmd::SignOnStage { stage: SignOnStage::Begin });
             }
             "begin" => {
                 warn_extra_args(0);
@@ -1401,7 +1482,7 @@ impl ServerCtx<'_> {
                     (ClientStat::FoundSecrets, globals.found_secrets),
                     (ClientStat::KilledMonsters, globals.killed_monsters),
                 ] {
-                    ServerCmd::UpdateStat { stat, value: value as i32 }.serialize(out_packet)?;
+                    out_packet.push(ServerCmd::UpdateStat { stat, value: value as i32 });
                 }
 
                 // Like `Host_Spawn_f`, always tell the client where to look: it resets its view
@@ -1409,13 +1490,11 @@ impl ServerCtx<'_> {
                 // sets `fixangle`). Roll is never sent, as a save can catch the player mid-roll
                 // and nothing would correct it.
                 let angles = self.phys(client_ent)?.angles;
-                ServerCmd::SetAngle {
+                out_packet.push(ServerCmd::SetAngle {
                     angles: QAngles { pitch_deg: angles.x, yaw_deg: angles.y, roll_deg: 0. },
-                }
-                .serialize(out_packet)?;
-                ServerCmd::SetView { ent_id: self.edict(client_ent)? as _ }
-                    .serialize(out_packet)?;
-                ServerCmd::SignOnStage { stage: SignOnStage::Done }.serialize(out_packet)?;
+                });
+                out_packet.push(ServerCmd::SetView { ent_id: self.edict(client_ent)? as _ });
+                out_packet.push(ServerCmd::SignOnStage { stage: SignOnStage::Done });
             }
             _ => unreachable!("Only sign-on commands are handled here, see `is_sign_on_cmd`"),
         }
@@ -1495,12 +1574,12 @@ fn is_sign_on_cmd(name: &str) -> bool {
 pub mod systems {
     use std::sync::Arc;
 
-    use bevy::asset::LoadState;
+    use bevy::{asset::LoadState, ecs::system::SystemState};
     use bevy_mod_scripting_qcvm::{QcEntity, QcWorldspawn};
 
     use crate::{
         common::{
-            net::{self, ClientCmd, ClientMessage, GameType, ServerMessage, SignOnStage},
+            net::{ClientCmd, ClientMessage, GameType, ServerMessage, SignOnStage},
             script::{self, ScriptSchema},
         },
         server::{
@@ -1521,96 +1600,109 @@ pub mod systems {
         mut messages: MessageReader<ClientMessage>,
         mut queue: ResMut<ClientMessageQueue>,
     ) {
-        queue.0.extend(messages.read().map(|msg| (msg.client_id, msg.packet.clone())));
+        queue.0.extend(messages.read().map(|msg| (msg.client_id, msg.payload.clone())));
     }
 
     pub fn recv_client_messages(world: &mut World) {
         let messages = std::mem::take(&mut world.resource_mut::<ClientMessageQueue>().0);
 
-        let mut out_packet = Vec::new();
-        for (client_id, packet) in messages {
-            let mut packet = &packet[..];
-            loop {
-                match ClientCmd::deserialize(&mut packet) {
-                    Ok(Some(cmd)) => match cmd {
-                        ClientCmd::StringCmd { cmd } => {
-                            let Ok(cmds) = Cmd::parse_many(&cmd) else {
+        let protocol = current_protocol(world);
+        let skip_protocol = world
+            .get_resource::<Session>()
+            .is_some_and(|session| skip_protocol(world, session.server));
+
+        let mut out_packet = ServerMessageBuf::new();
+        for (client_id, payload) in messages {
+            for cmd in payload.decode(protocol, skip_protocol) {
+                match cmd {
+                    ClientCmd::StringCmd { cmd } => {
+                        let Ok(cmds) = Cmd::parse_many(&cmd) else {
+                            continue;
+                        };
+                        for cmd in cmds {
+                            let cmd = cmd.into_owned();
+                            let Cmd(CmdName { name, trigger }, args) = &cmd;
+
+                            if !world.contains_resource::<Session>() {
+                                if !is_sign_on_cmd(name) {
+                                    warn!("Unhandled client command: {name}");
+                                }
+                                continue;
+                            }
+
+                            if trigger.is_none() && is_sign_on_cmd(name) {
+                                // Client input must never crash the server: log and carry on.
+                                if let Err(e) = ServerCtx::new(world).handle_string_cmd(
+                                    client_id,
+                                    name,
+                                    args,
+                                    &mut out_packet,
+                                ) {
+                                    warn!("client {client_id}: `{name}` failed: {e:#}");
+                                }
+                                continue;
+                            }
+
+                            // Everything else runs on the server's registry, with the client
+                            // as the caller so that the output goes back to it.
+                            let Some(client) = ServerCtx::new(world).client_entity(client_id)
+                            else {
+                                warn!("client {client_id}: `{name}` sent before signing on");
                                 continue;
                             };
-                            for cmd in cmds {
-                                let cmd = cmd.into_owned();
-                                let Cmd(CmdName { name, trigger }, args) = &cmd;
-
-                                if !world.contains_resource::<Session>() {
-                                    if !is_sign_on_cmd(name) {
-                                        warn!("Unhandled client command: {name}");
-                                    }
-                                    continue;
-                                }
-
-                                if trigger.is_none() && is_sign_on_cmd(name) {
-                                    // Client input must never crash the server: log and carry on.
-                                    if let Err(e) = ServerCtx::new(world).handle_string_cmd(
-                                        client_id,
-                                        name,
-                                        args,
-                                        &mut out_packet,
-                                    ) {
-                                        warn!("client {client_id}: `{name}` failed: {e:#}");
-                                    }
-                                    continue;
-                                }
-
-                                // Everything else runs on the server's registry, with the client
-                                // as the caller so that the output goes back to it.
-                                let Some(client) = ServerCtx::new(world).client_entity(client_id)
-                                else {
-                                    warn!("client {client_id}: `{name}` sent before signing on");
-                                    continue;
-                                };
-                                world.trigger(RunCmd::new(client, cmd));
-                            }
+                            world.trigger(RunCmd::new(client, cmd));
                         }
-                        cmd @ ClientCmd::Move { .. } => {
-                            if !world.contains_resource::<Session>() {
-                                continue;
-                            }
-
-                            if let Err(e) = ServerCtx::new(world).handle_move(client_id, &cmd) {
-                                warn!("client {client_id}: move failed: {e}");
-                            }
-                        }
-                        other => {
-                            warn!("TODO: Unimplemented command {:?}", other);
-                        }
-                    },
-                    Ok(None) => break,
-                    Err(e) => {
-                        error!("{}", e);
-                        break;
                     }
-                };
+                    cmd @ ClientCmd::Move { .. } => {
+                        if !world.contains_resource::<Session>() {
+                            continue;
+                        }
+
+                        if let Err(e) = ServerCtx::new(world).handle_move(client_id, &cmd) {
+                            warn!("client {client_id}: move failed: {e}");
+                        }
+                    }
+                    other => {
+                        warn!("TODO: Unimplemented command {:?}", other);
+                    }
+                }
             }
         }
 
-        if !out_packet.is_empty() {
+        if !out_packet.is_empty()
+            && let Some(session) = world.get_resource::<Session>()
+        {
             // TODO: Should not hard-code client id 0: replies should go to the client that sent
             //       the command (needs multi-client support).
-            world.write_message(ServerMessage { client_id: 0, packet: out_packet.into() });
+            let payload = server_payload(world, session.server, out_packet);
+            world.write_message(ServerMessage {
+                client_id: 0,
+                kind: MessageKind::Reliable,
+                payload,
+            });
         }
     }
 
     /// Sends the output of commands to whoever ran them: a client that sent the command gets it as
     /// a `print`, like `SV_ClientPrintf`, and the server's own console output goes to its host.
+    #[expect(clippy::type_complexity, reason = "Factoring out `SystemState`s is too messy")]
     pub fn server_talkback(
-        mut outputs: MessageReader<CommandOutput>,
-        mut prints: MessageReader<ConsolePrint>,
-        mut unhandled: MessageReader<UnhandledCmd>,
-        clients: Query<&Client>,
-        servers: Query<(), With<Server>>,
-        mut server_messages: MessageWriter<ServerMessage>,
-        mut server_events: MessageWriter<ServerEvent>,
+        world: &mut World,
+        state: &mut SystemState<(
+            MessageReader<CommandOutput>,
+            MessageReader<ConsolePrint>,
+            MessageReader<UnhandledCmd>,
+            Query<(&Client, &ChildOf)>,
+            Query<(), With<Server>>,
+            MessageWriter<ServerEvent>,
+        )>,
     ) {
+        let Ok((mut outputs, mut prints, mut unhandled, clients, servers, mut server_events)) =
+            state.get_mut(world)
+        else {
+            return;
+        };
+
         let outputs = outputs
             .read()
             .map(|out| {
@@ -1624,18 +1716,18 @@ pub mod systems {
                 (*caller, QString::from(text), OutputType::Console)
             }));
 
+        let mut client_prints = Vec::new();
         for (caller, text, ty) in outputs {
-            if let Ok(client) = clients.get(caller) {
-                let mut packet = Vec::new();
-                if let Err(e) = (ServerCmd::Print { text }).serialize(&mut packet) {
-                    warn!("Failed to send command output to client {}: {e}", client.slot);
-                    continue;
-                }
-                server_messages
-                    .write(ServerMessage { client_id: client.slot, packet: packet.into() });
+            if let Ok((client, child_of)) = clients.get(caller) {
+                client_prints.push((child_of.parent(), client.slot, text));
             } else if servers.contains(caller) {
                 server_events.write(ServerEvent::ConsoleOutput { server: caller, text, ty });
             }
+        }
+
+        for (server, client_id, text) in client_prints {
+            let payload = server_payload(world, server, ServerCmd::Print { text }.into());
+            world.write_message(ServerMessage { client_id, kind: MessageKind::Reliable, payload });
         }
     }
 
@@ -1757,6 +1849,7 @@ pub mod systems {
             qc_entity_component,
             qc_worldspawn_component,
         });
+        let protocol = level_protocol(world, server);
         {
             // Quake sets either `coop` or `deathmatch`, not both.
             let registry = server_registry(world, server);
@@ -1780,7 +1873,7 @@ pub mod systems {
             globals.deathmatch = deathmatch;
         }
 
-        world.insert_resource(LevelState::new(&pending.map_name, MAX_CLIENTS, &models));
+        world.insert_resource(LevelState::new(&pending.map_name, MAX_CLIENTS, &models, protocol));
 
         // generate world entity
         let world_model_name = QcString::from(pending.map_name.as_str());
@@ -1859,10 +1952,9 @@ pub mod systems {
         let session = world.resource::<Session>();
         let level = world.resource::<LevelState>();
 
-        let mut packet = Vec::new();
+        let mut packet = ServerMessageBuf::new();
 
-        ServerCmd::ServerInfo {
-            protocol_version: net::PROTOCOL_VERSION as _,
+        packet.push(ServerCmd::ServerInfo {
             max_clients: session.max_clients() as _,
             game_type,
             message: level_title,
@@ -1876,24 +1968,23 @@ pub mod systems {
                 .iter()
                 .filter_map(|s| s.to_string_lossy().map(|s| s.into_owned()))
                 .collect(),
-        }
-        .serialize(&mut packet)?;
+        });
 
-        // Style IDs are a `u8` on the wire, so styles past 255 can never be sent.
-        for (id, style) in (0..=u8::MAX).zip(level.lightstyles.iter()) {
+        let max_lightstyles = level.protocol.limits().max_lightstyles;
+        for (id, style) in level.lightstyles.iter().enumerate().take(max_lightstyles) {
             if let Some(bytes) = style.as_bytes()
                 && !bytes.is_empty()
             {
-                ServerCmd::LightStyle { id, value: bytes.to_vec().into() }
-                    .serialize(&mut packet)?;
+                packet.push(ServerCmd::LightStyle { id: id as _, value: bytes.to_vec().into() });
             }
         }
 
-        ServerCmd::SignOnStage { stage: SignOnStage::Prespawn }.serialize(&mut packet)?;
+        packet.push(ServerCmd::SignOnStage { stage: SignOnStage::Prespawn });
 
-        packet.extend_from_slice(&level.init);
+        packet.append(&level.init);
 
-        world.write_message(ServerMessage { client_id: 0, packet: packet.into() });
+        let payload = server_payload(world, session.server, packet);
+        world.write_message(ServerMessage { client_id: 0, kind: MessageKind::Reliable, payload });
 
         Ok(())
     }
@@ -1902,7 +1993,6 @@ pub mod systems {
         world: &mut World,
         // Kept between updates so that their allocations are reused.
         mut entity_cache: Local<Vec<(u16, Entity)>>,
-        mut packet: Local<Vec<u8>>,
         mut spare_baseline: Local<Box<BitSet>>,
         mut pvs: Local<bitvec::vec::BitVec>,
     ) {
@@ -1946,6 +2036,8 @@ pub mod systems {
             return;
         }
 
+        let server = world.resource::<Session>().server;
+
         // Slots which were freed or reused since the last update need a fresh baseline.
         let recycled = world.resource_mut::<EdictTable>().take_recycled().collect::<Vec<_>>();
         // TODO: Stop hardcoding `8` for max players
@@ -1964,8 +2056,6 @@ pub mod systems {
         }
 
         for (client_id, client) in clients {
-            packet.clear();
-
             // The set is swapped with the spare one while it's updated, and swapped back once
             // the client has been written to.
             let client_entity = {
@@ -1983,11 +2073,10 @@ pub mod systems {
             let mut ctx = ServerCtx::new(world);
 
             // Reliable messages are kept until they are sent.
-            if let Some(messages) = ctx.level_mut().frame_client_messages.remove(&client_entity) {
-                packet.extend_from_slice(&messages);
-            }
+            let mut packet =
+                ctx.level_mut().frame_client_messages.remove(&client_entity).unwrap_or_default();
 
-            ServerCmd::Time { time: duration_to_f32(ctx.time()) }.serialize(&mut *packet).unwrap();
+            packet.push(ServerCmd::Time { time: duration_to_f32(ctx.time()) });
 
             entity_cache.clear();
             entity_cache.extend(
@@ -2001,7 +2090,7 @@ pub mod systems {
                 if ctx.is_networked(entity)
                     && let Some(state) = ctx.entity_state(entity)
                 {
-                    state.spawn_baseline(edict as _).serialize(&mut *packet).unwrap();
+                    packet.push(state.spawn_baseline(edict as _));
                     // TODO: This is leftover from when we had `new_entities`, we need to
                     // reimplement it properly since this will break if we have multiple clients.
                     if let Some(mut baseline) = ctx.world.get_mut::<qc::fields::Baseline>(entity) {
@@ -2060,7 +2149,7 @@ pub mod systems {
 
                 // We send a `FastUpdate` even if the update is empty, as the client hides any
                 // entity that isn't in a frame.
-                ServerCmd::FastUpdate(update).serialize(&mut *packet).unwrap();
+                packet.push(ServerCmd::FastUpdate(update));
             }
 
             if ctx.exists(client_entity)
@@ -2071,7 +2160,8 @@ pub mod systems {
 
             // We add broadcast packets at the end to ensure that entities can spawn before
             // broadcasted events related to those entities
-            packet.extend_from_slice(&ctx.level().broadcast);
+            let broadcast = &ctx.level().broadcast;
+            packet.append(broadcast);
 
             if let Some(mut client) = world.get_mut::<Client>(client)
                 && let ClientSlotState::Active(active) = &mut client.state
@@ -2079,7 +2169,12 @@ pub mod systems {
                 std::mem::swap(&mut active.sent_baseline, &mut *spare_baseline);
             }
 
-            world.write_message(ServerMessage { client_id, packet: packet.as_slice().into() });
+            let payload = server_payload(world, server, packet);
+            world.write_message(ServerMessage {
+                client_id,
+                kind: MessageKind::Unreliable,
+                payload,
+            });
         }
 
         // Every client has been sent these now.
@@ -2208,13 +2303,14 @@ mod tests {
         ai.dmg_inflictor = inflictor;
 
         let mut ctx = ServerCtx::new(&mut world);
-        let mut packet = Vec::new();
+        let mut packet = ServerMessageBuf::new();
         ctx.write_damage(player, &mut packet).unwrap();
 
-        let mut expected = Vec::new();
-        ServerCmd::Damage { armor: 5, blood: 12, source: Vec3::new(10., 20., 38.) }
-            .serialize(&mut expected)
-            .unwrap();
+        let expected = ServerMessageBuf::from(ServerCmd::Damage {
+            armor: 5,
+            blood: 12,
+            source: Vec3::new(10., 20., 38.),
+        });
         assert_eq!(packet, expected);
 
         packet.clear();

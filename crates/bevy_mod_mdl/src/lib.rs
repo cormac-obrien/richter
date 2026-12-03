@@ -566,18 +566,18 @@ async fn load_mdl_as_scene(
 #[derive(Component, Reflect)]
 #[reflect(Component)]
 pub struct MdlSettings {
-    pub frame: u8,
-    pub skin: u8,
+    pub frame: u32,
+    pub skin: u32,
 }
 
 #[derive(Component, Reflect)]
 #[reflect(Component)]
 struct CalculatedMdlSettings {
-    pub frame: u8,
-    pub skin: u8,
+    pub frame: u32,
+    pub skin: u32,
     pub mdl: Handle<Mdl>,
-    cur_animation: u8,
-    cur_skin: u8,
+    cur_animation: u32,
+    cur_skin: u32,
 }
 
 /// Models which were spawned after their parent's settings last changed.

@@ -25,7 +25,7 @@ use crate::{
             ConsoleInput, ConsoleOutput, ConsolePrint, ConsoleText, SeismonConsoleCorePlugin,
             Timestamp, millis_i64,
         },
-        net::{ClientCmd, ClientMessage, MessageKind},
+        net::{ClientCmd, ClientMessage, ClientPayload, MessageKind},
     },
 };
 
@@ -682,10 +682,13 @@ mod systems {
 
 /// A message sending a console command to the server.
 pub fn string_cmd_message(cmd: &str) -> ClientMessage {
-    let mut bytes = vec![];
-    let _ = ClientCmd::StringCmd { cmd: cmd.to_owned().into() }.serialize(&mut bytes);
-
-    ClientMessage { client_id: 0, packet: bytes.into(), kind: MessageKind::Reliable }
+    ClientMessage {
+        client_id: 0,
+        kind: MessageKind::Reliable,
+        payload: ClientPayload::Structured(
+            [ClientCmd::StringCmd { cmd: cmd.to_owned().into() }].into(),
+        ),
+    }
 }
 
 #[cfg(test)]

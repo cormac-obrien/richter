@@ -1,6 +1,6 @@
 use std::{ops::Range, sync::Arc};
 
-use crate::common::net::{self, NetError};
+use crate::common::net::NetError;
 
 use arrayvec::ArrayVec;
 use bevy::{
@@ -20,8 +20,6 @@ pub enum DemoError {
     InvalidCdTrack,
     #[snafu(display("No such CD track: {track}"))]
     NoSuchCdTrack { track: i32 },
-    #[snafu(display("Message size ({size}) exceeds maximum allowed size {}", net::MAX_MESSAGE))]
-    MessageTooLong { size: u32 },
     #[snafu(context(false), display("Load error: {source}"))]
     Load { source: Arc<AssetLoadError> },
     #[snafu(context(false), display("IO error: {source}"))]

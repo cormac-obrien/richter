@@ -13,6 +13,7 @@ use crate::client::{
 
 use super::*;
 use crate::client::temp_entity::{BeamKey, TempEntityAssets, temp_entity_effects};
+use crate::common::net::EntityState;
 
 /// Everything the server message handlers need access to.
 #[derive(SystemParam)]
@@ -39,18 +40,12 @@ impl ServerMsgCtx<'_, '_> {
     /// so that the level can load.
     pub fn server_info(
         &mut self,
-        protocol_version: i32,
-        max_clients: u8,
+        max_clients: u32,
         game_type: net::GameType,
         message: QString,
         model_precache: Vec<String>,
         sound_precache: Vec<String>,
     ) -> Result<(), ClientError> {
-        // check protocol version
-        if protocol_version != net::PROTOCOL_VERSION as i32 {
-            UnrecognizedProtocolSnafu { version: protocol_version }.fail()?;
-        }
-
         // New level: reset the level stats (`cl.levelname` is the server's message) and leave
         // any intermission.
         *self.level_stats = LevelStats { level_name: message.clone(), ..default() };
@@ -74,7 +69,7 @@ impl ServerMsgCtx<'_, '_> {
         )?;
         state.max_clients = max_clients;
         state.deathmatch = game_type == net::GameType::Deathmatch;
-        state.players = vec![default(); usize::from(max_clients)];
+        state.players = vec![default(); max_clients as usize];
         self.conn.client_state = Some(state);
 
         self.commands.set_state_if_different(ClientGameState::Loading);
@@ -117,7 +112,7 @@ impl ServerMsgCtx<'_, '_> {
     }
 
     pub fn set_angle(&mut self, angles: QAngles) {
-        let is_demo = matches!(self.conn.target, ConnectionTarget::Demo(_));
+        let is_demo = matches!(self.conn.target, ConnectionTarget::Demo { .. });
         let msg_time = self.conn.last_msg_time.as_secs_f64();
 
         // Applied to the view entity's `Transform` by `apply_local_view_angles`.
@@ -132,7 +127,7 @@ impl ServerMsgCtx<'_, '_> {
         }
     }
 
-    pub fn set_view(&mut self, ent_id: u16) {
+    pub fn set_view(&mut self, ent_id: u32) {
         let Some(state) = self.conn.client_state.as_mut() else {
             return;
         };
@@ -210,11 +205,11 @@ impl ServerMsgCtx<'_, '_> {
 
     pub fn sound(
         &mut self,
-        volume: Option<u8>,
+        volume: Option<u32>,
         attenuation: Option<f32>,
-        entity_id: u16,
-        channel: i8,
-        sound_id: u8,
+        entity_id: u32,
+        channel: i32,
+        sound_id: u32,
         position: Vec3,
     ) {
         let Some(state) = self.conn.client_state.as_ref() else {
@@ -247,7 +242,7 @@ impl ServerMsgCtx<'_, '_> {
         }
     }
 
-    pub fn static_sound(&mut self, origin: Vec3, sound_id: u8, volume: u8, attenuation: u8) {
+    pub fn static_sound(&mut self, origin: Vec3, sound_id: u32, volume: u32, attenuation: u32) {
         if let Some(state) = self.conn.client_state.as_ref()
             && let Some(sound) = state.sounds.get(sound_id as usize)
         {
@@ -261,7 +256,7 @@ impl ServerMsgCtx<'_, '_> {
         }
     }
 
-    pub fn stop_sound(&mut self, entity_id: u16, channel: i8) {
+    pub fn stop_sound(&mut self, entity_id: u32, channel: i32) {
         if let Some(state) = self.conn.client_state.as_ref() {
             self.commands.write_message(MixerMessage::StopSound(StopSound {
                 entity: state
@@ -274,14 +269,14 @@ impl ServerMsgCtx<'_, '_> {
         }
     }
 
-    pub fn spawn_baseline(&mut self, ent_id: u16, baseline: EntityState) {
+    pub fn spawn_baseline(&mut self, ent_id: u32, baseline: EntityState) {
         let msg_time = self.conn.last_msg_time.as_secs_f64();
         if let Some(state) = self.conn.client_state.as_mut() {
             state.spawn_entities(self.commands.reborrow(), ent_id, baseline, msg_time);
         }
     }
 
-    pub fn spawn_static(&mut self, model_id: u8, origin: Vec3, angles: Vec3) {
+    pub fn spawn_static(&mut self, model_id: u32, origin: Vec3, angles: Vec3) {
         let Some(state) = self.conn.client_state.as_mut() else {
             return;
         };
@@ -296,15 +291,21 @@ impl ServerMsgCtx<'_, '_> {
             ChildOf(state.worldspawn),
         ));
 
-        if let Some(model) = state.loaded_model(model_id.into()) {
+        if let Some(model) = state.loaded_model(model_id as usize) {
             ent.insert(WorldAssetRoot(model.clone()));
         }
     }
 
     /// `svc_particle`.
-    pub fn particle(&mut self, origin: Vec3, direction: Vec3, count: u8, color: u8) {
-        self.commands
-            .write_message(ParticleEvent::from_particle_cmd(origin, direction, count, color));
+    pub fn particle(&mut self, origin: Vec3, direction: Vec3, count: u32, color: u32) {
+        self.commands.write_message(ParticleEvent::from_particle_cmd(
+            origin,
+            direction,
+            // `R_RunParticleEffect` treats 255 and up as an explosion.
+            count.min(u8::MAX as u32) as u8,
+            // A palette index.
+            color as u8,
+        ));
     }
 
     /// `svc_temp_entity`: particles, sounds and beams (but no dynamic lights).
@@ -315,8 +316,8 @@ impl ServerMsgCtx<'_, '_> {
         // The player's own beams (the lightning gun) start at the player, like `CL_UpdateTEnts`.
         let (key, follow) = match *temp_entity {
             net::TempEntity::Beam { entity_id, .. } => {
-                let follow = (state.view.map(i32::from) == Some(i32::from(entity_id)))
-                    .then(|| state.server_entity_to_client_entity.get(&(entity_id as u16)))
+                let follow = (state.view.map(i64::from) == Some(i64::from(entity_id)))
+                    .then(|| state.server_entity_to_client_entity.get(&(entity_id as u32)))
                     .flatten()
                     .copied();
                 (BeamKey::Server(entity_id), follow)
@@ -367,7 +368,7 @@ impl ServerMsgCtx<'_, '_> {
     }
 
     /// Replaces a lightstyle, like `svc_lightstyle`.
-    pub fn lightstyle(&mut self, id: u8, value: QString) -> Result<(), ClientError> {
+    pub fn lightstyle(&mut self, id: u32, value: QString) -> Result<(), ClientError> {
         let Some(state) = self.conn.client_state.as_mut() else {
             return Ok(());
         };
@@ -398,13 +399,13 @@ impl ServerMsgCtx<'_, '_> {
     /// Updates a player slot on the scoreboard with `update`, like `svc_updatename` etc.
     pub fn update_player_info(
         &mut self,
-        player_id: u8,
+        player_id: u32,
         update: impl FnOnce(&mut crate::client::state::PlayerInfo),
     ) {
         let Some(state) = self.conn.client_state.as_mut() else {
             return;
         };
-        match state.players.get_mut(usize::from(player_id)) {
+        match state.players.get_mut(player_id as usize) {
             Some(player) => update(player),
             None => warn!(
                 "Update for player {player_id}, but there are only {} slots",

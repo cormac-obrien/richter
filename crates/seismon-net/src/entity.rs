@@ -1,10 +1,7 @@
 //! Entity state, baselines and delta updates.
 
-use std::io::{self, Read, Write};
-
 use bevy_math::Vec3;
 use bitflags::bitflags;
-use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
 
 use super::*;
 
@@ -18,45 +15,53 @@ bitflags! {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+/// The alpha of an entity that doesn't set one.
+pub const DEFAULT_ALPHA: f32 = 1.0;
+/// The scale of an entity that doesn't set one.
+pub const DEFAULT_SCALE: f32 = 1.0;
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct EntityState {
     pub origin: Vec3,
     pub angles: Vec3,
-    pub model_id: u8,
-    pub frame_id: u8,
+    pub model_id: u32,
+    pub frame_id: u32,
 
     // TODO: more specific types for these
-    pub colormap: u8,
-    pub skin_id: u8,
+    pub colormap: u32,
+    pub skin_id: u32,
     pub effects: EntityEffects,
+    /// Opacity, from 0 (invisible) to 1 (opaque).
+    pub alpha: f32,
+    pub scale: f32,
+}
+
+impl Default for EntityState {
+    fn default() -> Self {
+        Self::uninitialized()
+    }
 }
 
 impl EntityState {
-    pub fn uninitialized() -> EntityState {
+    pub const fn uninitialized() -> EntityState {
         EntityState {
-            origin: Default::default(),
-            angles: Default::default(),
+            origin: Vec3::ZERO,
+            angles: Vec3::ZERO,
             model_id: 0,
             frame_id: 0,
             colormap: 0,
             skin_id: 0,
             effects: EntityEffects::empty(),
+            alpha: DEFAULT_ALPHA,
+            scale: DEFAULT_SCALE,
         }
     }
 
-    pub fn spawn_baseline(&self, ent_id: u16) -> ServerCmd {
-        ServerCmd::SpawnBaseline {
-            ent_id,
-            model_id: self.model_id as _,
-            frame_id: self.frame_id as _,
-            colormap: self.colormap,
-            skin_id: self.skin_id as _,
-            origin: self.origin,
-            angles: self.angles,
-        }
+    pub fn spawn_baseline(&self, ent_id: u32) -> ServerCmd {
+        ServerCmd::SpawnBaseline { ent_id, state: self.clone() }
     }
 
-    pub fn make_update(&self, ent_id: u16, baseline: &Self) -> EntityUpdate {
+    pub fn make_update(&self, ent_id: u32, baseline: &Self) -> EntityUpdate {
         EntityUpdate {
             ent_id,
             model_id: Some(self.model_id).filter(|v| *v != baseline.model_id),
@@ -70,7 +75,10 @@ impl EntityState {
             yaw: Some(self.angles.y).filter(|v| *v != baseline.angles.y),
             origin_z: Some(self.origin.z).filter(|v| *v != baseline.origin.z),
             roll: Some(self.angles.z).filter(|v| *v != baseline.angles.z),
-            // TODO: When should this be set?
+            alpha: Some(self.alpha).filter(|v| *v != baseline.alpha),
+            scale: Some(self.scale).filter(|v| *v != baseline.scale),
+            // TODO: When should these be set?
+            lerp_finish: None,
             no_lerp: false,
         }
     }
@@ -95,17 +103,19 @@ impl EntityState {
             colormap: update.colormap.unwrap_or(self.colormap),
             skin_id: update.skin_id.unwrap_or(self.skin_id),
             effects: update.effects.unwrap_or(self.effects),
+            alpha: update.alpha.unwrap_or(self.alpha),
+            scale: update.scale.unwrap_or(self.scale),
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct EntityUpdate {
-    pub ent_id: u16,
-    pub model_id: Option<u8>,
-    pub frame_id: Option<u8>,
-    pub colormap: Option<u8>,
-    pub skin_id: Option<u8>,
+    pub ent_id: u32,
+    pub model_id: Option<u32>,
+    pub frame_id: Option<u32>,
+    pub colormap: Option<u32>,
+    pub skin_id: Option<u32>,
     pub effects: Option<EntityEffects>,
     pub origin_x: Option<f32>,
     pub pitch: Option<f32>,
@@ -113,11 +123,15 @@ pub struct EntityUpdate {
     pub yaw: Option<f32>,
     pub origin_z: Option<f32>,
     pub roll: Option<f32>,
+    pub alpha: Option<f32>,
+    pub scale: Option<f32>,
+    /// How long, in seconds, until the entity finishes lerping to this state.
+    pub lerp_finish: Option<f32>,
     pub no_lerp: bool,
 }
 
 impl EntityUpdate {
-    pub const fn empty(ent_id: u16) -> Self {
+    pub const fn empty(ent_id: u32) -> Self {
         Self {
             ent_id,
             model_id: None,
@@ -131,174 +145,11 @@ impl EntityUpdate {
             yaw: None,
             origin_z: None,
             roll: None,
+            alpha: None,
+            scale: None,
+            lerp_finish: None,
             no_lerp: false,
         }
-    }
-
-    pub fn read<R>(reader: &mut R, update_flags: UpdateFlags) -> io::Result<Self>
-    where
-        R: Read,
-    {
-        let ent_id = if update_flags.contains(UpdateFlags::LONG_ENTITY) {
-            reader.read_u16::<LittleEndian>()?
-        } else {
-            reader.read_u8()? as u16
-        };
-
-        let model_id =
-            if update_flags.contains(UpdateFlags::MODEL) { Some(reader.read_u8()?) } else { None };
-
-        let frame_id =
-            if update_flags.contains(UpdateFlags::FRAME) { Some(reader.read_u8()?) } else { None };
-
-        let colormap = if update_flags.contains(UpdateFlags::COLORMAP) {
-            Some(reader.read_u8()?)
-        } else {
-            None
-        };
-
-        let skin_id =
-            if update_flags.contains(UpdateFlags::SKIN) { Some(reader.read_u8()?) } else { None };
-
-        let effects = if update_flags.contains(UpdateFlags::EFFECTS) {
-            let effects_bits = reader.read_u8()?;
-
-            Some(EntityEffects::from_bits(effects_bits).ok_or(io::ErrorKind::InvalidData)?)
-        } else {
-            None
-        };
-
-        let origin_x = if update_flags.contains(UpdateFlags::ORIGIN_X) {
-            Some(read_coord(reader)?)
-        } else {
-            None
-        };
-
-        let pitch = if update_flags.contains(UpdateFlags::PITCH) {
-            Some(read_angle(reader)?)
-        } else {
-            None
-        };
-
-        let origin_y = if update_flags.contains(UpdateFlags::ORIGIN_Y) {
-            Some(read_coord(reader)?)
-        } else {
-            None
-        };
-
-        let yaw =
-            if update_flags.contains(UpdateFlags::YAW) { Some(read_angle(reader)?) } else { None };
-
-        let origin_z = if update_flags.contains(UpdateFlags::ORIGIN_Z) {
-            Some(read_coord(reader)?)
-        } else {
-            None
-        };
-
-        let roll =
-            if update_flags.contains(UpdateFlags::ROLL) { Some(read_angle(reader)?) } else { None };
-
-        let no_lerp = update_flags.contains(UpdateFlags::NO_LERP);
-
-        Ok(Self {
-            ent_id,
-            model_id,
-            frame_id,
-            colormap,
-            skin_id,
-            effects,
-            origin_x,
-            pitch,
-            origin_y,
-            yaw,
-            origin_z,
-            roll,
-            no_lerp,
-        })
-    }
-
-    pub fn write<W>(&self, writer: &mut W) -> io::Result<()>
-    where
-        W: Write,
-    {
-        match u8::try_from(self.ent_id) {
-            Ok(byte_entity) => writer.write_u8(byte_entity)?,
-            Err(_) => writer.write_u16::<LittleEndian>(self.ent_id)?,
-        }
-
-        if let Some(model_id) = self.model_id {
-            writer.write_u8(model_id)?;
-        }
-        if let Some(frame_id) = self.frame_id {
-            writer.write_u8(frame_id)?;
-        }
-        if let Some(colormap) = self.colormap {
-            writer.write_u8(colormap)?;
-        }
-        if let Some(skin_id) = self.skin_id {
-            writer.write_u8(skin_id)?;
-        }
-        if let Some(effects) = self.effects {
-            writer.write_u8(effects.bits())?;
-        }
-        if let Some(origin_x) = self.origin_x {
-            write_coord(writer, origin_x)?;
-        }
-        if let Some(pitch) = self.pitch {
-            write_angle(writer, pitch)?;
-        }
-        if let Some(origin_y) = self.origin_y {
-            write_coord(writer, origin_y)?;
-        }
-        if let Some(yaw) = self.yaw {
-            write_angle(writer, yaw)?;
-        }
-        if let Some(origin_z) = self.origin_z {
-            write_coord(writer, origin_z)?;
-        }
-        if let Some(roll) = self.roll {
-            write_angle(writer, roll)?;
-        }
-
-        Ok(())
-    }
-
-    pub fn any(&self) -> bool {
-        self.flags().any_value()
-    }
-
-    pub fn long_entity(&self) -> bool {
-        u8::try_from(self.ent_id).is_err()
-    }
-
-    pub fn flags(&self) -> UpdateFlags {
-        let mut out = UpdateFlags::empty();
-
-        for (set, flag) in [
-            (self.long_entity(), UpdateFlags::LONG_ENTITY),
-            (self.model_id.is_some(), UpdateFlags::MODEL),
-            (self.frame_id.is_some(), UpdateFlags::FRAME),
-            (self.colormap.is_some(), UpdateFlags::COLORMAP),
-            (self.skin_id.is_some(), UpdateFlags::SKIN),
-            (self.effects.is_some(), UpdateFlags::EFFECTS),
-            (self.origin_x.is_some(), UpdateFlags::ORIGIN_X),
-            (self.pitch.is_some(), UpdateFlags::PITCH),
-            (self.origin_y.is_some(), UpdateFlags::ORIGIN_Y),
-            (self.yaw.is_some(), UpdateFlags::YAW),
-            (self.origin_z.is_some(), UpdateFlags::ORIGIN_Z),
-            (self.roll.is_some(), UpdateFlags::ROLL),
-            (self.no_lerp, UpdateFlags::NO_LERP),
-        ] {
-            if set {
-                out |= flag;
-            }
-        }
-
-        if out.bits() & !(u8::MAX as u16) != 0 {
-            out |= UpdateFlags::MORE_BITS;
-        }
-
-        out
     }
 }
 
@@ -315,40 +166,18 @@ pub struct PlayerData {
     pub punch_roll: Option<f32>,
     pub velocity_z: Option<f32>,
     pub items: ItemFlags,
-    pub weapon_frame: Option<u8>,
-    pub armor: Option<u8>,
-    pub weapon_model_id: Option<u8>,
-    pub health: i16,
-    pub ammo: u8,
-    pub ammo_shells: u8,
-    pub ammo_nails: u8,
-    pub ammo_rockets: u8,
-    pub ammo_cells: u8,
-    pub active_weapon: u8,
-}
-
-impl EntityUpdate {
-    /// Create an `EntityState` from this update, filling in any `None` values
-    /// from the specified baseline state.
-    pub fn to_entity_state(&self, baseline: &EntityState) -> EntityState {
-        EntityState {
-            origin: Vec3::new(
-                self.origin_x.unwrap_or(baseline.origin.x),
-                self.origin_y.unwrap_or(baseline.origin.y),
-                self.origin_z.unwrap_or(baseline.origin.z),
-            ),
-            angles: Vec3::new(
-                self.pitch.unwrap_or(baseline.angles[0]),
-                self.yaw.unwrap_or(baseline.angles[1]),
-                self.roll.unwrap_or(baseline.angles[2]),
-            ),
-            model_id: self.model_id.unwrap_or(baseline.model_id),
-            frame_id: self.frame_id.unwrap_or(baseline.frame_id),
-            skin_id: self.skin_id.unwrap_or(baseline.skin_id),
-            effects: self.effects.unwrap_or(baseline.effects),
-            colormap: self.colormap.unwrap_or(baseline.colormap),
-        }
-    }
+    pub weapon_frame: Option<u32>,
+    pub armor: Option<u32>,
+    pub weapon_model_id: Option<u32>,
+    pub health: i32,
+    pub ammo: u32,
+    pub ammo_shells: u32,
+    pub ammo_nails: u32,
+    pub ammo_rockets: u32,
+    pub ammo_cells: u32,
+    pub active_weapon: u32,
+    /// Opacity of the view model, from 0 (invisible) to 1 (opaque).
+    pub weapon_alpha: f32,
 }
 
 #[cfg(test)]
@@ -361,10 +190,8 @@ mod tests {
             origin: Vec3::new(544.0, 288.0, 32.0),
             angles: Vec3::new(0.0, 90.0, 0.0),
             model_id: 1,
-            frame_id: 0,
             colormap: 1,
-            skin_id: 0,
-            effects: EntityEffects::empty(),
+            ..EntityState::uninitialized()
         };
         // Shares x, pitch, roll, model, colormap and skin with the baseline.
         let state = EntityState {
@@ -372,11 +199,13 @@ mod tests {
             angles: Vec3::new(0.0, 180.0, 0.0),
             frame_id: 12,
             effects: EntityEffects::MUZZLE_FLASH,
+            alpha: 0.5,
             ..baseline.clone()
         };
 
         let update = state.make_update(1, &baseline);
         assert_eq!(update.origin_x, None);
+        assert_eq!(update.scale, None);
         assert_eq!(baseline.apply_update(&update), state);
     }
 
@@ -390,6 +219,8 @@ mod tests {
             colormap: 2,
             skin_id: 1,
             effects: EntityEffects::DIM_LIGHT,
+            alpha: 0.25,
+            scale: 2.0,
         };
 
         assert_eq!(baseline.apply_update(&EntityUpdate::empty(7)), baseline);

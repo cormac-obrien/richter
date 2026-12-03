@@ -32,7 +32,7 @@ pub struct ViewEffects {
     pub velocity: Vec3,
     /// Weapon-fire kick from the server (`punchangle`).
     pub punch_angles: QAngles,
-    pub health: i16,
+    pub health: i32,
     /// Damage kick roll in degrees at full strength.
     pub dmg_roll: f32,
     /// Damage kick pitch in degrees at full strength.
@@ -72,7 +72,7 @@ const FACE_ANIM_SECS: f32 = 0.2;
 
 /// Port of `V_ParseDamage`: flash the screen and start a damage kick away from `source`.
 pub fn handle_damage(
-    In((armor, blood, source)): In<(u8, u8, Vec3)>,
+    In((armor, blood, source)): In<(u32, u32, Vec3)>,
     mut commands: Commands,
     conn: Res<Connection>,
     client: Single<(&Registry, &CvarCache<KickVars>), With<ClientRoot>>,
@@ -123,7 +123,7 @@ fn damage_count(armor: f32, blood: f32) -> f32 {
 }
 
 /// Returns the damage flash after taking damage, given the `current` one.
-pub fn damage_flash(armor: u8, blood: u8, current: ColorShift<Damage>) -> ColorShift<Damage> {
+pub fn damage_flash(armor: u32, blood: u32, current: ColorShift<Damage>) -> ColorShift<Damage> {
     let color = if armor > blood {
         [200, 100, 100]
     } else if armor > 0 {
@@ -132,7 +132,7 @@ pub fn damage_flash(armor: u8, blood: u8, current: ColorShift<Damage>) -> ColorS
         [255, 0, 0]
     };
     // Successive hits accumulate, up to a limit.
-    let percent = current.amount * 255. + 3. * damage_count(armor.into(), blood.into());
+    let percent = current.amount * 255. + 3. * damage_count(armor as f32, blood as f32);
 
     ColorShift::new(color, percent.min(150.)).with_decay(150.)
 }

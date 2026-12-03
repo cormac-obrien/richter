@@ -18,7 +18,7 @@ use num::FromPrimitive as _;
 use seismon_utils::QString;
 
 use crate::{
-    common::net::{ServerCmd, write_angle_byte},
+    common::net::{EntityState, NetProtocol, ServerCmd, ServerMessageBuf},
     common::qc::{
         SsqcBuiltins,
         core_builtins::{core_builtins, local_cmd},
@@ -132,7 +132,7 @@ pub fn register(world: &mut World) {
                 return Err(ServerError::with_msg(format!("stuffcmd: {entity} is not a client")));
             };
 
-            ServerCmd::StuffText { text }.serialize(&mut *dest)?;
+            dest.push(ServerCmd::StuffText { text });
 
             Ok(())
         })
@@ -153,7 +153,7 @@ pub fn register(world: &mut World) {
                     return Ok(());
                 };
 
-                ServerCmd::Print { text }.serialize(&mut *dest)?;
+                dest.push(ServerCmd::Print { text });
 
                 Ok(())
             })
@@ -184,13 +184,12 @@ pub fn register(world: &mut World) {
     .register("aim", |_e: Ent, _speed: f32| with_ctx(|ctx| Ok(ctx.globals().v_forward.to_array())))
     .register("particle", |origin: Vec3Arg, direction: Vec3Arg, color: f32, count: f32| {
         with_ctx(|ctx| {
-            ServerCmd::Particle {
+            ctx.level_mut().broadcast.push(ServerCmd::Particle {
                 origin: origin.into(),
                 direction: direction.into(),
                 color: color as _,
                 count: count as _,
-            }
-            .serialize(&mut ctx.level_mut().broadcast)?;
+            });
             Ok(())
         })
     })
@@ -201,28 +200,35 @@ pub fn register(world: &mut World) {
         })
     })
     .register("WriteByte", |to: f32, value: f32| {
-        write(to, |dest| Ok(dest.write_u8(value as i32 as u8)?))
+        write(to, |dest, _| Ok(dest.raw().write_u8(value as i32 as u8)?))
     })
     .register("WriteChar", |to: f32, value: f32| {
-        write(to, |dest| Ok(dest.write_i8(value as i32 as i8)?))
+        write(to, |dest, _| Ok(dest.raw().write_i8(value as i32 as i8)?))
     })
     .register("WriteShort", |to: f32, value: f32| {
-        write(to, |dest| Ok(dest.write_i16::<LittleEndian>(value as i32 as i16)?))
+        write(to, |dest, _| Ok(dest.raw().write_i16::<LittleEndian>(value as i32 as i16)?))
     })
     .register("WriteLong", |to: f32, value: f32| {
-        write(to, |dest| Ok(dest.write_i32::<LittleEndian>(value as i32)?))
+        write(to, |dest, _| Ok(dest.raw().write_i32::<LittleEndian>(value as i32)?))
     })
     .register("WriteCoord", |to: f32, value: f32| {
-        write(to, |dest| Ok(dest.write_i16::<LittleEndian>((value * 8.) as i32 as i16)?))
+        write(to, |dest, protocol| {
+            dest.raw().write_coord(protocol, value);
+            Ok(())
+        })
     })
     .register("WriteAngle", |to: f32, value: f32| {
-        write(to, |dest| Ok(dest.write_u8(write_angle_byte(value))?))
+        write(to, |dest, protocol| {
+            dest.raw().write_angle(protocol, value);
+            Ok(())
+        })
     })
     .register("WriteString", |to: f32, s: S| {
         let bytes = string(&s).to_vec();
-        write(to, move |dest| {
-            dest.write_all(&bytes)?;
-            dest.write_u8(0)?;
+        write(to, move |dest, _| {
+            let mut raw = dest.raw();
+            raw.write_all(&bytes)?;
+            raw.write_u8(0)?;
             Ok(())
         })
     })
@@ -230,7 +236,10 @@ pub fn register(world: &mut World) {
         let target = entity(&e).map_err(to_interop)?;
         with_ctx(|ctx| {
             let edict = ctx.edict(target)?;
-            write_dest(ctx, to, |dest| Ok(dest.write_u16::<LittleEndian>(edict)?))
+            write_dest(ctx, to, |dest, protocol| {
+                dest.raw().write_entity(protocol, edict as _);
+                Ok(())
+            })
         })
     })
     .register("movetogoal", |dist: f32| with_ctx(|ctx| builtin_move_to_goal(ctx, dist)))
@@ -263,7 +272,7 @@ pub fn register(world: &mut World) {
                     return Ok(());
                 };
 
-                ServerCmd::CenterPrint { text }.serialize(&mut *dest)?;
+                dest.push(ServerCmd::CenterPrint { text });
 
                 Ok(())
             })
@@ -281,13 +290,12 @@ pub fn register(world: &mut World) {
 
             // Static sounds are part of the sign-on message, so clients get them when they
             // connect.
-            ServerCmd::StaticSound {
+            ctx.level_mut().init.push(ServerCmd::StaticSound {
                 origin: origin.into(),
                 sound_id: sound_id as _,
                 volume,
                 attenuation,
-            }
-            .serialize(&mut ctx.level_mut().init)?;
+            });
 
             Ok(())
         })
@@ -324,32 +332,34 @@ fn precache_model(s: S) -> Result<S, InteropError> {
     Ok(s)
 }
 
-/// Runs `f` with the destination for the `Write*` builtins.
+/// Runs `f` with the destination for the `Write*` builtins, and the protocol that the bytes it
+/// writes are in.
 fn write_dest(
     ctx: &mut ServerCtx<'_>,
     to: f32,
-    f: impl FnOnce(&mut Vec<u8>) -> Result<(), ServerError>,
+    f: impl FnOnce(&mut ServerMessageBuf, &dyn NetProtocol) -> Result<(), ServerError>,
 ) -> Result<(), ServerError> {
     let dest: MsgDest = (to as usize).try_into()?;
+    let protocol = ctx.level().protocol();
     match dest {
         // TODO: `All` should be for reliable messages, but as we don't currently have an
         // unreliable/reliable       message split we just combine it with broadcast
         // (i.e. unreliable) messages.
-        MsgDest::All | MsgDest::Broadcast => f(&mut ctx.level_mut().broadcast),
+        MsgDest::All | MsgDest::Broadcast => f(&mut ctx.level_mut().broadcast, protocol),
         MsgDest::One => {
             let client = ctx.globals().msg_entity;
             let Some(mut dest) = ctx.client_message(client) else {
                 return Err(ServerError::with_msg(format!("WriteDest: {client} is not a client")));
             };
-            f(&mut dest)
+            f(&mut dest, protocol)
         }
-        MsgDest::Init => f(&mut ctx.level_mut().init),
+        MsgDest::Init => f(&mut ctx.level_mut().init, protocol),
     }
 }
 
 fn write(
     to: f32,
-    f: impl FnOnce(&mut Vec<u8>) -> Result<(), ServerError>,
+    f: impl FnOnce(&mut ServerMessageBuf, &dyn NetProtocol) -> Result<(), ServerError>,
 ) -> Result<(), InteropError> {
     with_ctx(|ctx| write_dest(ctx, to, f))
 }
@@ -398,8 +408,14 @@ fn builtin_lightstyle(
     };
 
     let mut level = ctx.level_mut();
-    let id = u8::try_from(index)
-        .map_err(|_| ServerError::with_msg(format!("lightstyle {index} out of range")))?;
+    let max_lightstyles = level.protocol().limits().max_lightstyles;
+    if index >= max_lightstyles {
+        return Err(ServerError::with_msg(format!(
+            "lightstyle {index} out of range (max {})",
+            max_lightstyles - 1
+        )));
+    }
+    let id = index as u32;
     let num_styles = level.lightstyles.len();
     level.lightstyles.resize(num_styles.max(index + 1), QcString::NULL);
 
@@ -413,8 +429,10 @@ fn builtin_lightstyle(
     // changes. Anything written before the level is active is cleared by `init_frame`, which
     // matches Quake only sending changes once the server is active.
     // TODO: This should be reliable (Quake sends it to each client's reliable message).
-    ServerCmd::LightStyle { id, value: value.as_bytes().unwrap_or_default().to_vec().into() }
-        .serialize(&mut level.broadcast)?;
+    level.broadcast.push(ServerCmd::LightStyle {
+        id,
+        value: value.as_bytes().unwrap_or_default().to_vec().into(),
+    });
 
     Ok(())
 }
@@ -534,8 +552,17 @@ fn builtin_make_static(ctx: &mut ServerCtx<'_>, ent: Entity) -> Result<(), Serve
     let model_id = ctx.level().model_index(model_name)? as _;
 
     // Static entities are part of the sign-on message, so clients get them when they connect.
-    ServerCmd::SpawnStatic { model_id, frame_id, colormap, skin_id, origin, angles }
-        .serialize(&mut ctx.level_mut().init)?;
+    // TODO: FitzQuake's alpha, from the entity's `alpha` field.
+    let state = EntityState {
+        model_id,
+        frame_id,
+        colormap,
+        skin_id,
+        origin,
+        angles,
+        ..EntityState::uninitialized()
+    };
+    ctx.level_mut().init.push(ServerCmd::SpawnStatic { state });
 
     ctx.free(ent)?;
 

@@ -12,11 +12,14 @@ use bevy::{
 use bevy_mod_commands::{Cmd, RunCmd};
 use bevy_mod_pakfile::PakfilePlugin;
 use seismon::{
-    common::net::{ClientCmd, ClientMessage, MessageKind},
+    common::net::{
+        ClientCmd, ClientMessage, ClientPayload, MessageKind, NETQUAKE, ServerCmd,
+        ServerCmdDecoder, ServerMessage, ServerPayload,
+    },
     server::{
         SeismonServerPlugin,
         app::{ServerApp, build_server_app, insert_server_app},
-        spawn_server,
+        parity, spawn_server,
     },
 };
 use seismon_bsp::{BspLoaderPlugins, config::BspLoaderConfig};
@@ -109,6 +112,14 @@ pub fn build_app_in(mode: ServerMode, game_dirs: impl IntoIterator<Item = PathBu
     let secs = TICK.as_secs_f32();
     app.run_cmd(&format!("sv_mintic {secs}"));
     app.run_cmd(&format!("sys_ticrate {secs}"));
+    // Lets the tests run with each protocol, encoded or not.
+    for (var, cvar) in
+        [("SEISMON_TEST_PROTOCOL", "sv_protocol"), ("SEISMON_TEST_SKIPPROTOCOL", "sv_skipprotocol")]
+    {
+        if let Ok(value) = std::env::var(var) {
+            app.run_cmd(&format!("{cvar} {value}"));
+        }
+    }
     app
 }
 
@@ -164,12 +175,10 @@ impl std::ops::DerefMut for TestApp {
     reason = "This is used in some configurations. Conditionally defining it ties it too closely to its use-sites."
 )]
 pub fn send(app: &mut TestApp, cmd: ClientCmd) {
-    let mut packet = Vec::new();
-    cmd.serialize(&mut packet).unwrap();
     app.server_world_mut().write_message(ClientMessage {
         client_id: 0,
-        packet: packet.into(),
         kind: MessageKind::Reliable,
+        payload: ClientPayload::Structured([cmd].into()),
     });
 }
 
@@ -179,6 +188,48 @@ pub fn send(app: &mut TestApp, cmd: ClientCmd) {
 )]
 pub fn string_cmd(app: &mut TestApp, cmd: &str) {
     send(app, ClientCmd::StringCmd { cmd: cmd.to_owned().into() });
+}
+
+/// Decodes the server's messages like a client does, keeping track of the protocol between them.
+#[allow(
+    dead_code,
+    reason = "This is used in some configurations. Conditionally defining it ties it too closely to its use-sites."
+)]
+pub struct MessageDecoder(ServerCmdDecoder);
+
+#[allow(
+    dead_code,
+    reason = "This is used in some configurations. Conditionally defining it ties it too closely to its use-sites."
+)]
+impl MessageDecoder {
+    /// A decoder for messages from `app`'s server, starting with its current level's protocol.
+    pub fn new(app: &TestApp) -> Self {
+        Self(ServerCmdDecoder::new(parity::protocol(app.server_world()).unwrap_or(&NETQUAKE)))
+    }
+
+    /// Decodes `messages`.
+    pub fn decode<'a>(
+        &mut self,
+        messages: impl IntoIterator<Item = &'a ServerMessage>,
+    ) -> Vec<ServerCmd> {
+        let mut cmds = Vec::new();
+        for msg in messages {
+            msg.payload.decode_into(&mut self.0, &mut cmds);
+        }
+        cmds
+    }
+}
+
+/// The encoded bytes of `msg`, encoding it with its protocol if it's structured.
+#[allow(
+    dead_code,
+    reason = "This is used in some configurations. Conditionally defining it ties it too closely to its use-sites."
+)]
+pub fn payload_bytes(msg: &ServerMessage) -> Vec<u8> {
+    match &msg.payload {
+        ServerPayload::Structured { protocol, buf } => buf.to_bytes(*protocol),
+        ServerPayload::Encoded(bytes) => bytes.to_vec(),
+    }
 }
 
 /// The `id1` directory given by `SEISMON_QUAKE_DIR`.
