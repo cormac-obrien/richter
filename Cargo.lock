@@ -7208,9 +7208,9 @@ dependencies = [
 
 [[package]]
 name = "qcvm"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c60ffd002031e5cbc0375c3676e9a55ebaeee6eb90a673b15055b8c334fbcee"
+checksum = "1aaf21ca5052d0a485231a4d3a7f00d221cb60c15550fcdd0ecf6eb8cfb174b1"
 dependencies = [
  "anyhow",
  "arc-slice",
