@@ -1,14 +1,17 @@
 use bevy_app::{Plugin, PostUpdate};
-use bevy_asset::{Asset, AssetApp, AssetId, AssetLoader, Assets, Handle, RenderAssetUsages};
+use bevy_asset::{
+    Asset, AssetApp, AssetEvent, AssetId, AssetLoader, Assets, Handle, RenderAssetUsages,
+};
 use bevy_ecs::{
-    change_detection::Mut,
+    change_detection::{DetectChanges as _, Mut},
     component::Component,
     entity::Entity,
     hierarchy::{ChildOf, Children},
-    query::{Added, Changed, Without},
+    message::MessageReader,
+    query::{Added, Changed, Has, Without},
     reflect::ReflectComponent,
     schedule::IntoScheduleConfigs as _,
-    system::{Commands, EntityCommand, Local, ParamSet, Query, Res},
+    system::{Commands, EntityCommand, Local, ParamSet, Query, Res, ResMut},
     world::{EntityWorldMut, World},
 };
 use bevy_image::Image;
@@ -21,7 +24,7 @@ use bevy_math::{Rect, UVec2, Vec3};
 use bevy_mesh::{Mesh, Mesh3d, MeshTag};
 use bevy_open_vat::{
     asset::RemapInfo,
-    data::{VatAnimator, VatInstanceData, VatMaterialReady},
+    data::{VatAnimator, VatBlendData, VatInstanceData, VatMaterialReady},
     material::{OpenVatExtension, VatStandardMaterial},
     plugin::OpenVatPlugin,
 };
@@ -41,8 +44,10 @@ use std::{collections::HashSet, io};
 
 pub use qbsp::Palette;
 
+pub use crate::anim::{MdlAnimPlayer, MdlInterpolation, MdlNoLerp};
+
 use crate::{
-    anim::{MdlAnimPlayer, MdlFrameAnim, MdlPose},
+    anim::{MdlFrameAnim, MdlPose},
     read::{Animation, Texture},
     vat::pose_clip,
 };
@@ -64,6 +69,9 @@ impl Plugin for MdlPlugin {
         app.init_asset::<Mdl>()
             .register_type::<MdlSettings>()
             .register_type::<MdlAnimPlayer>()
+            .register_type::<MdlInterpolation>()
+            .register_type::<MdlNoLerp>()
+            .init_resource::<MdlInterpolation>()
             .register_type::<MdlFlagRocket>()
             .register_type::<MdlFlagGrenade>()
             .register_type::<MdlFlagGib>()
@@ -75,7 +83,13 @@ impl Plugin for MdlPlugin {
             .register_asset_loader(MdlLoader::default())
             .add_systems(
                 PostUpdate,
-                (propagate_mdl_settings, setup_mdl_vats, update_mdls, anim::animate_mdl_poses)
+                (
+                    propagate_mdl_settings,
+                    sync_mdl_blend_shaders,
+                    setup_mdl_vats,
+                    update_mdls,
+                    anim::animate_mdl_poses,
+                )
                     .chain()
                     // Clip changes must be written to the instance buffers this frame.
                     .before(bevy_open_vat::system::update_instance_data),
@@ -205,6 +219,9 @@ pub struct Mdl {
     transform: Transform,
     lightmap: Handle<Image>,
     textures: Vec<Handle<GenericMaterial>>,
+    /// Every VAT material of the model (all skins and skin animation frames), so that they can
+    /// be switched to the blend shader together.
+    materials: Vec<Handle<VatStandardMaterial>>,
     frame_anims: Vec<MdlFrameAnim>,
     flags: HashSet<MdlFlag>,
     mesh: Handle<Mesh>,
@@ -302,7 +319,8 @@ async fn load_mdl(
 
     // Every material gets its own instance buffer, as `bevy_open_vat` hands out instance slots
     // per material.
-    let add_material = |load_context: &mut bevy_asset::LoadContext<'_>,
+    let mut materials = Vec::new();
+    let mut add_material = |load_context: &mut bevy_asset::LoadContext<'_>,
                         label: String,
                         indices: &[u8]|
      -> Handle<VatStandardMaterial> {
@@ -314,7 +332,11 @@ async fn load_mdl(
             format!("instances{label}"),
             ShaderBuffer::from(vec![VatInstanceData::default()]),
         );
-        load_context.add_labeled_asset(
+        let blend = load_context.add_labeled_asset(
+            format!("blend{label}"),
+            ShaderBuffer::from(vec![VatBlendData::default()]),
+        );
+        let material = load_context.add_labeled_asset(
             format!("stdmat{label}"),
             ExtendedMaterial {
                 base: StandardMaterial {
@@ -328,9 +350,14 @@ async fn load_mdl(
                     max_pos: Vec3::from(vat::VAT_MAX),
                     frame_count: vat_rows,
                     instance,
+                    blend,
+                    // Set by `sync_mdl_blend_shaders` once the model is loaded.
+                    blending: false,
                 },
             },
-        )
+        );
+        materials.push(material.clone());
+        material
     };
 
     let textures = raw
@@ -489,6 +516,7 @@ async fn load_mdl(
         vat_texture,
         remap,
         textures,
+        materials,
         frame_anims,
         flags: raw
             .flags()
@@ -622,10 +650,11 @@ pub(crate) fn propagate_mdl_settings(
 /// These aren't reflected, so they can't be part of the model's [`WorldAsset`].
 fn setup_mdl_vats(
     mut commands: Commands,
-    entities: Query<(Entity, &CalculatedMdlSettings), Without<VatAnimator>>,
+    entities: Query<(Entity, &CalculatedMdlSettings, Has<MdlNoLerp>), Without<VatAnimator>>,
     mdls: Res<Assets<Mdl>>,
+    interp: Res<MdlInterpolation>,
 ) {
-    for (entity, settings) in &entities {
+    for (entity, settings, no_lerp) in &entities {
         let Some(mdl) = mdls.get(&settings.mdl) else {
             continue;
         };
@@ -633,11 +662,51 @@ fn setup_mdl_vats(
             continue;
         };
 
+        let mut animator =
+            VatAnimator::new(mdl.remap.clone(), mdl.vat_texture.clone(), clip.clip.clone());
+        animator.set_blending(interp.enabled && !no_lerp);
+
         commands.entity(entity).insert((
-            VatAnimator::new(mdl.remap.clone(), mdl.vat_texture.clone(), clip.clip.clone()),
+            animator,
             VatMaterialReady,
             MeshTag::new(0),
         ));
+    }
+}
+
+/// Compiles the materials of every MDL with the blend shader while [`MdlInterpolation`] is
+/// enabled, and without it (which is cheaper) otherwise.
+///
+/// The loader builds the materials itself, so `bevy_open_vat`'s per-animator material variants
+/// don't apply to them. Instead, all MDL materials switch at once; a model with [`MdlNoLerp`]
+/// then uses the blend shader with no blend layer.
+fn sync_mdl_blend_shaders(
+    interp: Res<MdlInterpolation>,
+    mut events: MessageReader<AssetEvent<Mdl>>,
+    mdls: Res<Assets<Mdl>>,
+    mut materials: ResMut<Assets<VatStandardMaterial>>,
+) {
+    let mut sync = |mdl: &Mdl| {
+        for handle in &mdl.materials {
+            if materials.get(handle).is_some_and(|mat| mat.extension.blending != interp.enabled)
+                && let Some(mut mat) = materials.get_mut(handle)
+            {
+                mat.extension.blending = interp.enabled;
+            }
+        }
+    };
+
+    if interp.is_changed() {
+        events.clear();
+        mdls.iter().for_each(|(_, mdl)| sync(mdl));
+    } else {
+        for event in events.read() {
+            if let AssetEvent::Added { id } | AssetEvent::Modified { id } = event
+                && let Some(mdl) = mdls.get(*id)
+            {
+                sync(mdl);
+            }
+        }
     }
 }
 

@@ -1,6 +1,34 @@
-use bevy::ecs::world::EntityWorldMut;
+use bevy::{
+    ecs::{
+        change_detection::DetectChangesMut as _,
+        entity::Entity,
+        system::{In, ResMut},
+        world::EntityWorldMut,
+    },
+    log::error,
+};
 
-use bevy_mod_commands::{Cvar, RegisterCmdExt};
+use bevy_mod_commands::{Cvar, CvarValue, RegisterCmdExt};
+use bevy_mod_mdl::MdlInterpolation;
+
+/// Turns MDL frame interpolation on or off.
+fn cmd_lerpmodels(
+    In((_, value)): In<(Entity, CvarValue)>,
+    interp: Option<ResMut<MdlInterpolation>>,
+) {
+    let enabled = match value.read::<f32>() {
+        Ok(value) => value != 0.,
+        Err(e) => {
+            error!("Invalid r_lerpmodels: {e}");
+            return;
+        }
+    };
+
+    if let Some(mut interp) = interp {
+        let new = MdlInterpolation { enabled, ..*interp };
+        interp.set_if_neq(new);
+    }
+}
 
 pub fn register_cvars(client: &mut EntityWorldMut) {
     client.cvar(
@@ -107,6 +135,12 @@ pub fn register_cvars(client: &mut EntityWorldMut) {
         "r_skyfog",
         Cvar::new("0.5").archive(),
         "how much of the fog colour to blend into the sky, from 0 to 1",
+    );
+    client.cvar_on_set(
+        "r_lerpmodels",
+        Cvar::new("1").archive(),
+        cmd_lerpmodels,
+        "whether to smoothly interpolate between model animation frames (0: off, 1: on)",
     );
     client.cvar("v_idlescale", "0", "Toggles whether the the view remains idle");
     client.cvar("v_ipitch_cycle", "1", "");

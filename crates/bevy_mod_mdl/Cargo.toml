@@ -28,7 +28,7 @@ bevy_pbr.workspace = true
 futures.workspace = true
 futures-byteorder.workspace = true
 bevy_materialize.workspace = true
-bevy_open_vat.workspace = true
+bevy_open_vat = { workspace = true, features = ["blending"] }
 snafu.workspace = true
 seismon-utils.workspace = true
 serde.workspace = true

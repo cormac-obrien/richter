@@ -85,7 +85,10 @@ arrayvec = "0.7"
 beef = "0.5"
 bevy_hanabi = { version = "0.20", default-features = false, features = ["3d"] }
 bevy_materialize = "0.12"
-bevy_open_vat = { version = "0.20", default-features = false }
+# bevy_open_vat = { version = "0.20", default-features = false }
+bevy_open_vat = { git = "https://github.com/eira-fransham/bevy_open_vat.git", branch = "animation-blending", version = "0.20", default-features = false, features = [
+    "blending",
+] }
 bevy_mod_scripting = { version = "0.24", default-features = false }
 bevy_billboard = "0.1"
 bitflags = "2.4"

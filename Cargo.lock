@@ -2060,9 +2060,8 @@ dependencies = [
 
 [[package]]
 name = "bevy_open_vat"
-version = "0.20.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0418f3b6ef398a5dc238438968556e26ed92e32b04920deb5bb77a02c8754b8f"
+version = "0.20.1"
+source = "git+https://github.com/eira-fransham/bevy_open_vat.git?branch=animation-blending#883a5095ef31dfc0665cb5fa341b537a14844c81"
 dependencies = [
  "bevy",
  "bytemuck",

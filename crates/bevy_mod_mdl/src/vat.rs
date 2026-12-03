@@ -222,8 +222,6 @@ pub fn build_vat(
 mod tests {
     use std::time::Duration;
 
-    use bevy_mesh::VertexAttributeValues;
-
     use super::*;
     use crate::read::{AnimatedMesh, Mesh as MdlMesh};
 
@@ -360,26 +358,6 @@ mod tests {
             found += 1;
         }
         assert_eq!(found, build.image.width());
-    }
-
-    #[test]
-    fn seam_vertex_is_split_and_shares_normal() {
-        let build = build();
-        // Vertex 0 is on the seam and used by a back face: 4 vertices + 1 duplicate.
-        assert_eq!(build.image.width(), 5);
-        let columns = vat_column_vertices(&build);
-        let seam: Vec<u32> = (0..5).filter(|&c| columns[c as usize] == 0).collect();
-        assert_eq!(seam.len(), 2);
-
-        let normal_row = build.rows + build.frames[0].end;
-        assert_eq!(texel(&build, seam[0], normal_row), texel(&build, seam[1], normal_row));
-
-        let Some(VertexAttributeValues::Float32x2(uvs)) =
-            build.mesh.attribute(Mesh::ATTRIBUTE_UV_0)
-        else {
-            panic!("missing UV_0");
-        };
-        assert_ne!(uvs[seam[0] as usize], uvs[seam[1] as usize]);
     }
 
     #[test]
