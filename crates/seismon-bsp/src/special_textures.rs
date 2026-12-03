@@ -224,6 +224,15 @@ pub struct QuakeSkyMaterial {
     #[uniform(0)]
     #[default(vec3(1., 3., 1.))]
     pub sphere_scale: Vec3,
+    /// How much of the view's fog colour to blend into the sky, from 0 to 1, as QuakeSpasm's
+    /// `r_skyfog`. The sky is infinitely far away, so distance fog would hide it completely.
+    ///
+    /// Only used by replacement shaders (see [`Self::fragment_shader`]).
+    #[uniform(0)]
+    pub sky_fog: f32,
+    /// Non-zero if [`Self::skybox`] is set.
+    #[uniform(0)]
+    pub has_skybox: u32,
 
     #[texture(1)]
     #[sampler(2)]
@@ -232,6 +241,13 @@ pub struct QuakeSkyMaterial {
     #[texture(3)]
     #[sampler(4)]
     pub bg: Handle<Image>,
+
+    /// A cubemap to draw instead of the scrolling layers, e.g. one set by worldspawn's `sky` key.
+    ///
+    /// Only used by replacement shaders (see [`Self::fragment_shader`]).
+    #[texture(5, dimension = "cube")]
+    #[sampler(6)]
+    pub skybox: Option<Handle<Image>>,
 
     /// Whether to cull the "front", "back" or neither side of a mesh.
     /// If set to `None`, the two sides of the mesh are visible.
@@ -244,8 +260,9 @@ pub struct QuakeSkyMaterial {
     /// Replaces the built-in fragment shader in the main pass. `None` uses the built-in shader.
     ///
     /// The replacement needs a `fragment` entry point, and has the same bindings available:
-    /// the scroll, scale and sphere uniforms at binding 0 (laid out as in `quake_sky.wesl`),
-    /// the foreground texture and sampler at bindings 1 and 2, and the background texture and sampler at bindings 3 and 4.
+    /// the scroll, scale, sphere, sky fog and skybox flag uniforms at binding 0 (laid out as in `quake_sky.wesl`),
+    /// the foreground texture and sampler at bindings 1 and 2, the background texture and sampler at bindings 3 and 4,
+    /// and the skybox cubemap and sampler at bindings 5 and 6.
     ///
     /// For BSP files this is set from [`TrenchBroomConfig::embedded_quake_sky_shader`].
     #[reflect(ignore, clone)]

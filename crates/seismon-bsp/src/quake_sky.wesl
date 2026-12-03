@@ -9,6 +9,9 @@ struct QuakeSkyMaterial {
 	bg_scroll: vec2f,
 	texture_scale: f32,
 	sphere_scale: vec3f,
+	// Unused here, but part of the layout.
+	sky_fog: f32,
+	has_skybox: u32,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var fg_texture: texture_2d<f32>;

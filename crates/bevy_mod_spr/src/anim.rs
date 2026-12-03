@@ -1,4 +1,6 @@
-use bevy_asset::{Assets, Handle};
+use std::collections::HashSet;
+
+use bevy_asset::{AssetId, Assets, Handle};
 use bevy_billboard::BillboardTexture;
 use bevy_ecs::{
     change_detection::Mut,
@@ -6,9 +8,9 @@ use bevy_ecs::{
     hierarchy::{ChildOf, Children},
     query::{Added, Changed},
     reflect::ReflectComponent,
-    system::{ParamSet, Query, Res},
+    system::{Local, ParamSet, Query, Res},
 };
-use bevy_log::error;
+use bevy_log::debug;
 use bevy_mod_mdl::MdlSettings;
 use bevy_reflect::Reflect;
 
@@ -72,6 +74,8 @@ pub(crate) fn update_sprs(
         Changed<CalculatedSprSettings>,
     >,
     sprites: Res<Assets<Sprite>>,
+    // Out-of-range frames that have already been logged.
+    mut logged: Local<HashSet<(AssetId<Sprite>, u32)>>,
 ) {
     for (mut settings, mut texture) in entities {
         if settings.animation == settings.cur_animation {
@@ -80,20 +84,22 @@ pub(crate) fn update_sprs(
 
         let sprite = sprites.get(&settings.sprite).expect("Missing spr");
 
-        'set_anim: {
-            if settings.animation != settings.cur_animation {
-                let Some(frame) = sprite.frames.get(settings.animation as usize) else {
-                    error!("Missing animation {}", settings.animation);
-                    break 'set_anim;
-                };
-
-                settings.cur_animation = settings.animation;
-
-                match frame {
-                    SpriteFrame::Static { frame } => texture.0 = frame.image.clone(),
-                    SpriteFrame::Animated { .. } => todo!("Animated sprite frames"),
-                }
+        // Like Quake, an out-of-range frame falls back to 0. The requested frame is still recorded
+        // so that it isn't retried (and logged) every time the settings change.
+        let frame = sprite.frames.get(settings.animation as usize).or_else(|| {
+            if logged.insert((settings.sprite.id(), settings.animation)) {
+                let path = settings.sprite.path().map(|p| p.to_string()).unwrap_or_default();
+                debug!("No such frame {} in {path}, using frame 0", settings.animation);
             }
+            sprite.frames.first()
+        });
+
+        settings.cur_animation = settings.animation;
+
+        match frame {
+            Some(SpriteFrame::Static { frame }) => texture.0 = frame.image.clone(),
+            Some(SpriteFrame::Animated { .. }) => todo!("Animated sprite frames"),
+            None => {}
         }
     }
 }

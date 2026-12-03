@@ -125,7 +125,7 @@ bevy_mod_atlas_text.workspace = true
 lined.workspace = true
 
 bevy_dev_tools = { workspace = true, optional = true }
-bevy.workspace = true
+bevy = { workspace = true, features = ["tga"] }
 bevy_billboard.workspace = true
 bevy_hanabi.workspace = true
 beef.workspace = true

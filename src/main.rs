@@ -433,13 +433,15 @@ fn main() -> ExitCode {
         .add_plugins(PakfilePlugin::from_paths(games))
         .add_plugins(default_plugins)
         .insert_resource(AudioContextConfig(FirewheelConfig {
-            // Occasionally the event buffer will fill up
-            // TODO: Revisit this once the server is in a
-            // different app - this may only be causing
-            // issues because of the server sometimes
-            // inflating frame times.
-            immediate_event_capacity: 1024,
-            ..Default::default()
+            // `bevy_seedling` updates the offset of every spatial emitter every frame that the
+            // listener moves, so each live sound sends an event per frame. Maps with many static
+            // ambient sounds (e.g. Arcane Dimensions' torches and `ambient_*` entities) easily
+            // exceed the defaults, especially when several frames land in one audio block.
+            immediate_event_capacity: 4096,
+            event_queue_capacity: 512,
+            // Keep `bevy_seedling`'s defaults for everything else (e.g. its larger
+            // `channel_capacity`).
+            ..AudioContextConfig::default().0
         }))
         // TODO: These shouldn't be here, we should have `SeismonCorePlugin`
         .add_plugins(MdlPlugin::default())
