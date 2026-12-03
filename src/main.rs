@@ -232,23 +232,10 @@ fn stuff_cmds(args: &[String]) -> Vec<Cmd<'static>> {
     out
 }
 
-#[derive(Parser)]
-#[command(name = "screenshot", about = "Take a screenshot and save it to a file")]
-struct Screenshot {
-    path: String,
-}
-
 /// Registers the binary's own client commands, and queues the startup config.
 fn configure_client(client: &mut EntityWorldMut, stuff_cmds: Vec<Cmd<'static>>) {
     client
         .insert(StuffCmds(stuff_cmds))
-        .command(
-            |In((_, Screenshot { path })): In<(Entity, Screenshot)>, mut commands: Commands| {
-                use bevy::render::view::window::screenshot::{Screenshot, save_to_disk};
-
-                commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
-            },
-        )
         .cvar_on_set("cl_title", "Quake", cmd_gametitle, "Set the title of the window")
         .cvar_on_set(
             "r_exposure",

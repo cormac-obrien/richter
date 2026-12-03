@@ -321,8 +321,8 @@ async fn load_mdl(
     // per material.
     let mut materials = Vec::new();
     let mut add_material = |load_context: &mut bevy_asset::LoadContext<'_>,
-                        label: String,
-                        indices: &[u8]|
+                            label: String,
+                            indices: &[u8]|
      -> Handle<VatStandardMaterial> {
         let img = load_context.add_labeled_asset(
             format!("img{label}"),
@@ -666,11 +666,7 @@ fn setup_mdl_vats(
             VatAnimator::new(mdl.remap.clone(), mdl.vat_texture.clone(), clip.clip.clone());
         animator.set_blending(interp.enabled && !no_lerp);
 
-        commands.entity(entity).insert((
-            animator,
-            VatMaterialReady,
-            MeshTag::new(0),
-        ));
+        commands.entity(entity).insert((animator, VatMaterialReady, MeshTag::new(0)));
     }
 }
 

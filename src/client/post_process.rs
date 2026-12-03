@@ -29,6 +29,7 @@ use crate::{
     client::{
         ClientRoot,
         hud::HudIntermission,
+        screenshot::{ScreenshotCamera, ScreenshotOverlayOf},
         state::{PlayerState, Worldspawn},
         systems::frame::ViewEntities,
         view::{self, BobVars, ViewEffects},
@@ -337,12 +338,20 @@ type Layers = (
     &'static ColorShift<Powerup>,
 );
 
+/// A camera that colour shifts can be drawn over, and whether it is a screenshot camera.
+type ShiftedCamera = (
+    &'static Camera,
+    Option<&'static ComputedColorShift>,
+    Has<ScreenshotCamera>,
+    Has<ScreenshotOverlayOf>,
+);
+
 /// Composites the layers of each view entity onto its cameras.
 fn apply_color_shifts(
     mut commands: Commands,
     client: Single<(&Registry, &CvarCache<ColorShiftVars>), With<ClientRoot>>,
     views: Query<(Layers, &ViewEntities)>,
-    cameras: Query<(&Camera, Option<&ComputedColorShift>)>,
+    cameras: Query<ShiftedCamera>,
 ) {
     let (registry, vars) = *client;
     let percent = match vars.read(registry) {
@@ -367,18 +376,25 @@ fn apply_color_shifts(
         let new = (color.w > 0.).then_some(ComputedColorShift { color });
 
         // Cameras with the same target share their intermediate texture, so the last camera already
-        // has what the earlier ones drew. Tinting more than one of them would tint that twice.
-        let last_camera = view_entities
-            .iter()
-            .filter_map(|entity| Some((cameras.get(entity).ok()?.0.order, entity)))
-            .max_by_key(|(order, _)| *order)
-            .map(|(_, entity)| entity);
+        // has what the earlier ones drew. Tinting more than one of them would tint that twice. The
+        // screenshot cameras have their own target, so they get their own tint.
+        let last_camera = |screenshot: bool| {
+            view_entities
+                .iter()
+                .filter_map(|entity| {
+                    let (camera, _, world, overlay) = cameras.get(entity).ok()?;
+                    ((world || overlay) == screenshot).then_some((camera.order, entity))
+                })
+                .max_by_key(|(order, _)| *order)
+                .map(|(_, entity)| entity)
+        };
+        let last_cameras = [last_camera(false), last_camera(true)];
 
         for view_entity in view_entities.iter() {
-            let Ok((_, current)) = cameras.get(view_entity) else {
+            let Ok((_, current, ..)) = cameras.get(view_entity) else {
                 continue;
             };
-            let new = new.filter(|_| Some(view_entity) == last_camera);
+            let new = new.filter(|_| last_cameras.contains(&Some(view_entity)));
 
             if current.copied() == new {
                 continue;

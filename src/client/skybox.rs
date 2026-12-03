@@ -11,7 +11,7 @@ use bevy::{
         Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
     },
 };
-use bevy_mod_commands::{CvarCache, ExecResult, Registry, RegisterCmdExt as _};
+use bevy_mod_commands::{CvarCache, ExecResult, RegisterCmdExt as _, Registry};
 use clap::Parser;
 use seismon_bsp::{qmap::QuakeMapEntity, special_textures::QuakeSkyMaterial};
 use serde::Deserialize;
@@ -81,10 +81,8 @@ pub(crate) struct SkyboxPlugin;
 
 impl Plugin for SkyboxPlugin {
     fn build(&self, app: &mut App) {
-        app.add_message::<SetSkybox>().add_systems(
-            Update,
-            (set_skybox, build_cubemaps, update_sky_materials).chain(),
-        );
+        app.add_message::<SetSkybox>()
+            .add_systems(Update, (set_skybox, build_cubemaps, update_sky_materials).chain());
     }
 }
 
@@ -94,7 +92,8 @@ fn set_skybox(
     mut skyboxes: Query<&mut MapSkybox>,
     asset_server: Res<AssetServer>,
 ) {
-    let worldspawn = conn.as_ref().and_then(|conn| conn.client_state.as_ref()).map(|s| s.worldspawn);
+    let worldspawn =
+        conn.as_ref().and_then(|conn| conn.client_state.as_ref()).map(|s| s.worldspawn);
     for SetSkybox(name) in messages.read() {
         if let Some(mut skybox) = worldspawn.and_then(|w| skyboxes.get_mut(w).ok()) {
             skybox.set(name.clone(), &asset_server);
@@ -159,10 +158,8 @@ fn cubemap(faces: &[&Image]) -> Result<Image, &'static str> {
         FORMAT,
         RenderAssetUsages::RENDER_WORLD,
     );
-    image.texture_view_descriptor = Some(TextureViewDescriptor {
-        dimension: Some(TextureViewDimension::Cube),
-        ..default()
-    });
+    image.texture_view_descriptor =
+        Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::Cube), ..default() });
     image.sampler = ImageSampler::linear();
     Ok(image)
 }

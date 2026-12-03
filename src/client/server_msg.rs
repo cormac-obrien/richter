@@ -174,14 +174,15 @@ impl ServerMsgCtx<'_, '_> {
             .insert((ViewFor(view_entity), ChildOf(view_entity)))
             .queue(view::capture_view_base);
 
-        // Renders the same view as the world camera for save screenshots.
-        world_camera_entity
+        // Renders the same view as the world camera for screenshots.
+        let screenshot_camera = world_camera_entity
             .clone_and_spawn_with_opt_out(|builder| {
                 builder.deny::<Template>();
             })
             .insert((ViewFor(view_entity), ChildOf(view_entity)))
             .queue(view::capture_view_base)
-            .queue(saves::make_save_screenshot_camera);
+            .queue(screenshot::make_screenshot_camera)
+            .id();
 
         let overlay_template = self
             .settings
@@ -199,6 +200,18 @@ impl ServerMsgCtx<'_, '_> {
                 builder.deny::<Template>();
             })
             .insert((ViewFor(view_entity), ChildOf(worldspawn)));
+
+        // Draws over the screenshot camera's image.
+        overlay_camera_entity
+            .clone_and_spawn_with_opt_out(|builder| {
+                builder.deny::<Template>();
+            })
+            .insert((
+                ViewFor(view_entity),
+                ChildOf(worldspawn),
+                screenshot::ScreenshotOverlayOf(screenshot_camera),
+            ))
+            .queue(screenshot::make_screenshot_overlay_camera);
 
         self.commands.queue(MakeHud { owner: view_entity, components: ViewFor(view_entity) });
     }

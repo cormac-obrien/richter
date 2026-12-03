@@ -17,6 +17,7 @@ mod model_instance;
 pub mod particles;
 mod post_process;
 pub mod saves;
+pub mod screenshot;
 mod server_msg;
 mod sky;
 pub mod skybox;
@@ -259,12 +260,12 @@ pub fn default_world_camera() -> impl Bundle {
 pub const OVERLAY_RENDER_LAYER: Layer = 1;
 
 /// The camera rendering a view of the world, as opposed to its overlay camera (which has render
-/// layers) and its save screenshot camera.
+/// layers) and its screenshot camera.
 pub(crate) type WorldCameraFilter = (
     With<Camera3d>,
     With<systems::frame::ViewFor>,
     Without<bevy::camera::visibility::RenderLayers>,
-    Without<saves::SaveScreenshotCamera>,
+    Without<screenshot::ScreenshotCamera>,
 );
 
 /// The default set of components for the camera used to render the viewmodel and UI.
@@ -323,6 +324,7 @@ where
         app.register_disabling_component::<Template>();
 
         saves::build(app);
+        screenshot::build(app);
 
         let app = app
             .init_asset::<Palette>()

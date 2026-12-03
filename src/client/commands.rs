@@ -30,6 +30,7 @@ pub fn register_commands(client: &mut EntityWorldMut) {
     );
 
     super::saves::register_commands(client);
+    super::screenshot::register_commands(client);
 
     client
         .action("forward")

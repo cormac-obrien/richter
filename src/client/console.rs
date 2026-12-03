@@ -241,7 +241,7 @@ struct ConsoleVars {
 const DEFAULT_SCROLLBACK: usize = 1024;
 
 #[derive(Component, Default)]
-struct AlertOutput {
+pub(crate) struct AlertOutput {
     // Semantically this is an inclusive range, but `RangeInclusive` does not implement `Default`
     timestamp_range: Range<Option<i64>>,
 }
@@ -259,7 +259,7 @@ impl Default for ConsoleAlertSettings {
 }
 
 #[derive(Component)]
-struct ConsoleUi;
+pub(crate) struct ConsoleUi;
 
 #[derive(Component)]
 struct ConsoleTextOutputUi;
@@ -280,7 +280,7 @@ struct ConsoleLine {
 }
 
 #[derive(Component)]
-struct ConsoleTextCenterPrintUi;
+pub(crate) struct ConsoleTextCenterPrintUi;
 
 #[derive(Component)]
 struct ConsoleTextInputUi;

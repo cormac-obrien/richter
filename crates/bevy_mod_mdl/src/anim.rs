@@ -223,10 +223,8 @@ mod tests {
 
             let mut clip_assets = Assets::<VatAnimationClip>::default();
             let clips = [1, 2, 3, 4].map(|row| clip_assets.add(crate::vat::pose_clip(row)));
-            let pose = |clip: usize, duration_secs| MdlPose {
-                duration_secs,
-                clip: clips[clip].clone(),
-            };
+            let pose =
+                |clip: usize, duration_secs| MdlPose { duration_secs, clip: clips[clip].clone() };
             let frame = |poses| MdlFrameAnim { rows: FrameRows { start: 0, end: 1 }, poses };
 
             let mut mdls = Assets::<Mdl>::default();

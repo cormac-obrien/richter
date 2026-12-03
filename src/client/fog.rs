@@ -128,7 +128,8 @@ fn set_fog(
     mut fogs: Query<&mut MapFog>,
     time: Res<Time>,
 ) {
-    let worldspawn = conn.as_ref().and_then(|conn| conn.client_state.as_ref()).map(|s| s.worldspawn);
+    let worldspawn =
+        conn.as_ref().and_then(|conn| conn.client_state.as_ref()).map(|s| s.worldspawn);
     for &SetFog { density, color, time: fade } in messages.read() {
         let Some(mut fog) = worldspawn.and_then(|w| fogs.get_mut(w).ok()) else {
             continue;
