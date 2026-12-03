@@ -72,6 +72,8 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4f {
     }
 
     // Distance fog would hide the sky completely, so blend in a fixed amount of the fog colour.
+    // `fog` only exists when the view has fog.
+    @if(DISTANCE_FOG)
     if fog.mode != FOG_MODE_OFF {
         color = mix(color, fog.base_color.rgb, clamp(material.sky_fog * fog.base_color.a, 0., 1.));
     }
