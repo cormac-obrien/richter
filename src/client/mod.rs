@@ -5,6 +5,7 @@ pub mod console;
 mod cvars;
 pub mod demo;
 mod diagnostics;
+pub mod fog;
 mod hud;
 pub mod input;
 mod interpolation;
@@ -12,11 +13,13 @@ mod inventory;
 pub mod lightstyle;
 mod loading_screen;
 pub mod menu;
+mod model_instance;
 pub mod particles;
 mod post_process;
 pub mod saves;
 mod server_msg;
 mod sky;
+pub mod skybox;
 pub mod sound;
 pub mod state;
 pub mod temp_entity;
@@ -482,6 +485,9 @@ where
             .add_plugins(temp_entity::TempEntityPlugin)
             .add_plugins(BspLoaderPlugins(sky::configure_sky(Default::default())))
             .add_plugins(sky::SkyPlugin)
+            .add_plugins(model_instance::ModelInstancePlugin)
+            .add_plugins(fog::FogPlugin)
+            .add_plugins(skybox::SkyboxPlugin)
             .add_plugins(BillboardPlugin);
 
         // Before the client is spawned below.
@@ -491,7 +497,8 @@ where
             .cache_cvars::<ClientRoot, view::RollVars>()
             .cache_cvars::<ClientRoot, view::KickVars>()
             .cache_cvars::<ClientRoot, view::IdleVars>()
-            .cache_cvars::<ClientRoot, ColorShiftVars>();
+            .cache_cvars::<ClientRoot, ColorShiftVars>()
+            .cache_cvars::<ClientRoot, skybox::SkyVars>();
 
         let mut client = app.world_mut().spawn((
             ClientRoot,
@@ -503,6 +510,8 @@ where
         register_core_commands(&mut client);
         cvars::register_cvars(&mut client);
         commands::register_commands(&mut client);
+        fog::register_commands(&mut client);
+        skybox::register_commands(&mut client);
         input::commands::register_commands(&mut client);
         (self.configure_client)(&mut client);
     }
@@ -1408,6 +1417,7 @@ mod systems {
         mut conn: ResMut<Connection>,
         bsp_assets: Res<Assets<Bsp>>,
         worldspawn: Query<&Worldspawn>,
+        asset_server: Res<AssetServer>,
     ) {
         let Some(client_state) = &mut conn.client_state else {
             commands.set_state_if_different(ClientGameState::Disconnected);
@@ -1420,7 +1430,19 @@ mod systems {
         };
 
         if let Some(bsp) = bsp_assets.get(&worldspawn.bsp) {
-            commands.entity(client_state.worldspawn).insert(bsp.transform);
+            // Like `Fog_NewMap` and `Sky_NewMap`, each level starts with its worldspawn's fog and
+            // skybox.
+            let worldspawn_ent = bsp.entities.worldspawn();
+            let worldspawn_fog = worldspawn_ent
+                .and_then(|worldspawn| worldspawn.properties.get("fog"))
+                .and_then(|fog| fog::Fog::parse(fog))
+                .unwrap_or_default();
+            let worldspawn_sky = worldspawn_ent.and_then(skybox::MapSkybox::worldspawn_name);
+            commands.entity(client_state.worldspawn).insert((
+                bsp.transform,
+                fog::MapFog::new(worldspawn_fog),
+                skybox::MapSkybox::new(worldspawn_sky, &asset_server),
+            ));
             client_state.populate_model_precache(bsp);
 
             commands.set_state_if_different(ClientGameState::WaitForServer);
@@ -1699,10 +1721,14 @@ mod systems {
                     ServerCmd::BonusFlash => ctx.stuff_text("bf\n".into()),
                     // TODO: Render skyboxes and fog. Needs a design for the renderer.
                     ServerCmd::Skybox { name } => {
-                        warn_once!("TODO: Skybox ({name})");
+                        ctx.commands.write_message(skybox::SetSkybox(Some(name.to_string())));
                     }
-                    ServerCmd::Fog { .. } => {
-                        warn_once!("TODO: Fog");
+                    ServerCmd::Fog { density, color, time } => {
+                        ctx.commands.write_message(fog::SetFog {
+                            density: Some(density),
+                            color: Some(color.into()),
+                            time,
+                        });
                     }
                 }
             };

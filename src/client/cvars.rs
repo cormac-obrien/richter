@@ -103,6 +103,11 @@ pub fn register_cvars(client: &mut EntityWorldMut) {
         "100",
         "scales the strength of screen color shifts (damage, powerups, liquids etc), in percent",
     );
+    client.cvar(
+        "r_skyfog",
+        Cvar::new("0.5").archive(),
+        "how much of the fog colour to blend into the sky, from 0 to 1",
+    );
     client.cvar("v_idlescale", "0", "Toggles whether the the view remains idle");
     client.cvar("v_ipitch_cycle", "1", "");
     client.cvar("v_ipitch_level", "0.3", "");

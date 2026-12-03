@@ -1,5 +1,5 @@
 use bevy_app::{Plugin, PostUpdate};
-use bevy_asset::{Asset, AssetApp, AssetLoader, Assets, Handle, RenderAssetUsages};
+use bevy_asset::{Asset, AssetApp, AssetId, AssetLoader, Assets, Handle, RenderAssetUsages};
 use bevy_ecs::{
     change_detection::Mut,
     component::Component,
@@ -8,11 +8,11 @@ use bevy_ecs::{
     query::{Added, Changed, Without},
     reflect::ReflectComponent,
     schedule::IntoScheduleConfigs as _,
-    system::{Commands, EntityCommand, ParamSet, Query, Res},
+    system::{Commands, EntityCommand, Local, ParamSet, Query, Res},
     world::{EntityWorldMut, World},
 };
 use bevy_image::Image;
-use bevy_log::error;
+use bevy_log::debug;
 use bevy_materialize::{
     animation::{MaterialAnimations, NextAnimation},
     prelude::{GenericMaterial, GenericMaterial3d},
@@ -641,12 +641,17 @@ fn setup_mdl_vats(
     }
 }
 
+/// Out-of-range frames and skins that have already been logged, so that an entity animating
+/// through them doesn't log every frame.
+type LoggedInvalid = HashSet<(AssetId<Mdl>, &'static str, u32)>;
+
 fn update_mdls(
     entities: Query<
         (&mut CalculatedMdlSettings, &mut MdlAnimPlayer, &mut GenericMaterial3d),
         Changed<CalculatedMdlSettings>,
     >,
     mdls: Res<Assets<Mdl>>,
+    mut logged: Local<LoggedInvalid>,
 ) {
     for (mut settings, mut player, mut mat) in entities {
         if settings.frame == settings.cur_animation && settings.skin == settings.cur_skin {
@@ -654,29 +659,38 @@ fn update_mdls(
         }
 
         let mdl = mdls.get(&settings.mdl).expect("Missing mdl");
-
-        'set_anim: {
-            if settings.frame != settings.cur_animation {
-                if mdl.frame_anims.get(settings.frame as usize).is_none() {
-                    error!("Missing animation {}", settings.frame);
-                    break 'set_anim;
-                }
-
-                settings.cur_animation = settings.frame;
-                player.select_frame(settings.frame as usize);
+        let handle = settings.mdl.clone();
+        let mut log_invalid = |kind: &'static str, value: u32| {
+            if logged.insert((handle.id(), kind, value)) {
+                let path = handle.path().map(|p| p.to_string()).unwrap_or_default();
+                debug!("No such {kind} {value} in {path}, using {kind} 0");
             }
+        };
+
+        // Like Quake, an out-of-range frame or skin falls back to 0. The requested value is still
+        // recorded so that it isn't retried (and logged) every time the settings change.
+        if settings.frame != settings.cur_animation {
+            let frame = if mdl.frame_anims.get(settings.frame as usize).is_some() {
+                settings.frame
+            } else {
+                log_invalid("frame", settings.frame);
+                0
+            };
+
+            settings.cur_animation = settings.frame;
+            player.select_frame(frame as usize);
         }
 
-        'set_skin: {
-            if settings.skin != settings.cur_skin {
-                let Some(skin) = mdl.textures.get(settings.skin as usize) else {
-                    error!("Missing skin {}", settings.skin);
-                    break 'set_skin;
-                };
+        if settings.skin != settings.cur_skin {
+            let skin = mdl.textures.get(settings.skin as usize).or_else(|| {
+                log_invalid("skin", settings.skin);
+                mdl.textures.first()
+            });
 
-                settings.cur_skin = settings.skin;
+            if let Some(skin) = skin {
                 mat.0 = skin.clone();
             }
+            settings.cur_skin = settings.skin;
         }
     }
 }

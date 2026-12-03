@@ -3,7 +3,8 @@
 
 import bevy_pbr::render::{
     forward_io::VertexOutput,
-    mesh_view_bindings::{globals, view},
+    mesh_view_bindings::{fog, globals, view},
+    mesh_view_types::FOG_MODE_OFF,
 };
 
 struct QuakeSkyMaterial {
@@ -12,6 +13,10 @@ struct QuakeSkyMaterial {
     texture_scale: f32,
     // Unused, but part of the layout.
     sphere_scale: vec3f,
+    // How much of the fog colour to blend into the sky, as QuakeSpasm's `r_skyfog`.
+    sky_fog: f32,
+    // Non-zero to draw `skybox` instead of the layers.
+    has_skybox: u32,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> material: QuakeSkyMaterial;
@@ -23,6 +28,10 @@ struct QuakeSkyMaterial {
 // The right half: the sky behind them.
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var bg_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var bg_sampler: sampler;
+
+// A skybox, e.g. from worldspawn's `sky` key, laid out like Bevy's `Skybox`.
+@group(constants::MATERIAL_BIND_GROUP) @binding(5) var skybox_texture: texture_cube<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(6) var skybox_sampler: sampler;
 
 // `TrenchBroomConfig::scale`
 const QUAKE_UNITS_PER_METRE: f32 = 39.37008;
@@ -53,6 +62,25 @@ fn layer_uv(origin: vec3f, dir: vec3f, height: f32) -> vec2f {
 
 @fragment
 fn fragment(mesh: VertexOutput) -> @location(0) vec4f {
+    var color: vec3f;
+    if material.has_skybox != 0u {
+        let dir = normalize(mesh.world_position.xyz - view.world_position);
+        // Cube maps are left-handed, so negate z, as Bevy's `Skybox` does.
+        color = textureSample(skybox_texture, skybox_sampler, dir * vec3f(1., 1., -1.)).rgb;
+    } else {
+        color = layers(mesh);
+    }
+
+    // Distance fog would hide the sky completely, so blend in a fixed amount of the fog colour.
+    if fog.mode != FOG_MODE_OFF {
+        color = mix(color, fog.base_color.rgb, clamp(material.sky_fog * fog.base_color.a, 0., 1.));
+    }
+
+    return vec4f(color, 1.);
+}
+
+// The classic sky: two scrolling layers from the map's sky texture.
+fn layers(mesh: VertexOutput) -> vec3f {
     // This is calculated per fragment to be correct on sky surfaces that aren't parallel to the
     // layers, such as walls.
     let position = to_quake(mesh.world_position.xyz);
@@ -80,5 +108,5 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4f {
     let luminance = dot(cloud.rgb, vec3f(0.2126729, 0.7151522, 0.0721750));
     let blend = clamp(luminance / CLOUD_OPAQUE_LUMINANCE, 0., 1.);
 
-    return vec4f(mix(sky.rgb, cloud.rgb, blend), 1.);
+    return mix(sky.rgb, cloud.rgb, blend);
 }

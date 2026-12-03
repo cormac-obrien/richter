@@ -182,7 +182,11 @@ impl ServerCtx<'_> {
 
                 k => {
                     let Some(kind) = tables.fields.kind(k) else {
-                        warn!("'{k}' is not a field");
+                        // Like QuakeSpasm, don't warn about worldspawn's fog and sky keys: the
+                        // client reads them from the map, so mods needn't have fields for them.
+                        if k != "fog" && !k.starts_with("sky") {
+                            warn!("'{k}' is not a field");
+                        }
                         continue;
                     };
 
