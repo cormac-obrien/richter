@@ -438,18 +438,12 @@ mod systems {
     pub fn forward_to_server(
         mut forward: MessageReader<ForwardToServer>,
         mut to_server: MessageWriter<ClientMessage>,
-        mut console_out: ResMut<ConsoleOutput>,
-        time: Res<Time<Real>>,
     ) {
         for ForwardToServer { cmd, to, .. } in forward.read() {
             // Commands for a local server are passed on by whatever runs it.
             if *to != ForwardTo::Connection {
                 continue;
             }
-
-            // TODO: Send through the client's own connection once `Connection` is on the client
-            //       entity.
-            console_out.println(format!("Sending \"{}\" to server...", cmd.0), &time);
 
             to_server.write(string_cmd_message(&cmd.to_string()));
         }

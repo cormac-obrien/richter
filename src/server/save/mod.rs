@@ -312,7 +312,7 @@ fn cmd_save(
     };
 
     match result {
-        Ok(path) => format!("Saving game to {}...", path.display()).into(),
+        Ok(_) => default(),
         Err(e) => e.to_string().into(),
     }
 }

@@ -62,7 +62,7 @@ fn caller_server(world: &World, caller: Entity) -> Option<Entity> {
 #[derive(Parser)]
 #[command(name = "map", about = "Load and start a new map")]
 struct Map {
-    map_name: PathBuf,
+    map_name: Option<PathBuf>,
 }
 
 fn cmd_map(In((caller, Map { map_name })): In<(Entity, Map)>, world: &mut World) -> ExecResult {
@@ -70,11 +70,17 @@ fn cmd_map(In((caller, Map { map_name })): In<(Entity, Map)>, world: &mut World)
         return "`map` must be run on a server".into();
     };
 
-    // A fresh session: clients reconnect with new spawn parms, and `serverflags` is reset.
-    end_session(world);
-    start_level(world, server, map_path(map_name), None);
+    if let Some(map_name) = map_name {
+        // A fresh session: clients reconnect with new spawn parms, and `serverflags` is reset.
+        end_session(world);
+        start_level(world, server, map_path(map_name), None);
 
-    default()
+        default()
+    } else if let Some(level_state) = world.get_resource::<LevelState>() {
+        level_state.map_path.clone().into()
+    } else {
+        default()
+    }
 }
 
 #[derive(Parser)]
