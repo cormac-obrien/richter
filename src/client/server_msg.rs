@@ -229,14 +229,14 @@ impl ServerMsgCtx<'_, '_> {
             return;
         };
 
+        let Some(entity) = state.server_entity_to_client_entity.get(&entity_id).cloned() else {
+            debug!("server tried to start sound on nonexistent entity {}", entity_id);
+
+            return;
+        };
+
         trace!("starting sound with id {} on entity {} channel {}", sound_id, entity_id, channel);
 
-        let entity =
-            state.server_entity_to_client_entity.get(&entity_id).cloned().unwrap_or_else(|| {
-                warn!("server tried to start sound on nonexistent entity {}", entity_id);
-
-                state.worldspawn
-            });
         let entity_origin =
             self.transforms.get(entity).map(|trans| trans.translation).unwrap_or_default();
 
