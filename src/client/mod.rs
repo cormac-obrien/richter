@@ -81,7 +81,8 @@ use bevy::{
 };
 use bevy_billboard::plugin::BillboardPlugin;
 use bevy_mod_commands::{
-    Cmd, CmdTextBuffer, CommandsSystems, ConsoleError, CvarCache, CvarCacheExt as _, PendingCommands, RunCmd,
+    Cmd, CmdTextBuffer, CommandsSystems, ConsoleError, CvarCache, CvarCacheExt as _,
+    PendingCommands, RunCmd,
 };
 use input::InputFocus;
 use menu::Menu;

@@ -315,7 +315,8 @@ pub fn local_cmd(world: &mut World, console: Entity, text: &[u8]) {
         warn!("localcmd: console {console} doesn't exist");
         return;
     };
-    let Some(text) = console_ent.entry::<CmdTextBuffer>().or_default().into_mut().push(&text) else {
+    let Some(text) = console_ent.entry::<CmdTextBuffer>().or_default().into_mut().push(&text)
+    else {
         return;
     };
     let cmds = match RunCmd::parse_many(console, &text) {

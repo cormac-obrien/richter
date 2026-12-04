@@ -57,6 +57,8 @@ pub fn register_cvars(app: &mut EntityWorldMut) {
         .cvar("sv_protocol", "666", "The network protocol for new levels: 15 (NetQuake), 666 (FitzQuake) or 999 (RMQ)")
         .cvar("sv_skipprotocol", "1", "1 to send messages to clients in the same process without encoding them, 0 to always encode them")
         .cvar("edgefriction", "2", "Friction multiplier when the player is about to walk off an edge")
+        // TODO: This should be read-only, like in QSS and DarkPlaces.
+        .cvar("pr_checkextension", "1", "1 if QuakeC can use checkextension to query engine extensions (read-only)")
         .cvar_on_set(
             "sv_mintic",
             "0.013888889",

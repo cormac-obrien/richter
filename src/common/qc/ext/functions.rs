@@ -20,6 +20,8 @@ use crate::common::{
 };
 
 /// The extensions that both SSQC and CSQC support, see [`ext_builtins`](super::ext_builtins).
+// TODO: `FRIK_FILE`, `DP_QC_FS_SEARCH`, `DP_QC_WHICHPACK` (and probably others too) are
+// waiting on being able to synchronously access `AssetServer` from QuakeC.
 pub const COMMON_EXTENSIONS: &[&str] = &[
     "DP_QC_ASINACOSATANATAN2TAN",
     "DP_QC_COPYENTITY",
@@ -39,7 +41,6 @@ pub const COMMON_EXTENSIONS: &[&str] = &[
     "DP_QC_FINDCHAIN_TOFIELD",
     "DP_QC_FINDFLAGS",
     "DP_QC_FINDFLOAT",
-    "DP_QC_FS_SEARCH",
     "DP_QC_LOG",
     "DP_QC_MINMAXBOUND",
     "DP_QC_RANDOMVEC",
@@ -56,9 +57,8 @@ pub const COMMON_EXTENSIONS: &[&str] = &[
     "DP_QC_UNLIMITEDTEMPSTRINGS",
     "DP_QC_URI_ESCAPE",
     "DP_QC_VECTORVECTORS",
-    "DP_QC_WHICHPACK",
     "DP_REGISTERCVAR",
-    "FRIK_FILE",
+    "EXT_BITSHIFT",
     "FTE_QC_CHECKCOMMAND",
     "FTE_STRINGS",
     "KRIMZON_SV_PARSECLIENTCOMMAND",
