@@ -11,7 +11,7 @@
 use std::sync::LazyLock;
 
 use bevy::prelude::*;
-use bevy_mod_commands::{ConsoleError, RunCmd};
+use bevy_mod_commands::{CmdTextBuffer, ConsoleError, RunCmd};
 use bevy_mod_scripting::bindings::{InteropError, NamespaceBuilder, V};
 use bevy_mod_scripting_qcvm::QcString;
 use dashmap::DashSet;
@@ -305,9 +305,19 @@ fn next_ent(ctx: &mut QcVmCtx<'_>, start: Entity) -> Entity {
 
 /// Queues console commands on `console`, as `localcmd` does.
 ///
+/// Like `Cbuf_AddText`, text is buffered on `console` until it ends in a newline, as QuakeC often
+/// builds one command from several `localcmd` calls.
+///
 /// Equivalent to `PF_localcmd`.
 pub fn local_cmd(world: &mut World, console: Entity, text: &[u8]) {
     let text = String::from_utf8_lossy(text);
+    let Ok(mut console_ent) = world.get_entity_mut(console) else {
+        warn!("localcmd: console {console} doesn't exist");
+        return;
+    };
+    let Some(text) = console_ent.entry::<CmdTextBuffer>().or_default().into_mut().push(&text) else {
+        return;
+    };
     let cmds = match RunCmd::parse_many(console, &text) {
         Ok(cmds) => cmds,
         Err(e) => {

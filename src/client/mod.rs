@@ -81,7 +81,7 @@ use bevy::{
 };
 use bevy_billboard::plugin::BillboardPlugin;
 use bevy_mod_commands::{
-    Cmd, CommandsSystems, ConsoleError, CvarCache, CvarCacheExt as _, PendingCommands, RunCmd,
+    Cmd, CmdTextBuffer, CommandsSystems, ConsoleError, CvarCache, CvarCacheExt as _, PendingCommands, RunCmd,
 };
 use input::InputFocus;
 use menu::Menu;
@@ -787,6 +787,9 @@ pub struct Connection {
     /// The server time of the last message, like Quake's `cl.mtime[0]`.
     last_msg_time: Duration,
     connected: bool,
+    /// `svc_stufftext` text that doesn't end in a newline yet, as QuakeC often sends one command
+    /// over several `stuffcmd` calls.
+    stuff_text: CmdTextBuffer,
 }
 
 #[derive(Message)]
@@ -823,6 +826,7 @@ impl From<&NewConnection> for Connection {
                 prev_msg_time: Duration::ZERO,
                 last_msg_time: Duration::ZERO,
                 connected: false,
+                stuff_text: default(),
             },
             NewConnection::Demo(demo) => Connection {
                 target: ConnectionTarget::Demo {
@@ -833,6 +837,7 @@ impl From<&NewConnection> for Connection {
                 prev_msg_time: Duration::ZERO,
                 last_msg_time: Duration::ZERO,
                 connected: false,
+                stuff_text: default(),
             },
         }
     }

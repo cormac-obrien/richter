@@ -11,6 +11,7 @@
 //! register commands on it with [`RegisterCmdExt`], give it (or a child of it) [`PendingCommands`]
 //! and trigger [`RunCmd`] on that entity to run commands.
 
+mod buffer;
 mod cache;
 mod cmd;
 mod cvar;
@@ -27,6 +28,7 @@ use bevy_ecs::schedule::{IntoScheduleConfigs as _, SystemSet};
 pub use clap;
 
 pub use self::{
+    buffer::CmdTextBuffer,
     cache::{CvarCache, CvarCacheExt},
     cmd::{CName, Cmd, CmdName, RunCmd, Trigger, UnhandledCmd},
     cvar::{Cvar, CvarValue},

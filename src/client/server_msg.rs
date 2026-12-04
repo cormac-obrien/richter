@@ -349,7 +349,9 @@ impl ServerMsgCtx<'_, '_> {
     }
 
     pub fn stuff_text(&mut self, text: QString) {
-        let text = text.to_str();
+        let Some(text) = self.conn.stuff_text.push(&text.to_str()) else {
+            return;
+        };
         // TODO: This unnecessarily allocates for single commands.
         let commands = bevy_mod_commands::parse::commands(&text);
         match commands {
