@@ -6,7 +6,7 @@
 use std::{ops::ControlFlow, sync::Arc};
 
 use bevy::{ecs::resource::Resource, math::Vec3};
-use bitvec::vec::BitVec;
+use bitvec::{field::BitField, slice::BitSlice, vec::BitVec};
 use qbsp::{
     BspData,
     data::nodes::{BspNodeRef, BspPlane},
@@ -114,30 +114,38 @@ impl Vis {
         }
     }
 
-    /// Adds every leaf visible from `leaf` to `out`, or every leaf if `leaf` has no visibility
-    /// data (like Quake's `Mod_LeafPVS` returning `mod_novis`).
-    fn add_leaf_pvs(&self, leaf: usize, out: &mut BitVec) {
+    /// Adds every leaf in `leaf`'s potentially visible or audible set to `out`, or every leaf if
+    /// `leaf` has no visibility data (like Quake's `Mod_LeafPVS` returning `mod_novis`).
+    fn add_leaf_set(&self, set: LeafSet, leaf: usize, out: &mut BitVec) {
         let num_leaves = self.num_leaves();
         if out.len() < num_leaves {
             out.resize(num_leaves, false);
         }
 
-        let pvs = if self.no_vis || leaf == 0 {
+        let leaves = if self.no_vis || leaf == 0 {
             None
         } else {
-            self.data.potentially_visible_set(leaf).and_then(|pvs| pvs.into_leaf_indices().ok())
+            match set {
+                LeafSet::Visible => self.data.potentially_visible_set(leaf),
+                LeafSet::Audible => self.data.potentially_audible_set(leaf),
+            }
+            .and_then(|leaves| leaves.into_leaf_indices().ok())
         };
 
-        match pvs {
-            Some(pvs) => {
+        match leaves {
+            Some(leaves) => {
                 // `qbsp` decodes up to the total number of leaves rather than `visleafs`, which
                 // reads past the end of this leaf's data, so stop at the last vis leaf.
-                for visible in pvs.take_while(|&visible| visible <= self.visleafs) {
-                    out.set(visible, true);
+                for leaf in leaves.take_while(|&leaf| leaf <= self.visleafs) {
+                    out.set(leaf, true);
                 }
             }
             None => out[..num_leaves].fill(true),
         }
+    }
+
+    fn add_leaf_pvs(&self, leaf: usize, out: &mut BitVec) {
+        self.add_leaf_set(LeafSet::Visible, leaf, out);
     }
 
     /// Replaces `out` with the PVS of the leaf containing `point`, like Quake's
@@ -147,15 +155,35 @@ impl Vis {
         self.add_leaf_pvs(self.leaf_at_point(point), out);
     }
 
+    /// Replaces `out` with the potentially audible set stored in the BSP for the leaf containing
+    /// `point`.
+    ///
+    /// Only Quake 2 maps store this separately; for every other format it's the same as the PVS.
+    /// It is *not* QuakeWorld's PHS (see [`Self::hearable`]).
+    pub fn leaf_audible(&self, point: Vec3, out: &mut BitVec) {
+        out.clear();
+        self.add_leaf_set(LeafSet::Audible, self.leaf_at_point(point), out);
+    }
+
     /// Replaces `out` with the "fat" PVS around `org`: the union of the PVS of every leaf near
     /// `org`. Equivalent to Quake's `SV_FatPVS`.
     pub fn fat_pvs(&self, org: Vec3, out: &mut BitVec) {
+        self.fat_set(LeafSet::Visible, org, out);
+    }
+
+    /// Like [`Self::fat_pvs`], but with the BSP's potentially audible sets (see
+    /// [`Self::leaf_audible`]).
+    pub fn fat_audible(&self, org: Vec3, out: &mut BitVec) {
+        self.fat_set(LeafSet::Audible, org, out);
+    }
+
+    fn fat_set(&self, set: LeafSet, org: Vec3, out: &mut BitVec) {
         out.clear();
         out.resize(self.num_leaves(), false);
 
         let radius = Vec3::splat(FAT_PVS_RADIUS);
         let _ = self.leaves_in_box(org - radius, org + radius, |leaf| {
-            self.add_leaf_pvs(leaf, out);
+            self.add_leaf_set(set, leaf, out);
             ControlFlow::Continue(())
         });
     }
@@ -175,6 +203,25 @@ impl Vis {
         .is_break()
     }
 
+    /// Whether a sound whose source leaf has the potentially audible set `source` (see
+    /// [`Self::leaf_audible`]) can be heard by a listener whose set is `listener`, i.e. whether
+    /// the listener is in the source's potentially hearable set (PHS).
+    ///
+    /// QuakeWorld's `SV_CalcPHS` precomputes `PHS(source) = ⋃ PVS(m) for m ∈ PVS(source)` and
+    /// checks the listener's leaf against it. If the sets are symmetric (which they nearly always
+    /// are), that's the same as the two sets sharing a leaf. Checking that directly avoids
+    /// building the table, which takes O(leaves²) memory and time.
+    ///
+    /// The sets come from the BSP's audible data rather than its visible data, which differ for
+    /// Quake 2 maps. Whether this check is right for those hasn't been verified yet.
+    pub fn hearable(source: &BitSlice, listener: &BitSlice) -> bool {
+        let len = source.len().min(listener.len());
+        source[..len]
+            .chunks(usize::BITS as usize)
+            .zip(listener[..len].chunks(usize::BITS as usize))
+            .any(|(a, b)| a.load_le::<usize>() & b.load_le::<usize>() != 0)
+    }
+
     /// Whether `point` is in `pvs`.
     pub fn point_visible(&self, point: Vec3, pvs: &BitVec) -> bool {
         // Leaf 0 is never visible (Quake: `l < 0`).
@@ -183,6 +230,13 @@ impl Vis {
             leaf => pvs.get(leaf).is_some_and(|bit| *bit),
         }
     }
+}
+
+/// Which of a leaf's sets to read from the BSP.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+enum LeafSet {
+    Visible,
+    Audible,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -336,6 +390,81 @@ mod tests {
             pvs.set(point_leaf, true);
             assert!(vis.box_visible(centre - 1., centre + 1., &pvs));
             assert!(vis.point_visible(centre, &pvs));
+        }
+    }
+
+    /// `hearable` must agree with QuakeWorld's precomputed PHS wherever the PVS is symmetric.
+    #[test]
+    fn hearable_matches_quakeworld_phs() {
+        let vis = lq_e0m1();
+        let all = (0..=vis.visleafs).map(|leaf| pvs_of(&vis, leaf)).collect::<Vec<_>>();
+        let symmetric = |a: usize, b: usize| all[a][b] == all[b][a];
+        let mut mismatches = 0;
+        let mut checked = 0;
+        for source in 1..=vis.visleafs {
+            // `SV_CalcPHS`
+            let mut phs = BitVec::repeat(false, vis.num_leaves());
+            for visible in all[source].iter_ones() {
+                phs |= &all[visible];
+            }
+
+            assert!(phs[source], "Leaf {source} can't hear itself");
+            for visible in all[source].iter_ones() {
+                assert!(phs[visible], "Leaf {source}'s PHS is missing visible leaf {visible}");
+            }
+
+            for listener in 1..=vis.visleafs {
+                let fully_symmetric = all[source].iter_ones().all(|m| symmetric(m, listener));
+                if !fully_symmetric {
+                    continue;
+                }
+                checked += 1;
+                mismatches +=
+                    usize::from(phs[listener] != Vis::hearable(&all[source], &all[listener]));
+            }
+        }
+        assert!(checked > 0);
+        assert_eq!(mismatches, 0, "{mismatches} of {checked} pairs disagree with the PHS");
+    }
+
+    /// Only Quake 2 maps store audible sets separately, so for this map they must match the PVS.
+    #[test]
+    fn audible_matches_visible_for_quake_1() {
+        let vis = lq_e0m1();
+        for leaf in 0..=vis.visleafs {
+            let mut audible = BitVec::new();
+            vis.add_leaf_set(LeafSet::Audible, leaf, &mut audible);
+            assert_eq!(audible, pvs_of(&vis, leaf), "Leaf {leaf}'s audible set isn't its PVS");
+        }
+
+        let mut fat = BitVec::new();
+        let mut fat_audible = BitVec::new();
+        for leaf in 1..=vis.visleafs {
+            let centre = leaf_centre(&vis, leaf);
+            vis.fat_pvs(centre, &mut fat);
+            vis.fat_audible(centre, &mut fat_audible);
+            assert_eq!(fat, fat_audible);
+        }
+    }
+
+    #[test]
+    fn hearable_handles_partial_words() {
+        // Lengths that aren't a multiple of the word size, with the only shared bit in the tail.
+        let mut a = BitVec::repeat(false, 70);
+        let mut b = BitVec::repeat(false, 70);
+        a.set(69, true);
+        assert!(!Vis::hearable(&a, &b));
+        b.set(69, true);
+        assert!(Vis::hearable(&a, &b));
+        assert!(!Vis::hearable(&a[..69], &b[..69]));
+    }
+
+    #[test]
+    fn solid_leaf_is_hearable_everywhere() {
+        let vis = lq_e0m1();
+        let solid = pvs_of(&vis, 0);
+        for leaf in 1..=vis.visleafs {
+            assert!(Vis::hearable(&solid, &pvs_of(&vis, leaf)));
         }
     }
 

@@ -1093,15 +1093,37 @@ impl ServerCtx<'_> {
         // have their origin at the world origin.
         let ent = self.phys(entity)?;
         let position = ent.origin + 0.5 * (ent.mins + ent.maxs);
+        // Like FTE, sounds from brush entities aren't culled: doors and platforms start looping
+        // sounds that only stop when another sound plays on the same channel, so a client that
+        // missed the second sound would hear the loop forever. Sounds without attenuation can be
+        // heard everywhere.
+        let from_brush = ent.solid().is_ok_and(|solid| solid == EntitySolid::Bsp);
         let entity_id = self.edict(entity)?;
 
-        self.level_mut().broadcast.push(ServerCmd::Sound {
-            volume: Some(volume),
-            attenuation: Some(attenuation),
-            entity_id: entity_id as _,
-            channel: channel.into(),
-            sound_id: sound_id as _,
-            position,
+        // Like QuakeWorld's `SV_StartSound`, attenuated sounds are only sent to clients in their
+        // potentially hearable set.
+        let phs_enabled = super::cached_cvars::<super::VisVars>(self.world, self.server())
+            .is_ok_and(|vars| vars.phs != 0 && vars.no_vis == 0);
+        let mut audible = default();
+        let cull = phs_enabled
+            && attenuation != 0.
+            && !from_brush
+            && self.vis().is_some_and(|vis| {
+                vis.leaf_audible(position, &mut audible);
+                true
+            });
+
+        self.level_mut().sounds.push(super::BufferedSound {
+            cmd: ServerCmd::Sound {
+                volume: Some(volume),
+                attenuation: Some(attenuation),
+                entity_id: entity_id as _,
+                channel: channel.into(),
+                sound_id: sound_id as _,
+                position,
+            },
+            cull,
+            audible,
         });
 
         Ok(())

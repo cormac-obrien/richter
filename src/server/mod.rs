@@ -676,6 +676,20 @@ struct VisVars {
     /// If nonzero, send every entity to every client instead of only those in their PVS.
     #[serde(rename(deserialize = "sv_novis"))]
     no_vis: u8,
+    /// If nonzero, only send attenuated sounds to clients in their potentially hearable set.
+    #[serde(rename(deserialize = "sv_phs"))]
+    phs: u8,
+}
+
+/// A sound waiting to be sent with the next snapshot.
+#[derive(Debug)]
+struct BufferedSound {
+    cmd: ServerCmd,
+    /// Whether to only send this to clients that might hear it, like QuakeWorld's
+    /// `MULTICAST_PHS`.
+    cull: bool,
+    /// The BSP's potentially audible set for the leaf the sound starts in, if it's culled.
+    audible: bitvec::vec::BitVec,
 }
 
 /// Cvars controlling the network protocol.
@@ -791,6 +805,9 @@ pub struct LevelState {
     /// Unreliable messages sent to all clients with the next snapshot.
     broadcast: ServerMessageBuf,
 
+    /// Sounds sent with the next snapshot, to the clients that might be able to hear them.
+    sounds: Vec<BufferedSound>,
+
     /// Persistent messages to append to the message sent to clients on sign-on.
     init: ServerMessageBuf,
 
@@ -853,6 +870,7 @@ impl LevelState {
             lightstyles: Vec::new(),
             time: Duration::from_secs(1),
             broadcast: default(),
+            sounds: default(),
             init: default(),
             max_clients,
             last_check_client: 0,
@@ -881,6 +899,7 @@ impl LevelState {
     /// until they are sent rather than cleared here.
     pub fn init_frame(&mut self) {
         self.broadcast.clear();
+        self.sounds.clear();
     }
 
     /// Returns the precache index of a model.
@@ -1995,6 +2014,7 @@ pub mod systems {
         mut entity_cache: Local<Vec<(u16, Entity)>>,
         mut spare_baseline: Local<Box<BitSet>>,
         mut pvs: Local<bitvec::vec::BitVec>,
+        mut audible: Local<bitvec::vec::BitVec>,
     ) {
         {
             let session = world.resource::<Session>();
@@ -2160,8 +2180,28 @@ pub mod systems {
 
             // We add broadcast packets at the end to ensure that entities can spawn before
             // broadcasted events related to those entities
-            let broadcast = &ctx.level().broadcast;
-            packet.append(broadcast);
+            let level = ctx.level();
+            packet.append(&level.broadcast);
+
+            // The listener's audible set is only needed if a sound might be culled. If the
+            // client's eye position isn't known, or culling is disabled, every sound is sent.
+            let cull_sounds = if !no_vis
+                && level.sounds.iter().any(|sound| sound.cull)
+                && let (Some(vis), Ok(org)) = (ctx.vis(), ctx.view_origin(client_entity))
+            {
+                vis.fat_audible(org, &mut audible);
+                true
+            } else {
+                false
+            };
+            for sound in &level.sounds {
+                let hearable = !cull_sounds
+                    || !sound.cull
+                    || crate::common::world::vis::Vis::hearable(&sound.audible, &audible);
+                if hearable {
+                    packet.push(sound.cmd.clone());
+                }
+            }
 
             if let Some(mut client) = world.get_mut::<Client>(client)
                 && let ClientSlotState::Active(active) = &mut client.state

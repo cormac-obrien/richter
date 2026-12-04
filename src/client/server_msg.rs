@@ -229,11 +229,14 @@ impl ServerMsgCtx<'_, '_> {
             return;
         };
 
-        let Some(entity) = state.server_entity_to_client_entity.get(&entity_id).cloned() else {
-            debug!("server tried to start sound on nonexistent entity {}", entity_id);
+        // Sometimes sounds get started on entities like triggers, which aren't networked.
+        // This takes that into account.
+        let entity =
+            state.server_entity_to_client_entity.get(&entity_id).cloned().unwrap_or_else(|| {
+                trace!("starting sound on non-networked entity {entity_id} at {position}");
 
-            return;
-        };
+                state.worldspawn
+            });
 
         trace!("starting sound with id {} on entity {} channel {}", sound_id, entity_id, channel);
 
