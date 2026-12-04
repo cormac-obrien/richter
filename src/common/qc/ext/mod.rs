@@ -64,6 +64,9 @@ impl QcDefs for SeismonDefs {
 }
 
 /// Extension builtins that seismon knows the numbers of, as numbered by DarkPlaces and FTEQW.
+///
+/// These are dispatched by number, as `progs.dat`s can be compiled without builtin names. They
+/// include both the builtins of [`ext_builtins`] and side-specific ones (e.g. SSQC's `addstat`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub enum ExtBuiltinAddr {
     /// `#60`: `sin` (`DP_QC_SINCOSSQRTPOW`)
@@ -86,11 +89,13 @@ pub enum ExtBuiltinAddr {
     CheckExtension,
     /// `#218`: `bitshift` (`EXT_BITSHIFT`)
     BitShift,
+    /// `#232`: `addstat` (SSQC only, see the stub in `server::qc::builtins`)
+    AddStat,
 }
 
 impl ExtBuiltinAddr {
     /// Every extension builtin.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Sin,
         Self::Cos,
         Self::Sqrt,
@@ -101,6 +106,7 @@ impl ExtBuiltinAddr {
         Self::Pow,
         Self::CheckExtension,
         Self::BitShift,
+        Self::AddStat,
     ];
 
     /// The builtin number (`#n` in QuakeC).
@@ -116,6 +122,7 @@ impl ExtBuiltinAddr {
             Self::Pow => 97,
             Self::CheckExtension => 99,
             Self::BitShift => 218,
+            Self::AddStat => 232,
         }
     }
 
@@ -132,6 +139,7 @@ impl ExtBuiltinAddr {
             Self::Pow => "pow",
             Self::CheckExtension => "checkextension",
             Self::BitShift => "bitshift",
+            Self::AddStat => "addstat",
         }
     }
 }
@@ -313,23 +321,12 @@ mod tests {
     }
 
     #[test]
-    fn extension_builtins_are_registered() {
-        let names = ext_builtin_names();
-        for builtin in ExtBuiltinAddr::ALL {
-            assert!(
-                names.iter().any(|name| name == builtin.name()),
-                "{} isn't registered",
-                builtin.name()
-            );
-        }
-    }
-
-    #[test]
     fn builtins_resolve_by_number() {
         let defs: &dyn ErasedDefs = &SeismonDefs;
         assert_eq!(defs.builtin_name(12), Some("vlen"));
         assert_eq!(defs.builtin_name(94), Some("min"));
         assert_eq!(defs.builtin_name(218), Some("bitshift"));
+        assert_eq!(defs.builtin_name(232), Some("addstat"));
         assert_eq!(defs.builtin_name(5), None);
         assert_eq!(defs.crc(), 5927);
         assert_eq!(

@@ -22,7 +22,7 @@ use crate::{
     common::qc::{
         SsqcBuiltins,
         core_builtins::{core_builtins, local_cmd},
-        stub::{Ent, S, Vec3Arg, string, var_string},
+        stub::{Ent, Fld, S, Vec3Arg, string, var_string},
     },
     server::{
         MsgDest, ServerCtx,
@@ -123,6 +123,12 @@ pub fn register(world: &mut World) {
     .register("precache_sound2", precache_sound)
     .register("precache_model", precache_model)
     .register("precache_model2", precache_model)
+    // `addstat` (DarkPlaces `#232`) sends an entity field to the client's CSQC as a stat. We don't
+    // have CSQC, and we don't advertise CSQC support or any extension that provides `addstat`: this
+    // stub only exists as a hack so Arcane Dimensions can run. Its `worldspawn` calls `addstat`
+    // unconditionally whenever `pr_checkextension` is set, and an unknown builtin there would abort
+    // the rest of `worldspawn`.
+    .register("addstat", |_index: f32, _type: f32, _field: Fld| {})
     .register("stuffcmd", |e: Ent, s: S| {
         with_ctx(|ctx| {
             let entity = entity(&e)?;
@@ -574,4 +580,30 @@ fn builtin_move_to_goal(ctx: &mut ServerCtx<'_>, dist: f32) -> Result<f32, Serve
     // TODO: `movetogoal` seemingly doesn't return anything in Quake should we remove this?
     let did_move = crate::common::world::movement::move_to_goal(ctx, this_id, dist)?;
     Ok(if did_move { 1. } else { 0. })
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy_mod_scripting::bindings::AppScriptFunctionRegistry;
+
+    use super::*;
+    use crate::common::qc::ext::ExtBuiltinAddr;
+
+    #[test]
+    fn extension_builtins_are_registered() {
+        let mut world = World::new();
+        register(&mut world);
+        let registry = world.resource::<AppScriptFunctionRegistry>().read();
+        let names = registry
+            .iter_type(TypeId::of::<SsqcBuiltins>())
+            .map(|(key, _)| key.name.to_string())
+            .collect::<Vec<_>>();
+        for builtin in ExtBuiltinAddr::ALL {
+            assert!(
+                names.iter().any(|name| name == builtin.name()),
+                "{} isn't registered for SSQC",
+                builtin.name()
+            );
+        }
+    }
 }
