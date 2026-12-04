@@ -6,7 +6,7 @@
 use std::{ops::ControlFlow, sync::Arc};
 
 use bevy::{ecs::resource::Resource, math::Vec3};
-use bitvec::vec::BitVec;
+use bitvec::{field::BitField, slice::BitSlice, vec::BitVec};
 use qbsp::{
     BspData,
     data::nodes::{BspNodeRef, BspPlane},
@@ -175,6 +175,22 @@ impl Vis {
         .is_break()
     }
 
+    /// Whether a sound whose source leaf has the PVS `source_pvs` can be heard by a listener whose
+    /// PVS is `listener_pvs`, i.e. whether the listener is in the source's potentially hearable
+    /// set (PHS).
+    ///
+    /// QuakeWorld's `SV_CalcPHS` precomputes `PHS(source) = ⋃ PVS(m) for m ∈ PVS(source)` and
+    /// checks the listener's leaf against it. If the PVS is symmetric (which it nearly always
+    /// is), that's the same as the two PVSs sharing a leaf. Checking that directly avoids
+    /// building the table, which takes O(leaves²) memory and time.
+    pub fn hearable(source_pvs: &BitSlice, listener_pvs: &BitSlice) -> bool {
+        let len = source_pvs.len().min(listener_pvs.len());
+        source_pvs[..len]
+            .chunks(usize::BITS as usize)
+            .zip(listener_pvs[..len].chunks(usize::BITS as usize))
+            .any(|(a, b)| a.load_le::<usize>() & b.load_le::<usize>() != 0)
+    }
+
     /// Whether `point` is in `pvs`.
     pub fn point_visible(&self, point: Vec3, pvs: &BitVec) -> bool {
         // Leaf 0 is never visible (Quake: `l < 0`).
@@ -336,6 +352,61 @@ mod tests {
             pvs.set(point_leaf, true);
             assert!(vis.box_visible(centre - 1., centre + 1., &pvs));
             assert!(vis.point_visible(centre, &pvs));
+        }
+    }
+
+    /// `hearable` must agree with QuakeWorld's precomputed PHS wherever the PVS is symmetric.
+    #[test]
+    fn hearable_matches_quakeworld_phs() {
+        let vis = lq_e0m1();
+        let all = (0..=vis.visleafs).map(|leaf| pvs_of(&vis, leaf)).collect::<Vec<_>>();
+        let symmetric = |a: usize, b: usize| all[a][b] == all[b][a];
+        let mut mismatches = 0;
+        let mut checked = 0;
+        for source in 1..=vis.visleafs {
+            // `SV_CalcPHS`
+            let mut phs = BitVec::repeat(false, vis.num_leaves());
+            for visible in all[source].iter_ones() {
+                phs |= &all[visible];
+            }
+
+            assert!(phs[source], "Leaf {source} can't hear itself");
+            for visible in all[source].iter_ones() {
+                assert!(phs[visible], "Leaf {source}'s PHS is missing visible leaf {visible}");
+            }
+
+            for listener in 1..=vis.visleafs {
+                let fully_symmetric = all[source].iter_ones().all(|m| symmetric(m, listener));
+                if !fully_symmetric {
+                    continue;
+                }
+                checked += 1;
+                mismatches +=
+                    usize::from(phs[listener] != Vis::hearable(&all[source], &all[listener]));
+            }
+        }
+        assert!(checked > 0);
+        assert_eq!(mismatches, 0, "{mismatches} of {checked} pairs disagree with the PHS");
+    }
+
+    #[test]
+    fn hearable_handles_partial_words() {
+        // Lengths that aren't a multiple of the word size, with the only shared bit in the tail.
+        let mut a = BitVec::repeat(false, 70);
+        let mut b = BitVec::repeat(false, 70);
+        a.set(69, true);
+        assert!(!Vis::hearable(&a, &b));
+        b.set(69, true);
+        assert!(Vis::hearable(&a, &b));
+        assert!(!Vis::hearable(&a[..69], &b[..69]));
+    }
+
+    #[test]
+    fn solid_leaf_is_hearable_everywhere() {
+        let vis = lq_e0m1();
+        let solid = pvs_of(&vis, 0);
+        for leaf in 1..=vis.visleafs {
+            assert!(Vis::hearable(&solid, &pvs_of(&vis, leaf)));
         }
     }
 
