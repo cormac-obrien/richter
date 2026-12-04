@@ -229,13 +229,11 @@ impl ServerMsgCtx<'_, '_> {
             return;
         };
 
-        // Sounds are often started on entities that are never networked because they have no
-        // model (triggers, or temporary entities like `play_teleport`'s). Like Quake's
-        // `CL_ParseStartSoundPacket`, these still play at the position in the packet: on
-        // worldspawn, the relative origin computed below is that absolute position.
+        // Sometimes sounds get started on entities like triggers, which aren't networked.
+        // This takes that into account.
         let entity =
             state.server_entity_to_client_entity.get(&entity_id).cloned().unwrap_or_else(|| {
-                trace!("starting sound on unnetworked entity {entity_id} at {position}");
+                trace!("starting sound on non-networked entity {entity_id} at {position}");
 
                 state.worldspawn
             });
