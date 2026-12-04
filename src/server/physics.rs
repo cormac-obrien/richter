@@ -1104,12 +1104,12 @@ impl ServerCtx<'_> {
         // potentially hearable set.
         let phs_enabled = super::cached_cvars::<super::VisVars>(self.world, self.server())
             .is_ok_and(|vars| vars.phs != 0 && vars.no_vis == 0);
-        let mut pvs = default();
+        let mut audible = default();
         let cull = phs_enabled
             && attenuation != 0.
             && !from_brush
             && self.vis().is_some_and(|vis| {
-                vis.leaf_pvs(position, &mut pvs);
+                vis.leaf_audible(position, &mut audible);
                 true
             });
 
@@ -1123,7 +1123,7 @@ impl ServerCtx<'_> {
                 position,
             },
             cull,
-            pvs,
+            audible,
         });
 
         Ok(())

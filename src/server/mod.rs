@@ -688,8 +688,8 @@ struct BufferedSound {
     /// Whether to only send this to clients that might hear it, like QuakeWorld's
     /// `MULTICAST_PHS`.
     cull: bool,
-    /// The PVS of the leaf the sound starts in, if it's culled.
-    pvs: bitvec::vec::BitVec,
+    /// The BSP's potentially audible set for the leaf the sound starts in, if it's culled.
+    audible: bitvec::vec::BitVec,
 }
 
 /// Cvars controlling the network protocol.
@@ -2014,6 +2014,7 @@ pub mod systems {
         mut entity_cache: Local<Vec<(u16, Entity)>>,
         mut spare_baseline: Local<Box<BitSet>>,
         mut pvs: Local<bitvec::vec::BitVec>,
+        mut audible: Local<bitvec::vec::BitVec>,
     ) {
         {
             let session = world.resource::<Session>();
@@ -2131,7 +2132,6 @@ pub mod systems {
                 }
                 _ => None,
             };
-            let have_pvs = vis.is_some();
 
             // Skip world entity
             entity_cache.extend(ctx.edicts().range(1..));
@@ -2183,12 +2183,21 @@ pub mod systems {
             let level = ctx.level();
             packet.append(&level.broadcast);
 
-            // `pvs` is only filled in if the client's eye position is known and culling is
-            // enabled.
+            // The listener's audible set is only needed if a sound might be culled. If the
+            // client's eye position isn't known, or culling is disabled, every sound is sent.
+            let cull_sounds = if !no_vis
+                && level.sounds.iter().any(|sound| sound.cull)
+                && let (Some(vis), Ok(org)) = (ctx.vis(), ctx.view_origin(client_entity))
+            {
+                vis.fat_audible(org, &mut audible);
+                true
+            } else {
+                false
+            };
             for sound in &level.sounds {
-                let hearable = !sound.cull
-                    || !have_pvs
-                    || crate::common::world::vis::Vis::hearable(&sound.pvs, &pvs);
+                let hearable = !cull_sounds
+                    || !sound.cull
+                    || crate::common::world::vis::Vis::hearable(&sound.audible, &audible);
                 if hearable {
                     packet.push(sound.cmd.clone());
                 }
