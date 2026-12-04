@@ -110,7 +110,7 @@ See [issues](https://github.com/eira-fransham/seismon/issues) for a reasonably-u
     - [x] Keyframe animation
       - [x] Static keyframes
       - [x] Animated keyframes
-    - [ ] Keyframe interpolation
+    - [x] Keyframe interpolation
     - [x] Ambient lighting
     - [x] Viewmodel rendering
   - UI
