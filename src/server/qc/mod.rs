@@ -19,12 +19,12 @@ use bevy_mod_scripting_qcvm::{
     QcVmConfig, RemovedEntities,
     qcvm::{MissingArguments, VmOptions},
 };
-use qcvm_defs_quake1::Quake1;
 
 pub use crate::common::qc::is_storable;
 use crate::common::{
     qc::{
         QcStorage, QcStorageImpl, SsqcBuiltins, add_core_plugin,
+        ext::SeismonDefs,
         storage::{self, QcHandle},
     },
     script::{self, ScriptFn},
@@ -77,7 +77,7 @@ pub fn level_vm(world: &World, tables: &QcTables) -> Option<bevy_mod_scripting_q
 
 /// The configuration of the server's VM, for the worldspawn that `progs.dat` is attached to.
 pub fn vm_config() -> QcVmConfig {
-    QcVmConfig::new::<SsqcBuiltins>(&Quake1)
+    QcVmConfig::new::<SsqcBuiltins>(&SeismonDefs)
         .with_options(VmOptions {
             // `id1/progs.dat` relies on stale parameters: `ogre_smash12` calls `ai_charge()`
             // without its argument, so it gets whatever the last call left in `OFS_PARM0`.

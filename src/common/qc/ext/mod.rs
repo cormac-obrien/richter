@@ -26,7 +26,11 @@ use bevy::prelude::*;
 use bevy_mod_scripting::bindings::{
     InteropError, NamespaceBuilder, ReflectBase, ScriptValue, ThreadWorldContainer, V,
 };
-use bevy_mod_scripting_qcvm::{QcEntity, QcField, QcString};
+use bevy_mod_scripting_qcvm::{
+    QcEntity, QcField, QcString,
+    qcvm::{BuiltinAddress, QcDefs, strum::VariantArray},
+};
+use qcvm_defs_quake1::{BuiltinAddr, FieldAddr, GlobalAddr, Quake1};
 
 use crate::common::script::ScriptFn;
 
@@ -40,6 +44,155 @@ pub fn ext_builtins<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
     entities::register(ns);
     files::register(ns);
     functions::register(ns);
+}
+
+/// The defs of the `progs.dat`s that seismon runs: [`Quake1`]'s globals and fields, with the
+/// numbers of the extension builtins that seismon supports on top of Quake's.
+///
+/// Builtins whose number is known to the defs are dispatched by number under their canonical name,
+/// so `progs.dat`s can declare them under any name (e.g. Arcane Dimensions' `ext_min3 = #94`).
+/// Extension builtins that aren't listed here are still looked up by their name in the `progs.dat`.
+#[derive(Debug, Copy, Clone, Default)]
+pub struct SeismonDefs;
+
+impl QcDefs for SeismonDefs {
+    type GlobalAddr = GlobalAddr;
+    type FieldAddr = FieldAddr;
+    type BuiltinAddr = SeismonBuiltinAddr;
+
+    const CRC: i32 = <Quake1 as QcDefs>::CRC;
+}
+
+/// Extension builtins that seismon knows the numbers of, as numbered by DarkPlaces and FTEQW.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub enum ExtBuiltinAddr {
+    /// `#60`: `sin` (`DP_QC_SINCOSSQRTPOW`)
+    Sin,
+    /// `#61`: `cos` (`DP_QC_SINCOSSQRTPOW`)
+    Cos,
+    /// `#62`: `sqrt` (`DP_QC_SINCOSSQRTPOW`)
+    Sqrt,
+    /// `#91`: `randomvec` (`DP_QC_RANDOMVEC`)
+    RandomVec,
+    /// `#94`: `min` (`DP_QC_MINMAXBOUND`)
+    Min,
+    /// `#95`: `max` (`DP_QC_MINMAXBOUND`)
+    Max,
+    /// `#96`: `bound` (`DP_QC_MINMAXBOUND`)
+    Bound,
+    /// `#97`: `pow` (`DP_QC_SINCOSSQRTPOW`)
+    Pow,
+    /// `#99`: `checkextension`
+    CheckExtension,
+    /// `#218`: `bitshift` (`EXT_BITSHIFT`)
+    BitShift,
+}
+
+impl ExtBuiltinAddr {
+    /// Every extension builtin.
+    pub const ALL: [Self; 10] = [
+        Self::Sin,
+        Self::Cos,
+        Self::Sqrt,
+        Self::RandomVec,
+        Self::Min,
+        Self::Max,
+        Self::Bound,
+        Self::Pow,
+        Self::CheckExtension,
+        Self::BitShift,
+    ];
+
+    /// The builtin number (`#n` in QuakeC).
+    pub const fn number(self) -> u32 {
+        match self {
+            Self::Sin => 60,
+            Self::Cos => 61,
+            Self::Sqrt => 62,
+            Self::RandomVec => 91,
+            Self::Min => 94,
+            Self::Max => 95,
+            Self::Bound => 96,
+            Self::Pow => 97,
+            Self::CheckExtension => 99,
+            Self::BitShift => 218,
+        }
+    }
+
+    /// The name that the builtin is registered under.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Sin => "sin",
+            Self::Cos => "cos",
+            Self::Sqrt => "sqrt",
+            Self::RandomVec => "randomvec",
+            Self::Min => "min",
+            Self::Max => "max",
+            Self::Bound => "bound",
+            Self::Pow => "pow",
+            Self::CheckExtension => "checkextension",
+            Self::BitShift => "bitshift",
+        }
+    }
+}
+
+/// The builtins of [`SeismonDefs`]: Quake's, and the [extensions](ExtBuiltinAddr).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub enum SeismonBuiltinAddr {
+    Quake1(BuiltinAddr),
+    Ext(ExtBuiltinAddr),
+}
+
+const QUAKE1_BUILTINS: &[BuiltinAddr] = <BuiltinAddr as VariantArray>::VARIANTS;
+
+const SEISMON_BUILTINS: [SeismonBuiltinAddr; QUAKE1_BUILTINS.len() + ExtBuiltinAddr::ALL.len()] = {
+    let mut out = [SeismonBuiltinAddr::Ext(ExtBuiltinAddr::Sin);
+        QUAKE1_BUILTINS.len() + ExtBuiltinAddr::ALL.len()];
+    let mut i = 0;
+    while i < QUAKE1_BUILTINS.len() {
+        out[i] = SeismonBuiltinAddr::Quake1(QUAKE1_BUILTINS[i]);
+        i += 1;
+    }
+    let mut j = 0;
+    while j < ExtBuiltinAddr::ALL.len() {
+        out[i + j] = SeismonBuiltinAddr::Ext(ExtBuiltinAddr::ALL[j]);
+        j += 1;
+    }
+    out
+};
+
+impl VariantArray for SeismonBuiltinAddr {
+    const VARIANTS: &'static [Self] = &SEISMON_BUILTINS;
+}
+
+impl BuiltinAddress for SeismonBuiltinAddr {
+    fn number(&self) -> u32 {
+        match self {
+            Self::Quake1(builtin) => builtin.number(),
+            Self::Ext(builtin) => builtin.number(),
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Quake1(builtin) => builtin.name(),
+            Self::Ext(builtin) => builtin.name(),
+        }
+    }
+
+    fn from_number(n: u32) -> Option<Self> {
+        match ExtBuiltinAddr::ALL.into_iter().find(|builtin| builtin.number() == n) {
+            Some(builtin) => Some(Self::Ext(builtin)),
+            None => BuiltinAddr::from_number(n).map(Self::Quake1),
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        match ExtBuiltinAddr::ALL.into_iter().find(|builtin| builtin.name() == name) {
+            Some(builtin) => Some(Self::Ext(builtin)),
+            None => BuiltinAddr::from_name(name).map(Self::Quake1),
+        }
+    }
 }
 
 /// The names of the builtins that [`ext_builtins`] registers.
@@ -137,5 +290,51 @@ impl AnyArg {
             Self::String(s) => s.as_bytes().unwrap_or_default(),
             _ => &[],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy_mod_scripting_qcvm::qcvm::{BuiltinAddress, ErasedDefs};
+    use qcvm_defs_quake1::BuiltinAddr;
+
+    use super::*;
+
+    #[test]
+    fn extension_numbers_dont_shadow_quake() {
+        for builtin in ExtBuiltinAddr::ALL {
+            assert_eq!(
+                BuiltinAddr::from_number(builtin.number()),
+                None,
+                "#{} is one of Quake's builtins",
+                builtin.number()
+            );
+        }
+    }
+
+    #[test]
+    fn extension_builtins_are_registered() {
+        let names = ext_builtin_names();
+        for builtin in ExtBuiltinAddr::ALL {
+            assert!(
+                names.iter().any(|name| name == builtin.name()),
+                "{} isn't registered",
+                builtin.name()
+            );
+        }
+    }
+
+    #[test]
+    fn builtins_resolve_by_number() {
+        let defs: &dyn ErasedDefs = &SeismonDefs;
+        assert_eq!(defs.builtin_name(12), Some("vlen"));
+        assert_eq!(defs.builtin_name(94), Some("min"));
+        assert_eq!(defs.builtin_name(218), Some("bitshift"));
+        assert_eq!(defs.builtin_name(5), None);
+        assert_eq!(defs.crc(), 5927);
+        assert_eq!(
+            SeismonBuiltinAddr::VARIANTS.len(),
+            BuiltinAddr::VARIANTS.len() + ExtBuiltinAddr::ALL.len()
+        );
     }
 }
