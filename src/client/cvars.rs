@@ -136,6 +136,22 @@ pub fn register_cvars(client: &mut EntityWorldMut) {
         Cvar::new("0.5").archive(),
         "how much of the fog colour to blend into the sky, from 0 to 1",
     );
+    client.cvar(
+        "r_lightgrids",
+        Cvar::new("1").archive(),
+        "whether models are lit by the map's light grid, if it has one (0: flat light, 1: on)",
+    );
+    client.cvar(
+        "r_shadows",
+        Cvar::new("2").archive(),
+        "the kind of shadows models cast (0: none, 1: soft blobs under their feet, 2: soft \
+         shadows cast away from the light, or blobs on maps without a light grid)",
+    );
+    client.cvar(
+        "r_shadowalpha",
+        Cvar::new("0.8").archive(),
+        "how dark model shadows are at their centre, from 0 to 1",
+    );
     client.cvar_on_set(
         "r_lerpmodels",
         Cvar::new("1").archive(),

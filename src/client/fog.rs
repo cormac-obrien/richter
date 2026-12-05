@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use bevy_mod_commands::{ExecResult, RegisterCmdExt as _};
 use clap::Parser;
 
-use super::{Connection, WorldCameraFilter};
+use super::{Connection, ServerMessageSystems, WorldCameraFilter};
 
 /// Quake units per Bevy unit (metre).
 const QUAKE_UNITS_PER_METRE: f32 = 39.37008;
@@ -118,7 +118,8 @@ pub(crate) struct FogPlugin;
 
 impl Plugin for FogPlugin {
     fn build(&self, app: &mut App) {
-        app.add_message::<SetFog>().add_systems(Update, (set_fog, apply_fog).chain());
+        app.add_message::<SetFog>()
+            .add_systems(Update, (set_fog, apply_fog).chain().after(ServerMessageSystems));
     }
 }
 

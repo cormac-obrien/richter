@@ -286,9 +286,9 @@ pub fn apply_view_effects(
                 write_if_neq!(*transform, new);
             } else if let Ok((_transform, _base)) = viewmodels.get_mut(child) {
                 // TODO: Bob cycle is messed up
-                // The viewmodel is rendered by the overlay camera, which doesn't move with the
-                // view, so only the bob relative to the eye applies (forward * bob * 0.4). The
-                // overlay camera looks down -Z.
+                // The viewmodel is a child of the world camera, so it already follows the eye;
+                // only the bob relative to the eye applies (forward * bob * 0.4). The camera
+                // looks down -Z.
                 // let new = Transform {
                 //     translation: base.0.translation + Vec3::NEG_Z * bob * 0.4,
                 //     ..base.0

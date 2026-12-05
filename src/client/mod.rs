@@ -1,4 +1,6 @@
 mod alt_texture;
+mod blob_shadow;
+mod brush_model_lighting;
 pub mod commands;
 pub mod console;
 // TODO: Put this behind a feature flag
@@ -86,7 +88,7 @@ use bevy_mod_commands::{
 };
 use input::InputFocus;
 use menu::Menu;
-use seismon_bsp::BspLoaderPlugins;
+use seismon_bsp::{BspLoaderPlugins, config::BspLoaderConfig};
 use seismon_utils::{QAngles, QString};
 use serde::Deserialize;
 use snafu::Snafu;
@@ -246,6 +248,8 @@ pub fn default_world_camera() -> impl Bundle {
     (
         Name::new("World Camera"),
         Camera3d::default(),
+        // Needed by blob shadows, which darken the surfaces found in the depth prepass.
+        bevy::core_pipeline::prepass::DepthPrepass,
         Projection::Perspective(PerspectiveProjection { fov: 90_f32.to_radians(), ..default() }),
         Transform::from_translation(Vec3::new(0.0, 0.0, 22.0)).with_rotation(Quat::from_euler(
             EulerRot::XYZ,
@@ -257,6 +261,13 @@ pub fn default_world_camera() -> impl Bundle {
         Template,
     )
 }
+
+/// Parses and applies this frame's server messages, which spawn and despawn entities (e.g. the
+/// view's cameras and the worldspawn), then follows the server's time. Needs to be run before
+/// anything that queries those entities, otherwise they'll crash when trying to run commands
+/// (as the entities will be despawned after querying but before commands are applied)
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ServerMessageSystems;
 
 pub const OVERLAY_RENDER_LAYER: Layer = 1;
 
@@ -291,6 +302,46 @@ pub fn default_overlay_camera() -> impl Bundle {
         Visibility::Visible,
         Template,
     )
+}
+
+fn bsp_loader_config() -> BspLoaderConfig {
+    let config = sky::configure_sky(Default::default());
+    // Irradiance volumes are baked from the same light as the lightmaps, so they need the same
+    // scale for models to match the walls around them.
+    let default_irradiance_volume_intensity =
+        config.lightmap_exposure.unwrap_or_else(|| StandardMaterial::default().lightmap_exposure);
+    BspLoaderConfig { default_irradiance_volume_intensity, ..config }
+}
+
+#[derive(Deserialize, Clone, Copy, Debug)]
+struct LightGridVars {
+    /// Whether models are lit by the map's light grid, if it has one (0: off, 1: on).
+    r_lightgrids: f32,
+}
+
+/// Lights models with flat light when the map has no light grid, or when `r_lightgrids` is
+/// off, as they would otherwise be unlit.
+fn update_model_flat_lighting(
+    client: Single<(&bevy_mod_commands::Registry, &CvarCache<LightGridVars>), With<ClientRoot>>,
+    // Items' own light grids only light the item, not the map.
+    volumes: Query<
+        (),
+        (With<bevy::light::IrradianceVolume>, Without<brush_model_lighting::ItemLightProbe>),
+    >,
+    mut flat: ResMut<bevy_mod_mdl::MdlFlatLighting>,
+) {
+    let (registry, vars) = *client;
+    let use_light_grids = match vars.read(registry) {
+        Ok(vars) => vars.r_lightgrids != 0.,
+        Err(e) => {
+            error!("Could not read light grid cvars: {e}");
+            true
+        }
+    };
+
+    flat.set_if_neq(bevy_mod_mdl::MdlFlatLighting {
+        enabled: !use_light_grids || volumes.is_empty(),
+    });
 }
 
 #[derive(States, Default, Debug, Clone, PartialEq, Eq, Hash, Reflect)]
@@ -410,6 +461,7 @@ where
                     systems::follow_server_time,
                 )
                     .chain()
+                    .in_set(ServerMessageSystems)
                     .run_if(connecting_or_in_game()),
             )
             // Interpolate towards the messages that just arrived, at the time chosen for them.
@@ -486,9 +538,15 @@ where
             .add_plugins(InventoryPlugin::default())
             .add_plugins(particles::ParticlesPlugin)
             .add_plugins(temp_entity::TempEntityPlugin)
-            .add_plugins(BspLoaderPlugins(sky::configure_sky(Default::default())))
+            .add_plugins(BspLoaderPlugins(bsp_loader_config()))
+            // Quake has no ambient light: unlit areas are dark, and models are lit by the map's
+            // irradiance volume, or by flat light if it has none.
+            .insert_resource(GlobalAmbientLight::NONE)
+            .add_systems(Update, update_model_flat_lighting.after(ServerMessageSystems))
             .add_plugins(sky::SkyPlugin)
             .add_plugins(model_instance::ModelInstancePlugin)
+            .add_plugins(blob_shadow::BlobShadowPlugin)
+            .add_plugins(brush_model_lighting::BrushModelLightingPlugin)
             .add_plugins(fog::FogPlugin)
             .add_plugins(skybox::SkyboxPlugin)
             .add_plugins(BillboardPlugin);
@@ -501,7 +559,9 @@ where
             .cache_cvars::<ClientRoot, view::KickVars>()
             .cache_cvars::<ClientRoot, view::IdleVars>()
             .cache_cvars::<ClientRoot, ColorShiftVars>()
-            .cache_cvars::<ClientRoot, skybox::SkyVars>();
+            .cache_cvars::<ClientRoot, skybox::SkyVars>()
+            .cache_cvars::<ClientRoot, blob_shadow::ShadowVars>()
+            .cache_cvars::<ClientRoot, LightGridVars>();
 
         let mut client = app.world_mut().spawn((
             ClientRoot,

@@ -38,7 +38,7 @@ use bevy::{
     utils::default,
     world_serialization::{WorldAsset, WorldAssetRoot},
 };
-use bevy_mod_mdl::MdlSettings;
+use bevy_mod_mdl::{MdlForceFlatLighting, MdlSettings};
 use bevy_seedling::sample::AudioSample;
 use bitvec::vec::BitVec;
 use hashbrown::{HashMap, hash_map::Entry};
@@ -551,6 +551,12 @@ impl ClientState {
                         ),
                     ),
                     MdlSettings { frame: player_data.weapon_frame.unwrap_or_default(), skin: 0 },
+                    // The viewmodel is drawn by the overlay camera, which Bevy doesn't give the
+                    // map's irradiance volume (light probes ignore `RenderLayers` when they're
+                    // assigned to clusters), so it's always lit as if there were no light grid.
+                    //
+                    // TODO: Light the viewmodel with the light grid once Bevy PR #26826 is merged.
+                    MdlForceFlatLighting,
                     RenderLayers::layer(OVERLAY_RENDER_LAYER),
                     ViewFor(ent),
                 ))

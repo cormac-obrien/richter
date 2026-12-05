@@ -1,15 +1,16 @@
-use bevy_app::{Plugin, PostUpdate};
+use bevy_app::{Plugin, PostUpdate, Update};
 use bevy_asset::{
     Asset, AssetApp, AssetEvent, AssetId, AssetLoader, Assets, Handle, RenderAssetUsages,
 };
 use bevy_ecs::{
-    change_detection::{DetectChanges as _, Mut},
+    change_detection::{DetectChanges as _, DetectChangesMut as _, Mut},
     component::Component,
     entity::Entity,
     hierarchy::{ChildOf, Children},
     message::MessageReader,
-    query::{Added, Changed, Has, Without},
-    reflect::ReflectComponent,
+    query::{Added, Changed, Has, With, Without},
+    reflect::{ReflectComponent, ReflectResource},
+    resource::Resource,
     schedule::IntoScheduleConfigs as _,
     system::{Commands, EntityCommand, Local, ParamSet, Query, Res, ResMut},
     world::{EntityWorldMut, World},
@@ -72,6 +73,9 @@ impl Plugin for MdlPlugin {
             .register_type::<MdlInterpolation>()
             .register_type::<MdlNoLerp>()
             .init_resource::<MdlInterpolation>()
+            .register_type::<MdlFlatLighting>()
+            .register_type::<MdlForceFlatLighting>()
+            .init_resource::<MdlFlatLighting>()
             .register_type::<MdlFlagRocket>()
             .register_type::<MdlFlagGrenade>()
             .register_type::<MdlFlagGib>()
@@ -93,7 +97,85 @@ impl Plugin for MdlPlugin {
                     .chain()
                     // Clip changes must be written to the instance buffers this frame.
                     .before(bevy_open_vat::system::update_instance_data),
-            );
+            )
+            // In `Update` so that the meshes are re-specialised in this frame's `PostUpdate`.
+            .add_systems(Update, apply_flat_lighting);
+    }
+
+    fn finish(&self, app: &mut bevy_app::App) {
+        let image = app.world_mut().resource_mut::<Assets<Image>>().add(Image::new(
+            Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            TextureDimension::D2,
+            vec![FLAT_LIGHT_LEVEL, FLAT_LIGHT_LEVEL, FLAT_LIGHT_LEVEL, 255],
+            // Use the same format as BSPs, so we can normalise light against one another
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::RENDER_WORLD,
+        ));
+        app.insert_resource(MdlFlatLightmap(image));
+    }
+}
+
+/// The light level (as a lightmap byte) that models are lit with when [`MdlFlatLighting`] is on.
+const FLAT_LIGHT_LEVEL: u8 = 64;
+
+/// The lightmap exposure of models' materials, which has to match the exposure of the BSP's
+/// lightmaps (`seismon_bsp`'s default) for [`FLAT_LIGHT_LEVEL`] to be as bright as the world.
+const LIGHTMAP_EXPOSURE: f32 = 10_000.;
+
+/// Whether models are lit with a flat, single-texel lightmap instead of light probes (e.g. a
+/// map's lightgrid). This is a global setting, for a per-model override see [`MdlForceFlatLighting`].
+#[derive(Resource, Reflect, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[reflect(Resource)]
+pub struct MdlFlatLighting {
+    pub enabled: bool,
+}
+
+/// Always lights the model of this entity (an entity with [`MdlSettings`]) with the flat lightmap
+/// of [`MdlFlatLighting`], even when [`MdlFlatLighting`] is off. Used for the viewmodel until Bevy
+/// PR #26826 is merged.
+#[derive(Component, Reflect, Clone, Copy, Debug, Default)]
+#[reflect(Component)]
+pub struct MdlForceFlatLighting;
+
+/// One-texel lightmap of [`MdlFlatLighting`], shared by every model.
+#[derive(Resource)]
+struct MdlFlatLightmap(Handle<Image>);
+
+/// Processes [`MdlFlatLighting`] and [`MdlForceFlatLighting`] and applies/removes the dummy lightmap
+/// appropriately.
+fn apply_flat_lighting(
+    mut commands: Commands,
+    flat: Res<MdlFlatLighting>,
+    lightmap: Res<MdlFlatLightmap>,
+    mut unlit: Query<
+        (Entity, &mut Mesh3d, &ChildOf),
+        (With<CalculatedMdlSettings>, Without<Lightmap>),
+    >,
+    mut lit: Query<(Entity, &mut Mesh3d, &ChildOf), (With<CalculatedMdlSettings>, With<Lightmap>)>,
+    forced: Query<(), With<MdlForceFlatLighting>>,
+) {
+    // A model's root entity is a child of the entity with its `MdlSettings` because of the scene structure.
+    let wants_flat = |ChildOf(parent): &ChildOf| flat.enabled || forced.contains(*parent);
+
+    // We need to manually mark the mesh as changed in each of these loops, otherwise Bevy doesn't re-specialise
+    // the pipeline when the lightmap is added/removed.
+
+    for (entity, mut mesh, child_of) in &mut unlit {
+        if wants_flat(child_of) {
+            mesh.set_changed();
+            commands.entity(entity).try_insert(Lightmap {
+                image: lightmap.0.clone(),
+                uv_rect: Rect::new(0., 0., 1., 1.),
+                bicubic_sampling: false,
+            });
+        }
+    }
+
+    for (entity, mut mesh, child_of) in &mut lit {
+        if !wants_flat(child_of) {
+            mesh.set_changed();
+            commands.entity(entity).try_remove::<Lightmap>();
+        }
     }
 }
 
@@ -215,9 +297,10 @@ pub struct MdlFrameInfo {
 #[derive(Asset, Reflect)]
 pub struct Mdl {
     radius: f32,
+    /// The fraction of the default skin's texels that use fullbright palette colours.
+    fullbright_fraction: f32,
     frames: Vec<MdlFrameInfo>,
     transform: Transform,
-    lightmap: Handle<Image>,
     textures: Vec<Handle<GenericMaterial>>,
     /// Every VAT material of the model (all skins and skin animation frames), so that they can
     /// be switched to the blend shader together.
@@ -242,6 +325,25 @@ impl Mdl {
             .map(|frame| (frame.min, frame.max))
             .reduce(|(a_min, a_max), (b_min, b_max)| (a_min.min(b_min), a_max.max(b_max)))
     }
+
+    /// Percentage of MDL texture which is a fullbright pixel. Kinda janky way to prevent torches
+    /// etc from shadowing themselves, but seems to work ok.
+    pub fn fullbright_fraction(&self) -> f32 {
+        self.fullbright_fraction
+    }
+}
+
+/// The first palette index of the fullbright colours, which ignore lighting.
+pub const FIRST_FULLBRIGHT_INDEX: u8 = 224;
+
+/// The fraction (0 to 1) of `indices` that are fullbright palette colours.
+pub fn fullbright_fraction(indices: &[u8]) -> f32 {
+    if indices.is_empty() {
+        return 0.;
+    }
+
+    let fullbright = indices.iter().filter(|&&i| i >= FIRST_FULLBRIGHT_INDEX).count();
+    fullbright as f32 / indices.len() as f32
 }
 
 #[derive(Reflect, Default)]
@@ -293,15 +395,6 @@ async fn load_mdl(
     settings: &MdlLoaderSettings,
     load_context: &mut bevy_asset::LoadContext<'_>,
 ) -> Result<Mdl, MdlFileError> {
-    /// This seems to make the models the expected colour, while also preventing issues
-    /// with `unlit: true` (particularly, exposure-independence). The lightmap exposure
-    /// is taken from `bevy_trenchbroom`, since the exposure should match. It's unclear
-    /// why `2` seems to be the value that looks the best on the models.
-    ///
-    /// > TODO: Revisit this and figure out how to calculate the best lightmap brightness
-    const MDL_LIGHTMAP_COLOR: [u8; 4] = [2, 2, 2, 255];
-    const TRENCHBROOM_LIGHTMAP_EXPOSURE: f32 = 10_000.;
-
     let raw = crate::read::load(reader).await.into_result()?;
 
     let vat = vat::build_vat(
@@ -324,10 +417,12 @@ async fn load_mdl(
                             label: String,
                             indices: &[u8]|
      -> Handle<VatStandardMaterial> {
-        let img = load_context.add_labeled_asset(
-            format!("img{label}"),
-            palette_image(indices, raw.texture_width(), raw.texture_height(), palette, None),
-        );
+        let mut img =
+            palette_image(indices, raw.texture_width(), raw.texture_height(), palette, None);
+        // Skins are lit, so they have to be in the same colour space as the BSP textures
+        // for models to match the world around them.
+        img.texture_descriptor.format = TextureFormat::Rgba8UnormSrgb;
+        let img = load_context.add_labeled_asset(format!("img{label}"), img);
         let instance = load_context.add_labeled_asset(
             format!("instances{label}"),
             ShaderBuffer::from(vec![VatInstanceData::default()]),
@@ -341,7 +436,7 @@ async fn load_mdl(
             ExtendedMaterial {
                 base: StandardMaterial {
                     perceptual_roughness: 1.,
-                    lightmap_exposure: TRENCHBROOM_LIGHTMAP_EXPOSURE,
+                    lightmap_exposure: LIGHTMAP_EXPOSURE,
                     ..StandardMaterial::from(img)
                 },
                 extension: OpenVatExtension {
@@ -496,21 +591,21 @@ async fn load_mdl(
         })
         .collect();
 
+    let fullbright_fraction = raw
+        .textures()
+        .first()
+        .and_then(|tex| match tex {
+            Texture::Static(static_texture) => Some(static_texture.indices()),
+            Texture::Animated(animated_texture) => {
+                animated_texture.frames().first().map(|frame| frame.indices())
+            }
+        })
+        .map_or(0., fullbright_fraction);
+
     Ok(Mdl {
-        // TODO: This should be shared between models, but it's such a small texture that it's
-        // unlikely to be a problem.
-        lightmap: load_context.add_labeled_asset(
-            "lightmap".to_string(),
-            Image::new(
-                Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
-                TextureDimension::D2,
-                MDL_LIGHTMAP_COLOR.into(),
-                TextureFormat::Rgba8Unorm,
-                RenderAssetUsages::RENDER_WORLD,
-            ),
-        ),
         transform: raw.transform(),
         radius: raw.radius(),
+        fullbright_fraction,
         frames: frame_info,
         mesh,
         vat_texture,
@@ -562,7 +657,6 @@ async fn load_mdl_as_scene(
 
     let mut world = World::new();
 
-    let lightmap = mdl.lightmap.clone();
     let flags = mdl.flags.clone();
 
     let mdl = load_context.add_labeled_asset("mdldata".to_owned(), mdl);
@@ -571,11 +665,6 @@ async fn load_mdl_as_scene(
         .spawn((
             transform,
             CalculatedMdlSettings { frame: 0, skin: 0, mdl, cur_animation: 0, cur_skin: 0 },
-            Lightmap {
-                image: lightmap,
-                uv_rect: Rect::new(0., 0., 1., 1.),
-                bicubic_sampling: false,
-            },
             MdlAnimPlayer::new(0),
             texture,
             mesh,
@@ -598,14 +687,28 @@ pub struct MdlSettings {
     pub skin: u32,
 }
 
+/// The settings of a spawned model, on the root entity of the model's scene (a child of the entity
+/// with [`MdlSettings`]).
 #[derive(Component, Reflect)]
 #[reflect(Component)]
-struct CalculatedMdlSettings {
-    pub frame: u32,
-    pub skin: u32,
-    pub mdl: Handle<Mdl>,
+pub struct CalculatedMdlSettings {
+    pub(crate) frame: u32,
+    pub(crate) skin: u32,
+    pub(crate) mdl: Handle<Mdl>,
     cur_animation: u32,
     cur_skin: u32,
+}
+
+impl CalculatedMdlSettings {
+    /// The model being drawn.
+    pub fn mdl(&self) -> &Handle<Mdl> {
+        &self.mdl
+    }
+
+    /// The requested frame number (an index into [`Mdl::frames`]).
+    pub fn frame(&self) -> u32 {
+        self.frame
+    }
 }
 
 /// Models which were spawned after their parent's settings last changed.
@@ -776,5 +879,18 @@ impl AssetLoader for MdlLoader {
 
     fn extensions(&self) -> &[&str] {
         &["mdl"]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fullbright_fraction_counts_fullbright_palette_indices() {
+        assert_eq!(fullbright_fraction(&[]), 0.);
+        assert_eq!(fullbright_fraction(&[0, 100, 223, 223]), 0.);
+        assert_eq!(fullbright_fraction(&[0, 224, 255, 100]), 0.5);
+        assert_eq!(fullbright_fraction(&[FIRST_FULLBRIGHT_INDEX; 8]), 1.);
     }
 }

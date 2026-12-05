@@ -230,9 +230,9 @@ mod tests {
             let mut mdls = Assets::<Mdl>::default();
             let mdl = mdls.add(Mdl {
                 radius: 0.,
+                fullbright_fraction: 0.,
                 frames: vec![],
                 transform: Transform::default(),
-                lightmap: Handle::default(),
                 textures: vec![],
                 materials: vec![],
                 frame_anims: vec![

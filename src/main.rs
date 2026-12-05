@@ -67,7 +67,7 @@ impl Default for ListenServerKind {
     }
 }
 
-const DEFAULT_EXPOSURE: Exposure = Exposure { ev100: 9. };
+const DEFAULT_EXPOSURE: Exposure = Exposure { ev100: 8.6 };
 
 fn cmd_exposure(
     In((_, val)): In<(Entity, CvarValue)>,
