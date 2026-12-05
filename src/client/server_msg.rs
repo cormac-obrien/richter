@@ -143,7 +143,9 @@ impl ServerMsgCtx<'_, '_> {
         let mut view_entity = match state.server_entity_to_client_entity.get(&ent_id) {
             Some(ent) => self.commands.entity(*ent),
             None => {
-                warn!("Server tried to set view on non-existent entity {ent_id}");
+                // This used to be a warning, but it seems like the view is pretty much always
+                // set before the player is spawned.
+                debug!("Server tried to set view on non-existent entity {ent_id}");
                 let entity = self.commands.spawn((Transform::default(), ChildOf(state.worldspawn)));
                 state.server_entity_to_client_entity.insert(ent_id, entity.id());
                 entity
