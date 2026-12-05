@@ -8,6 +8,7 @@ use bevy::{
     audio::AudioPlugin,
     camera::{Exposure, Hdr},
     core_pipeline::tonemapping::Tonemapping,
+    image::{ImageFilterMode, ImageSamplerDescriptor},
     post_process::bloom::Bloom,
     prelude::*,
     render::view::ColorGrading,
@@ -386,7 +387,12 @@ fn main() -> ExitCode {
             }),
             ..default()
         })
-        .set(ImagePlugin::default_nearest());
+        .set(ImagePlugin::default().with_default_sampler(ImageSamplerDescriptor {
+            mag_filter: ImageFilterMode::Nearest,
+            min_filter: ImageFilterMode::Linear,
+            mipmap_filter: ImageFilterMode::Linear,
+            ..default()
+        }));
 
     let default_plugins =
         default_plugins.disable::<AudioPlugin>().add_group(bevy_seedling::SeedlingPlugins);
