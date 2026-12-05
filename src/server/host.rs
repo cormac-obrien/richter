@@ -21,6 +21,18 @@ pub enum HostRequest {
     Shutdown { server: Entity },
     /// Reply with a [`ServerEvent::CommandList`].
     ListCommands { server: Entity },
+    /// Whether the host's own client, in slot `client_id`, has its game in the background (e.g.
+    /// its console or menu is open). The server is paused meanwhile, but only while that client
+    /// is its only one, like Quake pausing single-player games.
+    SetHostPaused { server: Entity, client_id: usize, paused: bool },
+}
+
+/// On a [`Server`] entity whose host has asked for it to be paused (see
+/// [`HostRequest::SetHostPaused`]).
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct HostPause {
+    /// The slot of the host's own client.
+    pub client_id: usize,
 }
 
 /// The [`HostRequest::RunCmd`]s that a server has received from each host, and how many of those
@@ -73,6 +85,22 @@ fn handle_host_requests(world: &mut World) {
                 let names =
                     server_registry(world, server).all_names().map(ToString::to_string).collect();
                 world.write_message(ServerEvent::CommandList { server, names });
+            }
+            HostRequest::SetHostPaused { server, client_id, paused } => {
+                let Ok(mut server_entity) = world.get_entity_mut(server) else {
+                    warn!("Host request for {server}, which doesn't exist");
+                    continue;
+                };
+                if !server_entity.contains::<Server>() {
+                    warn!("Host request for {server}, which isn't a server");
+                    continue;
+                }
+
+                if paused {
+                    server_entity.insert(HostPause { client_id });
+                } else {
+                    server_entity.remove::<HostPause>();
+                }
             }
         }
     }
@@ -190,6 +218,27 @@ mod tests {
         // Nothing new to report.
         app.update();
         assert!(events(&mut app).is_empty());
+    }
+
+    #[test]
+    fn set_host_paused_toggles_pause() {
+        let (mut app, server) = app();
+
+        app.world_mut().write_message(HostRequest::SetHostPaused {
+            server,
+            client_id: 0,
+            paused: true,
+        });
+        app.update();
+        assert_eq!(app.world().get::<HostPause>(server), Some(&HostPause { client_id: 0 }));
+
+        app.world_mut().write_message(HostRequest::SetHostPaused {
+            server,
+            client_id: 0,
+            paused: false,
+        });
+        app.update();
+        assert_eq!(app.world().get::<HostPause>(server), None);
     }
 
     #[test]

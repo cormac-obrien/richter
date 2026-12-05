@@ -7,6 +7,7 @@ use bevy::{
     app::{App, Plugin, PostUpdate, Startup},
     asset::{AssetServer, Handle},
     camera::visibility::Visibility,
+    color::Color,
     ecs::{
         children,
         component::Component,
@@ -14,7 +15,7 @@ use bevy::{
         hierarchy::ChildOf,
         message::MessageWriter,
         name::Name,
-        query::{With, Without},
+        query::{Has, Or, With, Without},
         resource::Resource,
         schedule::{
             IntoScheduleConfigs as _, SystemCondition as _, common_conditions::resource_exists,
@@ -31,7 +32,8 @@ use bevy::{
     },
     time::{Real, Time},
     ui::{
-        Display, GlobalZIndex, JustifyContent, Node, PositionType, UiRect, Val, widget::ImageNode,
+        BackgroundColor, Display, GlobalZIndex, JustifyContent, Node, PositionType, UiRect, Val,
+        widget::ImageNode,
     },
 };
 use bevy_mod_commands::Registry;
@@ -140,6 +142,14 @@ pub struct MenuRoot;
 /// disconnected).
 #[derive(Component, Debug)]
 pub struct MenuBackground;
+
+/// Marker for the darkening drawn over the world behind the menu while connected, like Quake's
+/// `Draw_FadeScreen`.
+#[derive(Component, Debug)]
+pub struct MenuFade;
+
+/// The opacity of [`MenuFade`], as in GLQuake's `Draw_FadeScreen`.
+const FADE_ALPHA: f32 = 0.8;
 
 /// Marker for the 320x200 canvas that the current menu page is drawn on.
 #[derive(Component, Debug)]
@@ -296,6 +306,12 @@ mod systems {
                     ui_image(gfx.conback.clone()),
                 ),
                 (
+                    Name::new("menu fade"),
+                    MenuFade,
+                    fill_node(Display::None),
+                    BackgroundColor(Color::srgba(0., 0., 0., FADE_ALPHA)),
+                ),
+                (
                     Name::new("menu canvas"),
                     MenuCanvas,
                     Node {
@@ -327,13 +343,17 @@ mod systems {
         mixer.write(MixerMessage::StartLocalSound { src: sounds.enter.clone(), volume: 1. });
     }
 
+    /// The nodes drawn behind the menu: [`MenuBackground`] and [`MenuFade`].
+    type MenuBackdropFilter = (Or<(With<MenuBackground>, With<MenuFade>)>, Without<MenuCanvas>);
+    type MenuCanvasFilter = (With<MenuCanvas>, Without<MenuBackground>, Without<MenuFade>);
+
     pub fn update_menu_visibility(
         focus: Res<State<InputFocus>>,
         page: Res<State<MenuPage>>,
         conn: Option<Res<Connection>>,
         mut root: Single<&mut Visibility, With<MenuRoot>>,
-        mut background: Single<&mut Node, (With<MenuBackground>, Without<MenuCanvas>)>,
-        mut canvas: Single<&mut Node, (With<MenuCanvas>, Without<MenuBackground>)>,
+        mut backgrounds: Query<(&mut Node, Has<MenuBackground>), MenuBackdropFilter>,
+        mut canvas: Single<&mut Node, MenuCanvasFilter>,
     ) {
         let visibility =
             if *focus.get() == InputFocus::Menu { Visibility::Visible } else { Visibility::Hidden };
@@ -344,9 +364,12 @@ mod systems {
         write_if_neq!(canvas.display, display);
 
         // `M_Draw` draws the console background when the console is forced up, i.e. when we are
-        // disconnected. Otherwise the menu is drawn directly over the world.
-        let display = if conn.is_none() { Display::Flex } else { Display::None };
-        write_if_neq!(background.display, display);
+        // disconnected. Otherwise it darkens the world behind the menu (`Draw_FadeScreen`).
+        let disconnected = conn.is_none();
+        for (mut node, is_conback) in &mut backgrounds {
+            let display = if is_conback == disconnected { Display::Flex } else { Display::None };
+            write_if_neq!(node.display, display);
+        }
     }
 
     /// Respawn the contents of the canvas whenever the active (sub)menu changes.

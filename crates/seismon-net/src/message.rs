@@ -73,6 +73,10 @@ impl ServerPayload {
     }
 }
 
+/// The [`ClientMessage::client_id`] (and server client slot) of a client in the same process as
+/// its server, e.g. the local player of a listen server.
+pub const LOCAL_CLIENT_ID: usize = 0;
+
 /// A message from a client to a server.
 #[derive(Clone, Message, Debug)]
 pub struct ClientMessage {

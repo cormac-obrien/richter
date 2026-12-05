@@ -1391,7 +1391,7 @@ mod systems {
         };
 
         client_events.write(ClientMessage {
-            client_id: 0,
+            client_id: net::LOCAL_CLIENT_ID,
             kind: MessageKind::Unreliable,
             payload: ClientPayload::Structured([move_cmd].into()),
         });
@@ -1822,7 +1822,7 @@ mod systems {
                 // respond to the server
                 if !compose.is_empty() {
                     to_server.write(ClientMessage {
-                        client_id: 0,
+                        client_id: net::LOCAL_CLIENT_ID,
                         kind: MessageKind::Reliable,
                         payload: ClientPayload::Structured(compose.drain(..).collect()),
                     });

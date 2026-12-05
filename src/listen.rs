@@ -14,10 +14,11 @@ use crate::{
     client::{
         ClientRoot, ConnectionStage, LocalServer, NewConnection,
         console::{ForwardTo, ForwardToServer},
+        input::InputFocus,
     },
     common::{
         console::ConsolePrint,
-        net::{ClientMessage, ServerMessage, SignOnStage},
+        net::{ClientMessage, LOCAL_CLIENT_ID, ServerMessage, SignOnStage},
     },
     server::{
         HostRequest, SeismonServerPlugin, ServerEvent,
@@ -149,6 +150,22 @@ fn forward_to_local_server(
     }
 }
 
+/// Pauses the listen server while the game is in the background (i.e. the console or menu is
+/// open), like Quake's single-player games. The server only pauses while the local client is its
+/// only client.
+fn pause_local_server(
+    focus: Res<State<InputFocus>>,
+    clients: Query<&HostOf>,
+    mut requests: MessageWriter<HostRequest>,
+) {
+    let paused = *focus.get() != InputFocus::Game;
+    requests.write_batch(clients.iter().map(|&HostOf(server)| HostRequest::SetHostPaused {
+        server,
+        client_id: LOCAL_CLIENT_ID,
+        paused,
+    }));
+}
+
 fn shutdown_on_remote_connect(
     mut new_connections: MessageReader<NewConnection>,
     clients: Query<&HostOf>,
@@ -180,7 +197,16 @@ impl Plugin for SeismonListenServerPlugin {
 
         // Clients are attached before they run their first commands.
         app.add_systems(PreUpdate, attach_clients(server).before(CommandsSystems))
-            .add_systems(PostUpdate, (forward_to_local_server, handle_server_events))
+            .add_systems(
+                PostUpdate,
+                (
+                    forward_to_local_server,
+                    handle_server_events,
+                    pause_local_server.run_if(
+                        state_changed::<InputFocus>.or_else(any_match_filter::<Added<HostOf>>),
+                    ),
+                ),
+            )
             .add_systems(Last, shutdown_on_remote_connect.run_if(on_message::<NewConnection>));
     }
 }

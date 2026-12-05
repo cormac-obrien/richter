@@ -460,6 +460,18 @@ fn active_clients(world: &World) -> impl Iterator<Item = (usize, Entity, &Client
     })
 }
 
+/// Whether the server's host asked for it to be paused (see [`HostRequest::SetHostPaused`]) and its
+/// client is the only one, like Quake pausing single-player games while the console or menu is up.
+/// A client in any other slot, even one that is still connecting, keeps the game running.
+fn host_paused(pause: Option<&host::HostPause>, slots: &ClientSlots) -> bool {
+    let Some(pause) = pause else {
+        return false;
+    };
+
+    let mut clients = slots.connected_clients();
+    matches!((clients.next(), clients.next()), (Some((slot, _)), None) if slot == pause.client_id)
+}
+
 /// The player entities of the active clients, in slot order.
 fn active_client_entities(world: &World) -> Vec<Entity> {
     active_clients(world).map(|(_, _, active)| active.entity).collect()
@@ -2020,6 +2032,10 @@ pub mod systems {
             let session = world.resource::<Session>();
             if session.loading()
                 || cached_cvars::<PauseVars>(world, session.server).unwrap().paused != 0
+                || host_paused(
+                    world.get::<host::HostPause>(session.server),
+                    &session.persist.client_slots,
+                )
             {
                 return;
             }
@@ -2231,6 +2247,24 @@ mod tests {
         const SLOP_FACTOR: f32 = 1e-5;
 
         assert!((a - b).abs() < SLOP_FACTOR, "{a} != {b}");
+    }
+
+    #[test]
+    fn host_pause_only_applies_to_a_lone_host_client() {
+        let mut world = World::new();
+        let server = world.spawn(Server).id();
+        let pause = host::HostPause { client_id: 0 };
+
+        let mut slots = ClientSlots::new(4);
+        assert!(!host_paused(Some(&pause), &slots));
+
+        slots.occupy(&mut world, server, 0);
+        assert!(host_paused(Some(&pause), &slots));
+        assert!(!host_paused(None, &slots));
+        assert!(!host_paused(Some(&host::HostPause { client_id: 1 }), &slots));
+
+        slots.occupy(&mut world, server, 2);
+        assert!(!host_paused(Some(&pause), &slots));
     }
 
     #[test]
