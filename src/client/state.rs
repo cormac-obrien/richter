@@ -493,12 +493,14 @@ impl ClientState {
             write_if_neq!(effects.velocity, velocity);
             write_if_neq!(effects.punch_angles, punch_angles);
             write_if_neq!(effects.health, player_data.health);
+            write_if_neq!(effects.on_ground, player_data.on_ground);
         } else {
             commands.entity(ent).insert(ViewEffects {
                 view_height,
                 velocity,
                 punch_angles,
                 health: player_data.health,
+                on_ground: player_data.on_ground,
                 ..default()
             });
         }

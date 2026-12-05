@@ -39,6 +39,11 @@ pub struct ViewEffects {
     pub dmg_pitch: f32,
     /// Remaining damage kick time in seconds; the kick decays linearly to zero over `v_kicktime`.
     pub dmg_time: f32,
+    /// Whether the server says the player is on the ground, used for stair smoothing.
+    pub on_ground: bool,
+    /// The smoothed origin Z used to ease the eye up stairs (vanilla `oldz`). `None` until the
+    /// first frame.
+    pub step_z: Option<f32>,
 }
 
 impl Default for ViewEffects {
@@ -51,6 +56,8 @@ impl Default for ViewEffects {
             dmg_roll: 0.,
             dmg_pitch: 0.,
             dmg_time: 0.,
+            on_ground: false,
+            step_z: None,
         }
     }
 }
@@ -257,8 +264,12 @@ pub fn apply_view_effects(
 
         // Vanilla offsets the eye in world space (Z-up), but the camera is a child of the view
         // entity, which is rotated by the look angles, so undo that rotation.
-        let local_eye_offset =
-            view_transform.rotation.inverse() * eye_offset(effects.view_height, bob);
+        let z = view_transform.translation.z;
+        let step_z = smooth_step(effects.step_z, z, dt, effects.on_ground);
+        write_if_neq!(effects.step_z, Some(step_z));
+
+        let local_eye_offset = view_transform.rotation.inverse()
+            * (eye_offset(effects.view_height, bob) + Vec3::Z * (step_z - z));
         #[expect(unused_variables, reason = "TODO: Fix roll so it's not as disorienting")]
         let offset_rotation = Quat::from(offset);
 
@@ -291,6 +302,23 @@ pub fn apply_view_effects(
 /// The offset of the eye from the view entity's origin, in world space.
 pub fn eye_offset(view_height: f32, bob: f32) -> Vec3 {
     Vec3::new(1. / 32., 1. / 32., view_height + bob + 1. / 32.)
+}
+
+/// How far the eye may trail the origin after stepping up.
+const STEP_MAX_LAG: f32 = 12.;
+/// How fast the eye catches up with the origin after stepping up, in units per second.
+const STEP_SPEED: f32 = 80.;
+
+/// Port of the stair smoothing in `V_CalcRefdef`: returns the new smoothed origin Z, given the
+/// previous one and the real origin Z. The eye eases up while walking up steps, but follows the
+/// origin exactly when moving down or in the air.
+pub fn smooth_step(old_z: Option<f32>, z: f32, dt: f32, on_ground: bool) -> f32 {
+    match old_z {
+        Some(old) if on_ground && z > old => {
+            (old + dt.max(0.) * STEP_SPEED).min(z).max(z - STEP_MAX_LAG)
+        }
+        _ => z,
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -466,6 +494,25 @@ mod tests {
         // Hit from the front: pitch kick, no roll. Minimum count is 10.
         let (r, p) = damage_kick(0., 2., Vec3::X * 100., rot, KICK);
         assert!(r.abs() < 1e-4 && (p - 10. * 0.6).abs() < 1e-4);
+    }
+
+    #[test]
+    fn step_smoothing() {
+        let dt = 0.01;
+        // Stepping up 18 units: the eye starts at most 12 below, then rises at 80u/s.
+        let mut z = smooth_step(Some(0.), 18., dt, true);
+        assert_eq!(z, 6.);
+        z = smooth_step(Some(z), 18., dt, true);
+        assert!((z - 6.8).abs() < 1e-5);
+        for _ in 0..100 {
+            z = smooth_step(Some(z), 18., dt, true);
+        }
+        assert_eq!(z, 18.);
+
+        // In the air, moving down, or on the first frame: follow the origin exactly.
+        assert_eq!(smooth_step(Some(0.), 18., dt, false), 18.);
+        assert_eq!(smooth_step(Some(18.), 0., dt, true), 0.);
+        assert_eq!(smooth_step(None, 18., dt, true), 18.);
     }
 
     #[test]
