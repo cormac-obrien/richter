@@ -9,7 +9,7 @@ use bevy::{
 use num::FromPrimitive as _;
 use num_derive::FromPrimitive;
 use qbsp::{
-    BspData,
+    BspData, BspFormat,
     data::nodes::{BspLeafContentFlags, BspNodeRef, BspPlaneType},
 };
 use snafu::prelude::*;
@@ -525,6 +525,45 @@ fn contents_from_flags(flags: BspLeafContentFlags) -> Result<BspLeafContents, Hu
     Ok(contents)
 }
 
+/// Decodes a clip node child reference.
+///
+/// For clip nodes, a leaf "index" is actually the negated leaf contents, i.e. the raw value in the
+/// file is `!index`. We reverse that to get back the original contents, which (unlike hull 0)
+/// preserves `Sky`.
+///
+/// `short_children` is set for formats that store children as 16-bit values (BSP29/BSP30). For
+/// those, this applies FitzQuake/QuakeSpasm/etc's ">32k clipnodes" extension: the raw value is
+/// really a `u16`, where anything below the clip node count is a node index and the rest are
+/// (negative) contents. Large maps such as LibreQuake's `lq_e1m4` (Dismal Shores) rely on this,
+/// and break if it's not implemented.
+fn clip_child(
+    node_ref: BspNodeRef,
+    short_children: bool,
+    num_clip_nodes: usize,
+) -> BspCollisionNodeChild {
+    match node_ref {
+        BspNodeRef::Node(n) => BspCollisionNodeChild::Node(n as usize),
+        // `l == !raw as u16`, so `u16::MAX - l` recovers the raw value as a `u16`.
+        BspNodeRef::Leaf(l)
+            if short_children
+                && l <= u16::MAX as u32
+                && ((u16::MAX as u32 - l) as usize) < num_clip_nodes =>
+        {
+            BspCollisionNodeChild::Node((u16::MAX as u32 - l) as usize)
+        }
+        BspNodeRef::Leaf(l) => {
+            let contents = -!(l as i32);
+
+            let leaf_contents = BspLeafContents::from_i32(contents).unwrap_or_else(|| {
+                warn!("Unknown clip contents: {contents}, defaulting to solid");
+                BspLeafContents::Solid
+            });
+
+            BspCollisionNodeChild::Contents(leaf_contents)
+        }
+    }
+}
+
 impl BrushModel {
     /// Builds the collision data for every model in a BSP file. Model 0 is the world model.
     pub fn from_bsp_data(data: &BspData) -> Result<Vec<BrushModel>, HullError> {
@@ -553,34 +592,17 @@ impl BrushModel {
             })
             .collect::<Result<Arc<[_]>, HullError>>()?;
 
-        // For clip nodes, a leaf "index" is actually the negated leaf contents, i.e. the raw value
-        // in the file is `!index`. We reverse that to get back the original contents, which
-        // (unlike hull 0) preserves `Sky`.
-        let clip_child = |node_ref: BspNodeRef| -> Result<BspCollisionNodeChild, HullError> {
-            Ok(match node_ref {
-                BspNodeRef::Node(n) => BspCollisionNodeChild::Node(n as usize),
-                BspNodeRef::Leaf(l) => {
-                    let contents = -!(l as i32);
-
-                    let leaf_contents = BspLeafContents::from_i32(contents).unwrap_or_else(|| {
-                        warn!("Unknown clip contents: {contents:b}, defaulting to solid");
-                        BspLeafContents::Solid
-                    });
-
-                    BspCollisionNodeChild::Contents(leaf_contents)
-                }
-            })
-        };
+        let short_children = matches!(data.parse_ctx.format, BspFormat::BSP29 | BspFormat::BSP30);
+        let num_clip_nodes = data.clip_nodes.len();
         let clip_nodes = data
             .clip_nodes
             .iter()
-            .map(|node| {
-                Ok(BspCollisionNode {
-                    plane_id: node.plane_idx as usize,
-                    children: [clip_child(*node.front)?, clip_child(*node.back)?],
-                })
+            .map(|node| BspCollisionNode {
+                plane_id: node.plane_idx as usize,
+                children: [*node.front, *node.back]
+                    .map(|child| clip_child(child, short_children, num_clip_nodes)),
             })
-            .collect::<Result<Arc<[_]>, HullError>>()?;
+            .collect::<Arc<[_]>>();
 
         let hulls = Arc::new(BspHulls { planes, render_nodes, clip_nodes });
 
@@ -912,5 +934,30 @@ mod test {
         assert!(!trace.start_solid());
         assert!(!trace.all_solid());
         assert!(trace.is_terminal(), "unexpected hit: {trace:?}");
+    }
+
+    #[test]
+    fn test_clip_child_short_children() {
+        let raw = |v: u16| BspNodeRef::from(BspNodeRef::<u16>::from_i16(v as i16));
+
+        // Ordinary node and contents references.
+        assert_eq!(clip_child(raw(1), true, 2), BspCollisionNodeChild::Node(1));
+        assert_eq!(
+            clip_child(raw(-2i16 as u16), true, 40_000),
+            BspCollisionNodeChild::Contents(BspLeafContents::Solid)
+        );
+        assert_eq!(
+            clip_child(raw(-1i16 as u16), true, 40_000),
+            BspCollisionNodeChild::Contents(BspLeafContents::Empty)
+        );
+
+        // >32k node indices wrap negative in the file, but are still nodes.
+        assert_eq!(clip_child(raw(35_000), true, 40_000), BspCollisionNodeChild::Node(35_000));
+
+        // 32-bit formats never reinterpret.
+        assert_eq!(
+            clip_child(BspNodeRef::from_i32(-2), false, 100_000),
+            BspCollisionNodeChild::Contents(BspLeafContents::Solid)
+        );
     }
 }
