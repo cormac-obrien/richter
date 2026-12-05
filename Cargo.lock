@@ -7893,7 +7893,7 @@ dependencies = [
 
 [[package]]
 name = "seismon"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "arrayvec",
@@ -7964,7 +7964,7 @@ dependencies = [
 
 [[package]]
 name = "seismon-bsp"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "atomicow",
@@ -7996,7 +7996,7 @@ dependencies = [
 
 [[package]]
 name = "seismon-lq-downloader"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "bevy",
  "bevy_ecs",
@@ -8011,7 +8011,7 @@ dependencies = [
 
 [[package]]
 name = "seismon-net"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "beef",
  "bevy_ecs",
@@ -8026,7 +8026,7 @@ dependencies = [
 
 [[package]]
 name = "seismon-net-nq"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "bevy_app",
  "bevy_ecs",
@@ -8044,7 +8044,7 @@ dependencies = [
 
 [[package]]
 name = "seismon-utils"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "arrayvec",
  "beef",
