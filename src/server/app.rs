@@ -16,7 +16,9 @@ use bevy::{
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use seismon_bsp::bsp::Bsp;
 
-use super::{LocalClientRequest, SeismonServerPlugin, ServerEvent, clock::ServerClock, spawn_server};
+use super::{
+    LocalClientRequest, SeismonServerPlugin, ServerEvent, clock::ServerClock, spawn_server,
+};
 use crate::common::{
     net::{ClientMessage, ServerMessage},
     shared_asset::{SharedAssetCache, add_shared_loader, add_shared_source},

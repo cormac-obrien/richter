@@ -283,6 +283,8 @@ fn update_shadow_material(
 }
 
 /// Gives each model in the world a shadow, once the model has loaded.
+#[expect(clippy::type_complexity, reason = "Bevy queries")]
+#[expect(clippy::too_many_arguments, reason = "Bevy system")]
 fn spawn_blob_shadows(
     mut commands: Commands,
     conn: Option<Res<Connection>>,
@@ -337,6 +339,7 @@ fn spawn_blob_shadows(
 
 /// The models that cast shadows, and their bounds.
 #[derive(SystemParam)]
+#[expect(clippy::type_complexity, reason = "Bevy queries")]
 struct ShadowCasters<'w, 's> {
     mdls: Res<'w, Assets<Mdl>>,
     models: Query<
@@ -469,6 +472,7 @@ fn shadow_box(quake_from_model: Affine3A, min: Vec3, max: Vec3, spread: f32) -> 
 
 /// Moves each shadow under its model. This runs after transform propagation so that the shadow
 /// is under the position for this frame.
+#[expect(clippy::type_complexity, reason = "Bevy queries")]
 fn place_blob_shadows(
     client: Single<(&Registry, &CvarCache<ShadowVars>), With<ClientRoot>>,
     flat_lighting: Res<MdlFlatLighting>,
