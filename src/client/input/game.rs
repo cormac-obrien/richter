@@ -404,9 +404,11 @@ impl GameInput {
         self.bind("LEFTARROW", "+left").unwrap();
         self.bind("DOWNARROW", "+lookdown").unwrap();
         self.bind("RIGHTARROW", "+right").unwrap();
-        self.bind("CTRL", "+attack").unwrap();
+        self.bind("MOUSE1", "+attack").unwrap();
         self.bind("E", "+use").unwrap();
         self.bind("TAB", "+showscores").unwrap();
+        self.bind("SHIFT", "+speed").unwrap();
+        self.bind("ALT", "+strafe").unwrap();
         self.bind("`", "toggleconsole").unwrap();
         self.bind("ESCAPE", "togglemenu").unwrap();
         self.bind("1", "impulse 1").unwrap();
