@@ -151,7 +151,9 @@ pub fn core_builtins<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
             let f: f32 = match ctx.registry()?.read_cvar(&name) {
                 Ok(f) => f,
                 Err(ConsoleError::NoSuchCvar { .. })
-                    if let Some(value) = ctx.host_cvars().and_then(|host| host.get(&name)) =>
+                    if let Some(value) = ctx
+                        .local_client_replicated_cvars()
+                        .and_then(|local_client| local_client.get(&name)) =>
                 {
                     value.read().unwrap_or_default()
                 }
@@ -175,9 +177,9 @@ pub fn core_builtins<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
 
             let result = ctx.registry_mut()?.set_cvar(&var, &val);
             if let Err(ConsoleError::NoSuchCvar { .. }) = result
-                && ctx
-                    .host_cvars_mut()
-                    .is_some_and(|mut host| host.set(&var, CvarValue::from(val.clone().into_owned())))
+                && ctx.local_client_replicated_cvars_mut().is_some_and(|mut local_client| {
+                    local_client.set(&var, CvarValue::from(val.clone().into_owned()))
+                })
             {
                 debug!("{} = {} (on the host)", var, val);
                 return Ok(());

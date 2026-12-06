@@ -12,7 +12,8 @@ use bevy_mod_commands::{Cmd, CommandsSystems, CvarValue, Registry, RunCmd, SetCv
 
 use crate::{
     client::{
-        ClientRoot, ConnectionStage, ListenServerReplicatedCvars, LocalServer, NewConnection,
+        ClientRoot, ConnectionStage, LocalClientReplicatedCvarsWhitelist, LocalServer,
+        NewConnection,
         console::{ForwardTo, ForwardToServer},
         input::InputFocus,
     },
@@ -21,7 +22,7 @@ use crate::{
         net::{ClientMessage, LOCAL_CLIENT_ID, ServerMessage, SignOnStage},
     },
     server::{
-        HostRequest, SeismonServerPlugin, ServerEvent,
+        LocalClientRequest, SeismonServerPlugin, ServerEvent,
         app::{build_server_app, spawn_server_thread},
         spawn_server,
     },
@@ -50,11 +51,14 @@ pub enum ListenServerMode {
 
 /// The listen server that a client hosts.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
-struct HostOf(Entity);
+struct LocalClientOf(Entity);
 
-/// The values of a client's [`ListenServerReplicatedCvars`].
+/// The values of a client's cvars that are replicated to the locally-hosted server.
+///
+/// This breaks Quake's expected client/server split, but some mods are single-player only and
+/// rely on the client and server sharing a cvar registry.
 #[derive(Component, Debug, Default)]
-struct ListenServerReplicatedCvarValues {
+struct LocalClientReplicatedCvarValues {
     /// The client registry's [`Registry::cvar_generation`] when they were sent, or `None` if
     /// nothing has been sent yet.
     generation: Option<u64>,
@@ -65,28 +69,31 @@ struct ListenServerReplicatedCvarValues {
 #[expect(clippy::type_complexity, reason = "Factoring out `impl Trait` bounds is too messy")]
 fn attach_clients(
     server: Entity,
-) -> impl FnMut(Commands, Query<Entity, (With<ClientRoot>, Without<HostOf>)>, MessageWriter<HostRequest>)
-{
+) -> impl FnMut(
+    Commands,
+    Query<Entity, (With<ClientRoot>, Without<LocalClientOf>)>,
+    MessageWriter<LocalClientRequest>,
+) {
     move |mut commands, clients, mut requests| {
         for client in &clients {
             commands.entity(client).insert((
-                HostOf(server),
+                LocalClientOf(server),
                 LocalServer::default(),
-                ListenServerReplicatedCvarValues::default(),
+                LocalClientReplicatedCvarValues::default(),
             ));
-            requests.write(HostRequest::ListCommands { server });
+            requests.write(LocalClientRequest::ListCommands { server });
         }
     }
 }
 
-/// The cvars called `names` whose values in `registry` differ from those in `sent`, which is
+/// The cvars called `whitelist` whose values in `registry` differ from those in `sent`, which is
 /// updated to match. Names that `registry` doesn't have are skipped.
-fn changed_host_cvars(
+fn changed_local_client_replicated_cvars(
     registry: &Registry,
-    names: &[&str],
+    whitelist: &[&str],
     sent: &mut HashMap<String, CvarValue>,
 ) -> Vec<(String, CvarValue)> {
-    names
+    whitelist
         .iter()
         .filter_map(|&name| {
             let value = registry.cvar_value(name).ok()?;
@@ -99,30 +106,30 @@ fn changed_host_cvars(
         .collect()
 }
 
-/// Keeps the server's copy of each client's [`ListenServerReplicatedCvars`] up to date, sending all of them
-/// once the client is attached, and then the ones that changed.
+/// Keeps the server's copy of the cvars in each client's [`LocalClientReplicatedCvarsWhitelist`]
+/// up to date, sending all of them once the client is attached, and then the ones that changed.
 ///
 /// Runs after [`attach_clients`], so that the server has them before it runs any of the client's
 /// commands (e.g. `map`).
-fn sync_host_cvars(
+fn sync_local_client_cvars(
     mut clients: Query<(
-        &HostOf,
+        &LocalClientOf,
         &Registry,
-        &ListenServerReplicatedCvars,
-        &mut ListenServerReplicatedCvarValues,
+        &LocalClientReplicatedCvarsWhitelist,
+        &mut LocalClientReplicatedCvarValues,
     )>,
-    mut requests: MessageWriter<HostRequest>,
+    mut requests: MessageWriter<LocalClientRequest>,
 ) {
-    for (&HostOf(server), registry, names, mut sent) in &mut clients {
+    for (&LocalClientOf(server), registry, whitelist, mut sent) in &mut clients {
         let generation = registry.cvar_generation();
         if sent.generation == Some(generation) {
             continue;
         }
         sent.generation = Some(generation);
 
-        let cvars = changed_host_cvars(registry, names.0, &mut sent.values);
+        let cvars = changed_local_client_replicated_cvars(registry, whitelist.0, &mut sent.values);
         if !cvars.is_empty() {
-            requests.write(HostRequest::SetHostCvars { server, cvars });
+            requests.write(LocalClientRequest::ReplicateLocalClientCvars { server, cvars });
         }
     }
 }
@@ -152,8 +159,8 @@ fn clear_stale_messages(
 fn handle_server_events(
     mut commands: Commands,
     mut events: MessageReader<ServerEvent>,
-    mut clients: Query<(Entity, &HostOf, &mut LocalServer)>,
-    replicated_cvars: Query<&ListenServerReplicatedCvars>,
+    mut clients: Query<(Entity, &LocalClientOf, &mut LocalServer)>,
+    replicated_cvars: Query<&LocalClientReplicatedCvarsWhitelist>,
     mut prints: MessageWriter<ConsolePrint>,
 ) {
     for event in events.read() {
@@ -184,8 +191,8 @@ fn handle_server_events(
                     local.set_commands(names.iter().cloned());
                 }
             }
-            ServerEvent::SetHostCvar { server, name, value } => {
-                for (client, ..) in clients.iter().filter(|(_, host, _)| host.0 == *server) {
+            ServerEvent::SetLocalClientCvar { server, name, value } => {
+                for (client, ..) in clients.iter().filter(|(_, client, _)| client.0 == *server) {
                     // The server can only set the cvars that it was sent.
                     if replicated_cvars.get(client).is_ok_and(|names| names.0.contains(&&**name)) {
                         commands.trigger(SetCvar::new(client, name.clone(), value.clone()));
@@ -199,8 +206,8 @@ fn handle_server_events(
 /// Passes on the commands that clients forward to the server they host.
 fn forward_to_local_server(
     mut forwarded: MessageReader<ForwardToServer>,
-    clients: Query<&HostOf>,
-    mut requests: MessageWriter<HostRequest>,
+    clients: Query<&LocalClientOf>,
+    mut requests: MessageWriter<LocalClientRequest>,
 ) {
     for ForwardToServer { client, cmd, to } in forwarded.read() {
         if *to != ForwardTo::LocalServer {
@@ -208,8 +215,8 @@ fn forward_to_local_server(
         }
 
         match clients.get(*client) {
-            Ok(HostOf(server)) => {
-                requests.write(HostRequest::RunCmd {
+            Ok(LocalClientOf(server)) => {
+                requests.write(LocalClientRequest::RunCmd {
                     server: *server,
                     host: *client,
                     cmd: cmd.clone(),
@@ -225,21 +232,19 @@ fn forward_to_local_server(
 /// only client.
 fn pause_local_server(
     focus: Res<State<InputFocus>>,
-    clients: Query<&HostOf>,
-    mut requests: MessageWriter<HostRequest>,
+    clients: Query<&LocalClientOf>,
+    mut requests: MessageWriter<LocalClientRequest>,
 ) {
     let paused = *focus.get() != InputFocus::Game;
-    requests.write_batch(clients.iter().map(|&HostOf(server)| HostRequest::SetHostPaused {
-        server,
-        client_id: LOCAL_CLIENT_ID,
-        paused,
+    requests.write_batch(clients.iter().map(|&LocalClientOf(server)| {
+        LocalClientRequest::SetPaused { server, client_id: LOCAL_CLIENT_ID, paused }
     }));
 }
 
 fn shutdown_on_remote_connect(
     mut new_connections: MessageReader<NewConnection>,
-    clients: Query<&HostOf>,
-    mut requests: MessageWriter<HostRequest>,
+    clients: Query<&LocalClientOf>,
+    mut requests: MessageWriter<LocalClientRequest>,
 ) {
     // If we connect to a remote server, i.e. `NewConnection::Server` with a `QSocket`,
     // shut down the listen server session.
@@ -247,7 +252,8 @@ fn shutdown_on_remote_connect(
         let mut servers = clients.iter().map(|host| host.0).collect::<Vec<_>>();
         servers.sort_unstable();
         servers.dedup();
-        requests.write_batch(servers.into_iter().map(|server| HostRequest::Shutdown { server }));
+        requests
+            .write_batch(servers.into_iter().map(|server| LocalClientRequest::Shutdown { server }));
     }
 }
 
@@ -268,15 +274,16 @@ impl Plugin for SeismonListenServerPlugin {
         // Clients are attached before they run their first commands.
         app.add_systems(
             PreUpdate,
-            (attach_clients(server), sync_host_cvars).chain().before(CommandsSystems),
+            (attach_clients(server), sync_local_client_cvars).chain().before(CommandsSystems),
         )
         .add_systems(
             PostUpdate,
             (
                 forward_to_local_server,
                 handle_server_events,
-                pause_local_server
-                    .run_if(state_changed::<InputFocus>.or_else(any_match_filter::<Added<HostOf>>)),
+                pause_local_server.run_if(
+                    state_changed::<InputFocus>.or_else(any_match_filter::<Added<LocalClientOf>>),
+                ),
             ),
         )
         .add_systems(Last, shutdown_on_remote_connect.run_if(on_message::<NewConnection>));
@@ -288,7 +295,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn changed_host_cvars_sends_only_changes() {
+    fn changed_local_client_replicated_cvars_sends_only_changes() {
         let mut registry = Registry::new();
         registry.insert_cvar("viewsize", "100", "");
         registry.insert_cvar("crosshair", "1", "");
@@ -297,7 +304,7 @@ mod tests {
         let mut sent = HashMap::new();
 
         // Everything that exists, at first.
-        let mut first = changed_host_cvars(&registry, &names, &mut sent);
+        let mut first = changed_local_client_replicated_cvars(&registry, &names, &mut sent);
         first.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(
             first,
@@ -311,9 +318,9 @@ mod tests {
         registry.set_cvar("viewsize", "120").unwrap();
         registry.set_cvar("not_hosted", "2").unwrap();
         assert_eq!(
-            changed_host_cvars(&registry, &names, &mut sent),
+            changed_local_client_replicated_cvars(&registry, &names, &mut sent),
             [("viewsize".to_owned(), CvarValue::from("120"))]
         );
-        assert!(changed_host_cvars(&registry, &names, &mut sent).is_empty());
+        assert!(changed_local_client_replicated_cvars(&registry, &names, &mut sent).is_empty());
     }
 }

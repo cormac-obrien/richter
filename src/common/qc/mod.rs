@@ -30,7 +30,7 @@ use bevy_mod_scripting::bindings::{
 use bevy_mod_scripting_qcvm::{QcField, QcString, qcvm::Type};
 
 use crate::common::{
-    console::HostCvars,
+    console::LocalClientReplicatedCvars,
     script::{self, ScriptSchema},
 };
 
@@ -163,15 +163,17 @@ impl QcVmCtx<'_> {
     /// The copy of the cvars of the console that hosts this VM's console, if it has one (e.g. a
     /// listen server's copy of its client's cvars). Cvars that the VM's own registry doesn't have
     /// are read from and set on this instead.
-    pub fn host_cvars(&self) -> Option<&HostCvars> {
+    pub fn local_client_replicated_cvars(&self) -> Option<&LocalClientReplicatedCvars> {
         let registry = registry_entity(self.world, self.console().ok()?)?;
-        self.world.get::<HostCvars>(registry)
+        self.world.get::<LocalClientReplicatedCvars>(registry)
     }
 
-    /// See [`QcVmCtx::host_cvars`].
-    pub fn host_cvars_mut(&mut self) -> Option<Mut<'_, HostCvars>> {
+    /// See [`QcVmCtx::local_client_replicated_cvars`].
+    pub fn local_client_replicated_cvars_mut(
+        &mut self,
+    ) -> Option<Mut<'_, LocalClientReplicatedCvars>> {
         let registry = registry_entity(self.world, self.console().ok()?)?;
-        self.world.get_mut::<HostCvars>(registry)
+        self.world.get_mut::<LocalClientReplicatedCvars>(registry)
     }
 
     /// What the calling VM's script defines.

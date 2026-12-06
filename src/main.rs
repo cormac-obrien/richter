@@ -444,7 +444,7 @@ fn main() -> ExitCode {
             game: opt.game.clone(),
             main_menu: menu::build_main_menu,
             configure_client: Box::new(move |client| configure_client(client, stuff.clone())),
-            listen_server_replicated_cvars: &[
+            local_client_replicated_cvars_whitelist: &[
                 // Arcane Dimensions' cutscene camera accesses these from the server.
                 "viewsize",
                 "crosshair",

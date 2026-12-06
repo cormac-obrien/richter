@@ -108,11 +108,11 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
     .register("cvar_string", |name: S| {
         with_vm_ctx(|ctx| {
             let name = lossy(&name);
-            let value = ctx
-                .registry()?
-                .cvar_value(&name)
-                .ok()
-                .or_else(|| ctx.host_cvars().and_then(|host| host.get(&name)).cloned());
+            let value = ctx.registry()?.cvar_value(&name).ok().or_else(|| {
+                ctx.local_client_replicated_cvars()
+                    .and_then(|local_client| local_client.get(&name))
+                    .cloned()
+            });
             Ok(match value {
                 Some(value) => qc_string(value.to_string()),
                 None => V(QcString::from("")),
@@ -143,8 +143,10 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
         with_vm_ctx(|ctx| {
             let name = lossy(&name);
             let flags = match cvar_type_flags(ctx.registry()?, &name) {
-                // The host's cvars are the engine's.
-                0 if ctx.host_cvars().is_some_and(|host| host.get(&name).is_some()) => {
+                0 if ctx
+                    .local_client_replicated_cvars()
+                    .is_some_and(|local_client| local_client.get(&name).is_some()) =>
+                {
                     cvar_type::EXISTS | cvar_type::ENGINE
                 }
                 flags => flags,

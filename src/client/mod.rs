@@ -80,6 +80,7 @@ use bevy::{
         message::MessageCursor,
         system::{Res, ResMut},
     },
+    platform::collections::HashSet,
     prelude::*,
     time::{Time, Virtual},
     window::PrimaryWindow,
@@ -117,11 +118,11 @@ pub struct SeismonClientPlugin<
     /// commands, cvars and queued commands of its own.
     pub configure_client: Box<dyn Fn(&mut EntityWorldMut) + Send + Sync + 'static>,
     /// The client's cvars that a server it hosts (e.g. a listen server) can read and set, as
-    /// Quake's listen servers shared their client's cvars. See [`ListenServerReplicatedCvars`].
+    /// Quake's listen servers shared their client's cvars. See [`LocalClientReplicatedCvarsWhitelist`].
     ///
     /// We whitelist these values by default, since technically this is incorrect behaviour and
     /// violates Quake's client/server split.
-    pub listen_server_replicated_cvars: &'static [&'static str],
+    pub local_client_replicated_cvars_whitelist: &'static [&'static str],
 }
 
 /// The local client's state. Holds the client's [`Registry`](bevy_mod_commands::Registry) and
@@ -131,12 +132,12 @@ pub struct SeismonClientPlugin<
 pub struct ClientRoot;
 
 /// The names of the client's cvars that a listen server in the same process can get/set on the client entity
-/// (see [`SeismonClientPlugin::listen_server_replicated_cvars`]). Whatever runs the server keeps the server's
+/// (see [`SeismonClientPlugin::local_client_replicated_cvars_whitelist`]). Whatever runs the server keeps the server's
 /// copy of these up to date.
 #[derive(Component, Debug, Clone, Default)]
-pub struct ListenServerReplicatedCvars(pub &'static [&'static str]);
+pub struct LocalClientReplicatedCvarsWhitelist(pub &'static [&'static str]);
 
-/// A server that the client hosts, e.g. a listen server.
+/// A listen server in the same process as the client.
 ///
 /// Whatever runs the server (e.g. [`SeismonListenServerPlugin`](crate::listen::SeismonListenServerPlugin))
 /// inserts this, passes on the [`ForwardToServer`]s sent to it, and keeps this up to date from
@@ -150,7 +151,7 @@ pub struct LocalServer {
     /// Whether the server is running or loading a level.
     active: bool,
     /// The server's commands, cvars and aliases.
-    commands: bevy::platform::collections::HashSet<String>,
+    commands: HashSet<String>,
 }
 
 impl LocalServer {
@@ -237,7 +238,7 @@ impl SeismonClientPlugin {
             game: None,
             main_menu: Box::new(build_default),
             configure_client: Box::new(|_| {}),
-            listen_server_replicated_cvars: &[],
+            local_client_replicated_cvars_whitelist: &[],
         }
     }
 }
@@ -590,7 +591,7 @@ where
             PendingCommands::new(),
             StuffCmds::default(),
             EmptyContentsShift::default(),
-            ListenServerReplicatedCvars(self.listen_server_replicated_cvars),
+            LocalClientReplicatedCvarsWhitelist(self.local_client_replicated_cvars_whitelist),
             Name::new("Client"),
         ));
         register_core_commands(&mut client);

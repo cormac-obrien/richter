@@ -8,11 +8,11 @@ use bevy::{ecs::entity::EntityHashMap, prelude::*};
 use bevy_mod_commands::{Cmd, CommandsSystems, CvarValue, PendingCommands, RunCmd};
 
 use super::{PendingLevel, Server, ServerEvent, Session, end_session, server_registry};
-use crate::common::console::HostCvars;
+use crate::common::console::LocalClientReplicatedCvars;
 
-/// A request to a server from its host.
+/// A request to a server from a local client.
 #[derive(Message, Debug, Clone)]
-pub enum HostRequest {
+pub enum LocalClientRequest {
     /// Run a command on the server's own console.
     ///
     /// `host` identifies the requester in the [`ServerEvent::Handled`] replies. The server doesn't
@@ -25,53 +25,57 @@ pub enum HostRequest {
     /// Whether the host's own client, in slot `client_id`, has its game in the background (e.g.
     /// its console or menu is open). The server is paused meanwhile, but only while that client
     /// is its only one, like Quake pausing single-player games.
-    SetHostPaused { server: Entity, client_id: usize, paused: bool },
-    /// The current values of the host's cvars that the server can see (see [`HostCvars`]): all of
+    SetPaused { server: Entity, client_id: usize, paused: bool },
+    /// The current values of the host's cvars that the server can see (see [`LocalClientReplicatedCvars`]): all of
     /// them at first, and then the ones that have changed.
-    SetHostCvars { server: Entity, cvars: Vec<(String, CvarValue)> },
+    ReplicateLocalClientCvars { server: Entity, cvars: Vec<(String, CvarValue)> },
 }
 
-/// On a [`Server`] entity whose host has asked for it to be paused (see
-/// [`HostRequest::SetHostPaused`]).
+/// On a [`Server`] entity where a local client has asked for it to be paused (see
+/// [`HostRequest::SetPaused`]).
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct HostPause {
-    /// The slot of the host's own client.
+pub(super) struct LocalPause {
+    /// The slot of the local client.
     pub client_id: usize,
 }
 
-/// The [`HostRequest::RunCmd`]s that a server has received from each host, and how many of those
+/// The [`LocalClientRequest::RunCmd`]s that a server has received from each host, and how many of those
 /// it has reported as handled.
 #[derive(Component, Default, Debug)]
-struct HostCommands {
+struct LocalClientCommands {
     received: EntityHashMap<u64>,
     reported: EntityHashMap<u64>,
 }
 
 pub(super) fn build(app: &mut App) {
-    app.add_message::<HostRequest>()
+    app.add_message::<LocalClientRequest>()
         .add_systems(PreUpdate, handle_host_requests.before(CommandsSystems))
-        .add_systems(Last, (report_status, report_handled, report_host_cvars).chain());
+        .add_systems(
+            Last,
+            (report_status, report_handled, report_local_client_cvar_changes).chain(),
+        );
 }
 
 fn handle_host_requests(world: &mut World) {
-    let requests = world.resource_mut::<Messages<HostRequest>>().drain().collect::<Vec<_>>();
+    let requests = world.resource_mut::<Messages<LocalClientRequest>>().drain().collect::<Vec<_>>();
 
     for request in requests {
         match request {
-            HostRequest::RunCmd { server, host, cmd } => {
+            LocalClientRequest::RunCmd { server, host, cmd } => {
                 let Ok(mut server_entity) = world.get_entity_mut(server) else {
                     warn!("Host request for {server}, which doesn't exist");
                     continue;
                 };
-                if !server_entity.contains::<HostCommands>() {
-                    server_entity.insert(HostCommands::default());
+                if !server_entity.contains::<LocalClientCommands>() {
+                    server_entity.insert(LocalClientCommands::default());
                 }
-                let mut commands = server_entity.get_mut::<HostCommands>().expect("Inserted above");
+                let mut commands =
+                    server_entity.get_mut::<LocalClientCommands>().expect("Inserted above");
                 *commands.received.entry(host).or_default() += 1;
 
                 world.trigger(RunCmd::new(server, cmd));
             }
-            HostRequest::Shutdown { server } => {
+            LocalClientRequest::Shutdown { server } => {
                 let runs_session = world.get_resource::<Session>().map(Session::server);
                 let loads_level = world.get_resource::<PendingLevel>().map(|level| level.server);
 
@@ -82,7 +86,7 @@ fn handle_host_requests(world: &mut World) {
                     end_session(world);
                 }
             }
-            HostRequest::ListCommands { server } => {
+            LocalClientRequest::ListCommands { server } => {
                 if world.get::<Server>(server).is_none() {
                     continue;
                 }
@@ -90,7 +94,7 @@ fn handle_host_requests(world: &mut World) {
                     server_registry(world, server).all_names().map(ToString::to_string).collect();
                 world.write_message(ServerEvent::CommandList { server, names });
             }
-            HostRequest::SetHostPaused { server, client_id, paused } => {
+            LocalClientRequest::SetPaused { server, client_id, paused } => {
                 let Ok(mut server_entity) = world.get_entity_mut(server) else {
                     warn!("Host request for {server}, which doesn't exist");
                     continue;
@@ -101,12 +105,12 @@ fn handle_host_requests(world: &mut World) {
                 }
 
                 if paused {
-                    server_entity.insert(HostPause { client_id });
+                    server_entity.insert(LocalPause { client_id });
                 } else {
-                    server_entity.remove::<HostPause>();
+                    server_entity.remove::<LocalPause>();
                 }
             }
-            HostRequest::SetHostCvars { server, cvars } => {
+            LocalClientRequest::ReplicateLocalClientCvars { server, cvars } => {
                 let Ok(mut server_entity) = world.get_entity_mut(server) else {
                     warn!("Host request for {server}, which doesn't exist");
                     continue;
@@ -116,7 +120,11 @@ fn handle_host_requests(world: &mut World) {
                     continue;
                 }
 
-                server_entity.entry::<HostCvars>().or_default().get_mut().update(cvars);
+                server_entity
+                    .entry::<LocalClientReplicatedCvars>()
+                    .or_default()
+                    .get_mut()
+                    .update(cvars);
             }
         }
     }
@@ -149,7 +157,7 @@ fn report_status(
 // TODO: A command that continues over several frames (e.g. `exec`) counts as handled once it has
 //       started, as the queue is empty by then.
 fn report_handled(
-    mut servers: Query<(Entity, &mut HostCommands, &PendingCommands)>,
+    mut servers: Query<(Entity, &mut LocalClientCommands, &PendingCommands)>,
     mut events: MessageWriter<ServerEvent>,
 ) {
     for (server, mut commands, pending) in &mut servers {
@@ -157,7 +165,7 @@ fn report_handled(
             continue;
         }
 
-        let HostCommands { received, reported } = &mut *commands;
+        let LocalClientCommands { received, reported } = &mut *commands;
         for (&host, &count) in received.iter() {
             if reported.insert(host, count) != Some(count) {
                 events.write(ServerEvent::Handled { server, host, count });
@@ -166,9 +174,9 @@ fn report_handled(
     }
 }
 
-/// Sends [`ServerEvent::SetHostCvar`] for the host's cvars that the server has set.
-fn report_host_cvars(
-    mut servers: Query<(Entity, &mut HostCvars), With<Server>>,
+/// Sends [`ServerEvent::SetLocalClientCvar`] for the host's cvars that the server has set.
+fn report_local_client_cvar_changes(
+    mut servers: Query<(Entity, &mut LocalClientReplicatedCvars), With<Server>>,
     mut events: MessageWriter<ServerEvent>,
 ) {
     for (server, mut cvars) in &mut servers {
@@ -177,7 +185,7 @@ fn report_host_cvars(
                 .bypass_change_detection()
                 .take_changed()
                 .into_iter()
-                .map(|(name, value)| ServerEvent::SetHostCvar { server, name, value }),
+                .map(|(name, value)| ServerEvent::SetLocalClientCvar { server, name, value }),
         );
     }
 }
@@ -233,7 +241,7 @@ mod tests {
         ));
 
         for _ in 0..2 {
-            app.world_mut().write_message(HostRequest::RunCmd {
+            app.world_mut().write_message(LocalClientRequest::RunCmd {
                 server,
                 host,
                 cmd: Cmd::from("count"),
@@ -256,21 +264,21 @@ mod tests {
     fn set_host_paused_toggles_pause() {
         let (mut app, server) = app();
 
-        app.world_mut().write_message(HostRequest::SetHostPaused {
+        app.world_mut().write_message(LocalClientRequest::SetPaused {
             server,
             client_id: 0,
             paused: true,
         });
         app.update();
-        assert_eq!(app.world().get::<HostPause>(server), Some(&HostPause { client_id: 0 }));
+        assert_eq!(app.world().get::<LocalPause>(server), Some(&LocalPause { client_id: 0 }));
 
-        app.world_mut().write_message(HostRequest::SetHostPaused {
+        app.world_mut().write_message(LocalClientRequest::SetPaused {
             server,
             client_id: 0,
             paused: false,
         });
         app.update();
-        assert_eq!(app.world().get::<HostPause>(server), None);
+        assert_eq!(app.world().get::<LocalPause>(server), None);
     }
 
     #[test]
@@ -279,18 +287,22 @@ mod tests {
         app.update();
         events(&mut app);
 
-        app.world_mut().write_message(HostRequest::SetHostCvars {
+        app.world_mut().write_message(LocalClientRequest::ReplicateLocalClientCvars {
             server,
-            cvars: vec![("viewsize".to_owned(), "100".into()), ("crosshair".to_owned(), "1".into())],
+            cvars: vec![
+                ("viewsize".to_owned(), "100".into()),
+                ("crosshair".to_owned(), "1".into()),
+            ],
         });
         app.update();
-        app.world_mut().write_message(HostRequest::SetHostCvars {
+        app.world_mut().write_message(LocalClientRequest::ReplicateLocalClientCvars {
             server,
             cvars: vec![("viewsize".to_owned(), "110".into())],
         });
         app.update();
 
-        let mut cvars = app.world_mut().get_mut::<HostCvars>(server).expect("Inserted");
+        let mut cvars =
+            app.world_mut().get_mut::<LocalClientReplicatedCvars>(server).expect("Inserted");
         assert_eq!(cvars.get("viewsize"), Some(&"110".into()));
         assert_eq!(cvars.get("crosshair"), Some(&"1".into()));
         assert!(!cvars.set("missing", "1".into()));
@@ -300,7 +312,7 @@ mod tests {
 
         assert!(matches!(
             &events(&mut app)[..],
-            [ServerEvent::SetHostCvar { server: s, name, value }]
+            [ServerEvent::SetLocalClientCvar { server: s, name, value }]
                 if *s == server && name == "viewsize" && value.as_str() == "120"
         ));
     }
@@ -308,7 +320,7 @@ mod tests {
     #[test]
     fn list_commands_replies_with_names() {
         let (mut app, server) = app();
-        app.world_mut().write_message(HostRequest::ListCommands { server });
+        app.world_mut().write_message(LocalClientRequest::ListCommands { server });
         app.update();
 
         let names = events(&mut app)

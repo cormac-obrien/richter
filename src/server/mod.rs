@@ -16,7 +16,7 @@ pub mod save;
 mod spawn;
 pub mod world;
 
-pub use self::host::HostRequest;
+pub use self::host::LocalClientRequest;
 
 use std::time::Duration;
 
@@ -145,8 +145,8 @@ pub enum ServerEvent {
     /// The names of the server's commands, cvars and aliases, in reply to
     /// [`HostRequest::ListCommands`].
     CommandList { server: Entity, names: Vec<String> },
-    /// The server set one of its host's cvars (see [`HostCvars`](crate::common::console::HostCvars)).
-    SetHostCvar { server: Entity, name: String, value: CvarValue },
+    /// The server set one of its host's cvars (see [`LocalClientReplicatedCvars`](crate::common::console::LocalClientReplicatedCvars)).
+    SetLocalClientCvar { server: Entity, name: String, value: CvarValue },
 }
 
 /// Spawns a server entity, with the server's commands and cvars registered on its [`Registry`].
@@ -465,7 +465,7 @@ fn active_clients(world: &World) -> impl Iterator<Item = (usize, Entity, &Client
 /// Whether the server's host asked for it to be paused (see [`HostRequest::SetHostPaused`]) and its
 /// client is the only one, like Quake pausing single-player games while the console or menu is up.
 /// A client in any other slot, even one that is still connecting, keeps the game running.
-fn host_paused(pause: Option<&host::HostPause>, slots: &ClientSlots) -> bool {
+fn host_paused(pause: Option<&host::LocalPause>, slots: &ClientSlots) -> bool {
     let Some(pause) = pause else {
         return false;
     };
@@ -2035,7 +2035,7 @@ pub mod systems {
             if session.loading()
                 || cached_cvars::<PauseVars>(world, session.server).unwrap().paused != 0
                 || host_paused(
-                    world.get::<host::HostPause>(session.server),
+                    world.get::<host::LocalPause>(session.server),
                     &session.persist.client_slots,
                 )
             {
@@ -2255,7 +2255,7 @@ mod tests {
     fn host_pause_only_applies_to_a_lone_host_client() {
         let mut world = World::new();
         let server = world.spawn(Server).id();
-        let pause = host::HostPause { client_id: 0 };
+        let pause = host::LocalPause { client_id: 0 };
 
         let mut slots = ClientSlots::new(4);
         assert!(!host_paused(Some(&pause), &slots));
@@ -2263,7 +2263,7 @@ mod tests {
         slots.occupy(&mut world, server, 0);
         assert!(host_paused(Some(&pause), &slots));
         assert!(!host_paused(None, &slots));
-        assert!(!host_paused(Some(&host::HostPause { client_id: 1 }), &slots));
+        assert!(!host_paused(Some(&host::LocalPause { client_id: 1 }), &slots));
 
         slots.occupy(&mut world, server, 2);
         assert!(!host_paused(Some(&pause), &slots));

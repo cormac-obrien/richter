@@ -63,13 +63,13 @@ impl ConsolePrint {
 /// separate registries, which can be in different worlds, so the host keeps this up to date and
 /// the hosted console falls back to it for cvars that it doesn't have itself.
 #[derive(Component, Debug, Default)]
-pub struct HostCvars {
+pub struct LocalClientReplicatedCvars {
     values: HashMap<String, CvarValue>,
     /// Cvars set here, which haven't yet been passed on to the host.
     changed: Vec<(String, CvarValue)>,
 }
 
-impl HostCvars {
+impl LocalClientReplicatedCvars {
     /// The host's value of the cvar `name`, if the host has one.
     pub fn get(&self, name: &str) -> Option<&CvarValue> {
         self.values.get(name)
@@ -80,8 +80,8 @@ impl HostCvars {
         self.values.extend(values);
     }
 
-    /// Sets one of the host's cvars, returning whether the host has it. It is set here
-    /// immediately, and on the host once [`HostCvars::take_changed`] has been passed on.
+    /// Sets a local client's cvars, returning whether the client has it. It is set here
+    /// immediately, and on the host once [`LocalClientReplicatedCvars::take_changed`] has been passed on.
     pub fn set(&mut self, name: &str, value: CvarValue) -> bool {
         let Some(current) = self.values.get_mut(name) else {
             return false;
@@ -91,7 +91,7 @@ impl HostCvars {
         true
     }
 
-    /// The cvars that have been [set](HostCvars::set) since the last call, in order.
+    /// The cvars that have been [set](LocalClientReplicatedCvars::set) since the last call, in order.
     pub fn take_changed(&mut self) -> Vec<(String, CvarValue)> {
         mem::take(&mut self.changed)
     }
