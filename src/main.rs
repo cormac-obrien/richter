@@ -448,8 +448,10 @@ fn main() -> ExitCode {
                 // Arcane Dimensions' cutscene camera accesses these from the server.
                 "viewsize",
                 "crosshair",
-                // QBJ3 accesses `cl_upspeed` to handle swimming upwards.
+                // QBJ3 accesses `cl_upspeed` to handle swimming upwards, and `hudstyle` to
+                // control whether the custom HUD is used.
                 "cl_upspeed",
+                "hudstyle",
             ],
         })
         .add_plugins(listen_server)

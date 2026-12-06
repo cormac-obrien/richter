@@ -8,7 +8,7 @@ use bevy::{
     log::error,
 };
 
-use bevy_mod_commands::{Cvar, CvarValue, RegisterCmdExt};
+use bevy_mod_commands::{Cvar, CvarAccessors, CvarValue, RegisterCmdExt};
 use bevy_mod_mdl::MdlInterpolation;
 
 /// Turns MDL frame interpolation on or off.
@@ -29,6 +29,17 @@ fn cmd_lerpmodels(
         interp.set_if_neq(new);
     }
 }
+
+/// Special-cased for `hudstyle`, instead of using an alias. Aliases can have arbitrary
+/// numbers of args, but we specifically want a cvar alias that can be picked up by the
+/// local client cvar replication system so QBJ3 can read/write `hudstyle` from the server.
+const CL_HUD_ACCESSORS: CvarAccessors = CvarAccessors {
+    get: |registry| registry.cvar_value("cl_hud"),
+    set: |registry, value| {
+        registry.set_cvar_raw("cl_hud", value)?;
+        Ok(())
+    },
+};
 
 pub fn register_cvars(client: &mut EntityWorldMut) {
     client.cvar(
@@ -81,14 +92,7 @@ pub fn register_cvars(client: &mut EntityWorldMut) {
     client.cvar("cl_drawhud", "1", "whether to draw the HUD");
     client.cvar("cl_shownet", "0", "toggle the display of current net status");
     client.cvar("cl_sidespeed", "400", "the base speed you move when pressing +left and +right");
-    client.cvar(
-        "viewsize",
-        "100",
-        concat!(
-            "set display size (in Seismon, this is ignored, but it will still be used to ",
-            "hide the hud"
-        ),
-    );
+    client.cvar("viewsize", "100", "set display size (ignored, but can be used to hide the hud)");
     client.cvar("cl_upspeed", "200", "the base speed you move when pressing +moveup and +movedown");
     // TODO: How is this different from `cl_anglespeedkey`?
     client.cvar(
@@ -96,13 +100,15 @@ pub fn register_cvars(client: &mut EntityWorldMut) {
         "140",
         "sets the speed that the direction keys change the view angle",
     );
+
     client
         .cvar(
             "cl_hud",
             "3",
             "0: no hud, 1: transparent hud, 2: standard hud, 3: standard hud with ammo",
         )
-        .alias("hudstyle", "cl_hud");
+        .cvar("hudstyle", Cvar::computed(CL_HUD_ACCESSORS), "alias of cl_hud");
+
     client.cvar("fov", "90", "sets the camera's field of view angle (in degrees)");
     // TODO: What is the difference between this and `cl_skipCrosshair`?
     client.cvar("crosshair", "1", "whether to draw the crosshair");
@@ -196,10 +202,8 @@ pub fn register_cvars(client: &mut EntityWorldMut) {
     client.cvar(
         "scr_sbarscale",
         Cvar::computed(crate::client::ui::SBAR_SCALE_ACCESSORS),
-        concat!(
-            "the scale of the status bar, in physical pixels per Quake pixel (as in QuakeSpasm). ",
-            "Setting it sets scr_logical_sbarscale for the current monitor",
-        ),
+        "the scale of the status bar, in physical pixels per Quake pixel (as in QuakeSpasm). \
+         Setting it sets scr_logical_sbarscale for the current monitor",
     );
     client.cvar(
         "scr_sbaralpha",
