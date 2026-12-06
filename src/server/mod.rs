@@ -21,8 +21,8 @@ pub use self::host::LocalClientRequest;
 use std::time::Duration;
 
 use bevy_mod_commands::{
-    Cmd, CmdName, CommandOutput, ConsoleError, CvarCache, CvarCacheExt as _, CvarValue, OutputType,
-    PendingCommands, Registry, RunCmd, UnhandledCmd, registry_entity,
+    CName, Cmd, CmdName, CommandOutput, ConsoleError, CvarCache, CvarCacheExt as _, CvarValue,
+    OutputType, PendingCommands, Registry, RunCmd, UnhandledCmd, registry_entity,
 };
 use bevy_mod_scripting::asset::ScriptAsset;
 use bevy_mod_scripting_qcvm::{QcOwnedBy, QcString};
@@ -144,13 +144,13 @@ pub enum ServerEvent {
     Handled { server: Entity, host: Entity, count: u64 },
     /// The names of the server's commands, cvars and aliases, in reply to
     /// [`HostRequest::ListCommands`].
-    CommandList { server: Entity, names: Vec<String> },
+    CommandList { server: Entity, names: Vec<CName> },
     /// The server set one of its host's cvars (see [`LocalClientReplicatedCvars`](crate::common::console::LocalClientReplicatedCvars)).
-    SetLocalClientCvar { server: Entity, name: String, value: CvarValue },
+    SetLocalClientCvar { server: Entity, name: CName, value: CvarValue },
     /// The current values of the server's cvars, after a
     /// [`LocalClientRequest::SubscribeServerCvars`]: all of them at first, and then the ones that
     /// have changed (see [`LocalServerReplicatedCvars`](crate::common::console::LocalServerReplicatedCvars)).
-    ReplicateLocalServerCvars { server: Entity, cvars: Vec<(String, CvarValue)> },
+    ReplicateLocalServerCvars { server: Entity, cvars: Vec<(CName, CvarValue)> },
 }
 
 /// Spawns a server entity, with the server's commands and cvars registered on its [`Registry`].
@@ -1459,7 +1459,7 @@ impl ServerCtx<'_> {
         &mut self,
         client_id: usize,
         name: &str,
-        args: &[String],
+        args: &[CName],
         out_packet: &mut ServerMessageBuf,
     ) -> anyhow::Result<()> {
         // Like Quake, ignore any extra arguments.
@@ -1485,7 +1485,7 @@ impl ServerCtx<'_> {
                     return Ok(());
                 };
 
-                self.clientcmd_name(client_id, new_name.to_owned().into())?;
+                self.clientcmd_name(client_id, new_name.as_str().to_owned().into())?;
             }
             "color" => {
                 if args.len() != 2 {
@@ -1657,7 +1657,6 @@ pub mod systems {
                             continue;
                         };
                         for cmd in cmds {
-                            let cmd = cmd.into_owned();
                             let Cmd(CmdName { name, trigger }, args) = &cmd;
 
                             if !world.contains_resource::<Session>() {

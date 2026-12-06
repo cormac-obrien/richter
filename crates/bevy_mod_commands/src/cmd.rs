@@ -1,12 +1,159 @@
-use std::{fmt, ops::Not, str::FromStr};
+use std::{borrow::Cow, fmt, ops::Deref, ops::Not, str::FromStr};
 
-use beef::Cow;
 use bevy_ecs::{entity::Entity, event::EntityEvent, message::Message};
+use internment::ArcIntern;
 
 use crate::parse;
 
-/// The name of a command, cvar, alias or action.
-pub type CName = Cow<'static, str>;
+/// An interned string: the name of a command, cvar, alias or action, a cvar value or a command
+/// argument.
+///
+/// Cloning is cheap (a reference count increment), and equality and hashing compare pointers.
+/// Ordering compares contents.
+#[derive(Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CName(ArcIntern<str>);
+
+impl CName {
+    pub fn new(s: &str) -> Self {
+        Self(ArcIntern::from(s))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Deref for CName {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl AsRef<str> for CName {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl fmt::Display for CName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl fmt::Debug for CName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
+impl PartialEq<str> for CName {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for CName {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl From<&str> for CName {
+    fn from(s: &str) -> Self {
+        Self::new(s)
+    }
+}
+
+impl From<&String> for CName {
+    fn from(s: &String) -> Self {
+        Self::new(s)
+    }
+}
+
+impl From<String> for CName {
+    fn from(s: String) -> Self {
+        Self(ArcIntern::from(s))
+    }
+}
+
+impl From<Box<str>> for CName {
+    fn from(s: Box<str>) -> Self {
+        Self(ArcIntern::from(s))
+    }
+}
+
+impl From<Cow<'_, str>> for CName {
+    fn from(s: Cow<'_, str>) -> Self {
+        Self(ArcIntern::from(s))
+    }
+}
+
+impl From<&Cow<'_, str>> for CName {
+    fn from(s: &Cow<'_, str>) -> Self {
+        Self::new(s)
+    }
+}
+
+impl From<beef::Cow<'_, str>> for CName {
+    fn from(s: beef::Cow<'_, str>) -> Self {
+        Self::new(&s)
+    }
+}
+
+impl From<&CName> for CName {
+    fn from(s: &CName) -> Self {
+        s.clone()
+    }
+}
+
+impl<'a> From<&'a CName> for Cow<'a, str> {
+    fn from(s: &'a CName) -> Self {
+        Cow::Borrowed(s.as_str())
+    }
+}
+
+/// Free text that isn't compared, such as help text and command output.
+pub type Text = beef::Cow<'static, str>;
+
+/// Something that can be used to look up a name in a [`Registry`](crate::Registry).
+///
+/// Names that are already [`CName`]s are used as-is. Other strings are interned first.
+pub trait AsCName {
+    fn as_cname(&self) -> Cow<'_, CName>;
+}
+
+impl AsCName for CName {
+    fn as_cname(&self) -> Cow<'_, CName> {
+        Cow::Borrowed(self)
+    }
+}
+
+impl AsCName for str {
+    fn as_cname(&self) -> Cow<'_, CName> {
+        Cow::Owned(CName::new(self))
+    }
+}
+
+impl AsCName for String {
+    fn as_cname(&self) -> Cow<'_, CName> {
+        Cow::Owned(CName::new(self))
+    }
+}
+
+impl AsCName for Cow<'_, str> {
+    fn as_cname(&self) -> Cow<'_, CName> {
+        Cow::Owned(CName::new(self))
+    }
+}
+
+impl<T: AsCName + ?Sized> AsCName for &T {
+    fn as_cname(&self) -> Cow<'_, CName> {
+        (**self).as_cname()
+    }
+}
 
 /// Whether to trigger an action on pressing or releasing a key
 #[derive(Default, Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -40,27 +187,17 @@ impl fmt::Display for Trigger {
 
 /// A command name, optionally prefixed with `+` or `-` to invoke an action.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CmdName<'a> {
+pub struct CmdName {
     pub trigger: Option<Trigger>,
-    pub name: Cow<'a, str>,
+    pub name: CName,
 }
 
-impl CmdName<'_> {
-    pub fn into_owned(self) -> CmdName<'static> {
-        let CmdName { trigger, name } = self;
-
-        CmdName { name: name.into_owned().into(), trigger }
-    }
-}
-
-impl FromStr for CmdName<'static> {
+impl FromStr for CmdName {
     type Err = nom::Err<nom::error::Error<String>>;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match parse::command_name(s) {
-            Ok((rest, val)) if rest.chars().all(|c| c.is_ascii_whitespace()) => {
-                Ok(val.into_owned())
-            }
+            Ok((rest, val)) if rest.chars().all(|c| c.is_ascii_whitespace()) => Ok(val),
             Ok((rest, _)) => Err(nom::Err::Failure(nom::error::Error::new(
                 rest.to_owned(),
                 nom::error::ErrorKind::Verify,
@@ -70,19 +207,25 @@ impl FromStr for CmdName<'static> {
     }
 }
 
-impl From<&'static str> for CmdName<'static> {
-    fn from(s: &'static str) -> Self {
+impl From<&str> for CmdName {
+    fn from(s: &str) -> Self {
         Self { trigger: None, name: s.into() }
     }
 }
 
-impl From<String> for CmdName<'static> {
+impl From<String> for CmdName {
     fn from(s: String) -> Self {
         Self { trigger: None, name: s.into() }
     }
 }
 
-impl fmt::Display for CmdName<'_> {
+impl From<CName> for CmdName {
+    fn from(name: CName) -> Self {
+        Self { trigger: None, name }
+    }
+}
+
+impl fmt::Display for CmdName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(trigger) = &self.trigger {
             write!(f, "{}{}", trigger, self.name)
@@ -103,7 +246,7 @@ impl fmt::Display for CmdName<'_> {
 pub struct UnhandledCmd {
     /// The entity whose [`PendingCommands`](crate::PendingCommands) the command was queued on.
     pub caller: Entity,
-    pub cmd: Cmd<'static>,
+    pub cmd: Cmd,
 }
 
 /// Queues a command for execution by the [`PendingCommands`](crate::PendingCommands) on
@@ -117,11 +260,11 @@ pub struct RunCmd {
     /// The caller, i.e. the entity whose [`PendingCommands`](crate::PendingCommands) will run the
     /// command.
     pub entity: Entity,
-    pub cmd: Cmd<'static>,
+    pub cmd: Cmd,
 }
 
 impl RunCmd {
-    pub fn new(entity: Entity, cmd: impl Into<Cmd<'static>>) -> Self {
+    pub fn new(entity: Entity, cmd: impl Into<Cmd>) -> Self {
         Self { entity, cmd: cmd.into() }
     }
 
@@ -131,7 +274,7 @@ impl RunCmd {
         entity: Entity,
         s: &str,
     ) -> Result<Vec<Self>, nom::Err<nom::error::Error<&str>>> {
-        Ok(Cmd::parse_many(s)?.into_iter().map(|cmd| Self::new(entity, cmd.into_owned())).collect())
+        Ok(Cmd::parse_many(s)?.into_iter().map(|cmd| Self::new(entity, cmd)).collect())
     }
 }
 
@@ -139,15 +282,10 @@ impl RunCmd {
 ///
 /// Trigger a [`RunCmd`] to queue one for execution.
 #[derive(PartialEq, Eq, Clone, Debug)]
-pub struct Cmd<'a>(pub CmdName<'a>, pub Box<[String]>);
+pub struct Cmd(pub CmdName, pub Box<[CName]>);
 
-impl<'a> Cmd<'a> {
-    pub fn into_owned(self) -> Cmd<'static> {
-        let Cmd(name, args) = self;
-        Cmd(name.into_owned(), args)
-    }
-
-    pub fn parse(s: &'a str) -> Result<Self, <Cmd<'static> as FromStr>::Err> {
+impl Cmd {
+    pub fn parse(s: &str) -> Result<Self, <Cmd as FromStr>::Err> {
         match parse::command(s) {
             Ok((rest, val)) if rest.chars().all(|c| c.is_ascii_whitespace()) => Ok(val),
             Ok((rest, _)) => Err(nom::Err::Failure(nom::error::Error::new(
@@ -158,7 +296,7 @@ impl<'a> Cmd<'a> {
         }
     }
 
-    pub fn parse_many(s: &'a str) -> Result<Vec<Self>, nom::Err<nom::error::Error<&'a str>>> {
+    pub fn parse_many(s: &str) -> Result<Vec<Self>, nom::Err<nom::error::Error<&str>>> {
         parse::commands(s).map(|(_, cmds)| cmds)
     }
 
@@ -167,7 +305,7 @@ impl<'a> Cmd<'a> {
     }
 }
 
-impl fmt::Display for Cmd<'_> {
+impl fmt::Display for Cmd {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)?;
 
@@ -180,21 +318,27 @@ impl fmt::Display for Cmd<'_> {
     }
 }
 
-impl FromStr for Cmd<'static> {
+impl FromStr for Cmd {
     type Err = nom::Err<nom::error::Error<String>>;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Cmd::parse(s).map(Cmd::into_owned)
+        Cmd::parse(s)
     }
 }
 
-impl From<&'static str> for Cmd<'static> {
-    fn from(s: &'static str) -> Self {
+impl From<&str> for Cmd {
+    fn from(s: &str) -> Self {
         Self(s.into(), Default::default())
     }
 }
 
-impl From<String> for Cmd<'static> {
+impl From<CName> for Cmd {
+    fn from(s: CName) -> Self {
+        Self(s.into(), Default::default())
+    }
+}
+
+impl From<String> for Cmd {
     fn from(s: String) -> Self {
         Self(s.into(), Default::default())
     }

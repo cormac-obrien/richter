@@ -87,8 +87,8 @@ use bevy::{
 };
 use bevy_billboard::plugin::BillboardPlugin;
 use bevy_mod_commands::{
-    Cmd, CmdTextBuffer, CommandsSystems, ConsoleError, CvarCache, CvarCacheExt as _,
-    PendingCommands, RunCmd,
+    AsCName, CName, Cmd, CmdTextBuffer, CommandsSystems, ConsoleError, CvarCache,
+    CvarCacheExt as _, PendingCommands, RunCmd,
 };
 use input::InputFocus;
 use menu::Menu;
@@ -151,7 +151,7 @@ pub struct LocalServer {
     /// Whether the server is running or loading a level.
     active: bool,
     /// The server's commands, cvars and aliases.
-    commands: HashSet<String>,
+    commands: HashSet<CName>,
 }
 
 impl LocalServer {
@@ -165,12 +165,12 @@ impl LocalServer {
         self.handled < self.sent
     }
 
-    pub fn has_command(&self, name: &str) -> bool {
-        self.commands.contains(name)
+    pub fn has_command(&self, name: impl AsCName) -> bool {
+        self.commands.contains(&*name.as_cname())
     }
 
-    pub fn commands(&self) -> impl Iterator<Item = &str> + Clone {
-        self.commands.iter().map(String::as_str)
+    pub fn commands(&self) -> impl Iterator<Item = &CName> + Clone {
+        self.commands.iter()
     }
 
     pub(crate) fn record_sent(&mut self) {
@@ -186,7 +186,7 @@ impl LocalServer {
         self.handled = count;
     }
 
-    pub fn set_commands(&mut self, commands: impl IntoIterator<Item = String>) {
+    pub fn set_commands(&mut self, commands: impl IntoIterator<Item = CName>) {
         self.commands = commands.into_iter().collect();
     }
 }
@@ -205,12 +205,12 @@ impl ClientCommands<'_, '_> {
         *self.client
     }
 
-    pub fn write(&mut self, cmd: Cmd<'static>) {
+    pub fn write(&mut self, cmd: Cmd) {
         let client = *self.client;
         self.commands.trigger(RunCmd::new(client, cmd));
     }
 
-    pub fn write_batch(&mut self, cmds: impl IntoIterator<Item = Cmd<'static>>) {
+    pub fn write_batch(&mut self, cmds: impl IntoIterator<Item = Cmd>) {
         for cmd in cmds {
             self.write(cmd);
         }

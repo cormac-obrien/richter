@@ -20,6 +20,11 @@ impl CvarValue {
         &self.0
     }
 
+    /// The interned value.
+    pub fn as_cname(&self) -> &CName {
+        &self.0
+    }
+
     /// Deserializes this value. See [`CvarValueDeserializer`] for the supported types.
     pub fn read<'a, T: Deserialize<'a>>(&'a self) -> Result<T, ConsoleError> {
         T::deserialize(CvarValueDeserializer::new(self.as_str()))
@@ -50,8 +55,26 @@ impl PartialEq<&str> for CvarValue {
     }
 }
 
-impl From<&'static str> for CvarValue {
-    fn from(value: &'static str) -> Self {
+impl From<&str> for CvarValue {
+    fn from(value: &str) -> Self {
+        Self(value.into())
+    }
+}
+
+impl From<&std::borrow::Cow<'_, str>> for CvarValue {
+    fn from(value: &std::borrow::Cow<'_, str>) -> Self {
+        Self(value.into())
+    }
+}
+
+impl From<std::borrow::Cow<'_, str>> for CvarValue {
+    fn from(value: std::borrow::Cow<'_, str>) -> Self {
+        Self(value.into())
+    }
+}
+
+impl From<&String> for CvarValue {
+    fn from(value: &String) -> Self {
         Self(value.into())
     }
 }
@@ -65,6 +88,18 @@ impl From<String> for CvarValue {
 impl From<CName> for CvarValue {
     fn from(value: CName) -> Self {
         Self(value)
+    }
+}
+
+impl From<&CName> for CvarValue {
+    fn from(value: &CName) -> Self {
+        Self(value.clone())
+    }
+}
+
+impl From<CvarValue> for CName {
+    fn from(value: CvarValue) -> Self {
+        value.0
     }
 }
 
@@ -127,8 +162,8 @@ pub struct CvarAccessors {
     pub set: fn(&mut Registry, CvarValue) -> Result<(), ConsoleError>,
 }
 
-impl From<&'static str> for Cvar {
-    fn from(value: &'static str) -> Self {
+impl From<&str> for Cvar {
+    fn from(value: &str) -> Self {
         Self::new(value)
     }
 }

@@ -302,7 +302,7 @@ impl Display for BindingValidState {
 /// A command is considered to be composed of:
 /// - Zero or more leading non-newline whitespace characters
 /// - One or more arguments, separated by non-newline whitespace characters
-pub fn binding(input: &str) -> nom::IResult<&str, Binding<'_>> {
+pub fn binding(input: &str) -> nom::IResult<&str, Binding> {
     use nom::{
         bytes::complete::tag,
         combinator::{map, opt},
@@ -321,26 +321,17 @@ pub fn binding(input: &str) -> nom::IResult<&str, Binding<'_>> {
 }
 
 #[derive(Clone, Debug)]
-pub struct Binding<'a> {
-    pub commands: Vec<Cmd<'a>>,
+pub struct Binding {
+    pub commands: Vec<Cmd>,
     pub valid: BindingValidState,
 }
 
-impl Binding<'_> {
-    pub fn into_owned(self) -> Binding<'static> {
-        Binding {
-            commands: self.commands.into_iter().map(Cmd::into_owned).collect(),
-            valid: self.valid,
-        }
-    }
-}
-
-impl FromStr for Binding<'static> {
+impl FromStr for Binding {
     type Err = nom::Err<nom::error::Error<String>>;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match binding(s) {
-            Ok(("", val)) => Ok(val.into_owned()),
+            Ok(("", val)) => Ok(val),
             Ok((rest, _)) => Err(nom::Err::Failure(nom::error::Error::new(
                 rest.to_owned(),
                 nom::error::ErrorKind::Verify,
@@ -350,7 +341,7 @@ impl FromStr for Binding<'static> {
     }
 }
 
-impl Display for Binding<'_> {
+impl Display for Binding {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.valid)?;
 
@@ -369,7 +360,7 @@ impl Display for Binding<'_> {
 
 #[derive(Debug, Clone, Resource)]
 pub struct GameInput {
-    pub bindings: HashMap<AnyInput, Binding<'static>>,
+    pub bindings: HashMap<AnyInput, Binding>,
     pub mouse_delta: (f64, f64),
 }
 
@@ -423,7 +414,7 @@ impl GameInput {
     }
 
     /// Bind a `BindInput` to a `BindTarget`.
-    pub fn bind<I, T>(&mut self, input: I, target: T) -> anyhow::Result<Option<Binding<'static>>>
+    pub fn bind<I, T>(&mut self, input: I, target: T) -> anyhow::Result<Option<Binding>>
     where
         I: TryInto<AnyInput>,
         T: AsRef<str>,
@@ -437,7 +428,7 @@ impl GameInput {
     }
 
     /// Bind a `BindInput` to a `BindTarget`.
-    pub fn unbind<I>(&mut self, input: I) -> anyhow::Result<Option<Binding<'static>>>
+    pub fn unbind<I>(&mut self, input: I) -> anyhow::Result<Option<Binding>>
     where
         I: TryInto<AnyInput>,
         I::Error: Display,
@@ -448,7 +439,7 @@ impl GameInput {
     }
 
     /// Return the `BindTarget` that `input` is bound to, or `None` if `input` is not present.
-    pub fn binding<I>(&self, input: I) -> anyhow::Result<Option<&Binding<'static>>>
+    pub fn binding<I>(&self, input: I) -> anyhow::Result<Option<&Binding>>
     where
         I: TryInto<AnyInput>,
         I::Error: Display,

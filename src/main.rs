@@ -198,7 +198,7 @@ fn startup(mut commands: Commands, mut game_settings: ResMut<SeismonGameSettings
 }
 
 /// Parses the `+cmd args...` command-line arguments, to be run by `stuffcmds`.
-fn stuff_cmds(args: &[String]) -> Vec<Cmd<'static>> {
+fn stuff_cmds(args: &[String]) -> Vec<Cmd> {
     let mut out = Vec::new();
     let mut args = args.iter();
     let mut next = args.next();
@@ -221,7 +221,7 @@ fn stuff_cmds(args: &[String]) -> Vec<Cmd<'static>> {
             }
 
             match Cmd::parse(&cmd) {
-                Ok(parsed) => out.push(parsed.into_owned()),
+                Ok(parsed) => out.push(parsed),
                 Err(e) => warn!("Couldn't parse cmd {:?}: {}", cmd, e),
             }
         } else {
@@ -234,7 +234,7 @@ fn stuff_cmds(args: &[String]) -> Vec<Cmd<'static>> {
 }
 
 /// Registers the binary's own client commands, and queues the startup config.
-fn configure_client(client: &mut EntityWorldMut, stuff_cmds: Vec<Cmd<'static>>) {
+fn configure_client(client: &mut EntityWorldMut, stuff_cmds: Vec<Cmd>) {
     client
         .insert(StuffCmds(stuff_cmds))
         .cvar_on_set("cl_title", "Quake", cmd_gametitle, "Set the title of the window")
@@ -267,7 +267,7 @@ fn configure_client(client: &mut EntityWorldMut, stuff_cmds: Vec<Cmd<'static>>) 
         );
 
     if let Some(mut pending) = client.get_mut::<PendingCommands>() {
-        pending.push_back(Cmd::parse("exec quake.rc").unwrap().into_owned());
+        pending.push_back(Cmd::parse("exec quake.rc").unwrap());
     }
 }
 

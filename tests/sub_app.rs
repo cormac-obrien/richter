@@ -62,7 +62,7 @@ fn host_starts_level(mode: ServerMode) {
     app.world_mut().write_message(LocalClientRequest::RunCmd {
         server,
         host,
-        cmd: Cmd::parse("map start").unwrap().into_owned(),
+        cmd: Cmd::parse("map start").unwrap(),
     });
 
     let mut events = app.world().resource::<Messages<ServerEvent>>().get_cursor();

@@ -8,7 +8,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use bevy::prelude::*;
-use bevy_mod_commands::{Cmd, CommandsSystems, CvarValue, Registry, RunCmd, SetCvar};
+use bevy_mod_commands::{CName, Cmd, CommandsSystems, CvarValue, Registry, RunCmd, SetCvar};
 
 use crate::{
     client::{
@@ -62,7 +62,7 @@ struct LocalClientReplicatedCvarValues {
     /// The client registry's [`Registry::cvar_generation`] when they were sent, or `None` if
     /// nothing has been sent yet.
     generation: Option<u64>,
-    values: HashMap<String, CvarValue>,
+    values: HashMap<CName, CvarValue>,
 }
 
 /// Attaches every client to the listen server.

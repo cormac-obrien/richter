@@ -2,8 +2,8 @@ use std::{collections::HashMap, fmt, io, marker::PhantomData, mem, time::Duratio
 
 use bevy::{asset::AssetLoader, prelude::*};
 use bevy_mod_commands::{
-    Cmd, CommandsPlugin, CvarValue, OutputType, PendingCommands, RegisterCmdExt as _, Registry,
-    clap::Parser,
+    AsCName, CName, Cmd, CommandsPlugin, CvarValue, OutputType, PendingCommands,
+    RegisterCmdExt as _, Registry, clap::Parser,
 };
 use lined::{
     DefaultWordDivider, Editor, EditorContext, Emacs, Key, KeyBindings, KeyMap as _, Prompt, Tty,
@@ -29,7 +29,7 @@ impl SeismonConsoleCorePlugin {
 ///
 /// This lives on the same entity as the [`PendingCommands`] that `stuffcmds` queues them on.
 #[derive(Component, Default)]
-pub struct StuffCmds(pub Vec<Cmd<'static>>);
+pub struct StuffCmds(pub Vec<Cmd>);
 
 /// Raw text printed to the console of `console`, e.g. by QuakeC's `print`.
 ///
@@ -65,35 +65,36 @@ impl ConsolePrint {
 /// the hosted console falls back to it for cvars that it doesn't have itself.
 #[derive(Component, Debug, Default)]
 pub struct LocalClientReplicatedCvars {
-    values: HashMap<String, CvarValue>,
+    values: HashMap<CName, CvarValue>,
     /// Cvars set here, which haven't yet been passed on to the host.
-    changed: Vec<(String, CvarValue)>,
+    changed: Vec<(CName, CvarValue)>,
 }
 
 impl LocalClientReplicatedCvars {
     /// The host's value of the cvar `name`, if the host has one.
-    pub fn get(&self, name: &str) -> Option<&CvarValue> {
-        self.values.get(name)
+    pub fn get(&self, name: impl AsCName) -> Option<&CvarValue> {
+        self.values.get(&*name.as_cname())
     }
 
     /// Updates the copy with values from the host.
-    pub fn update(&mut self, values: impl IntoIterator<Item = (String, CvarValue)>) {
+    pub fn update(&mut self, values: impl IntoIterator<Item = (CName, CvarValue)>) {
         self.values.extend(values);
     }
 
     /// Sets a local client's cvars, returning whether the client has it. It is set here
     /// immediately, and on the host once [`LocalClientReplicatedCvars::take_changed`] has been passed on.
-    pub fn set(&mut self, name: &str, value: CvarValue) -> bool {
-        let Some(current) = self.values.get_mut(name) else {
+    pub fn set(&mut self, name: impl AsCName, value: CvarValue) -> bool {
+        let name = name.as_cname();
+        let Some(current) = self.values.get_mut(&*name) else {
             return false;
         };
         *current = value.clone();
-        self.changed.push((name.to_owned(), value));
+        self.changed.push((name.into_owned(), value));
         true
     }
 
     /// The cvars that have been [set](LocalClientReplicatedCvars::set) since the last call, in order.
-    pub fn take_changed(&mut self) -> Vec<(String, CvarValue)> {
+    pub fn take_changed(&mut self) -> Vec<(CName, CvarValue)> {
         mem::take(&mut self.changed)
     }
 }
@@ -110,17 +111,17 @@ impl LocalClientReplicatedCvars {
 /// to a remote server never reads stale values.
 #[derive(Component, Debug, Default)]
 pub struct LocalServerReplicatedCvars {
-    values: HashMap<String, CvarValue>,
+    values: HashMap<CName, CvarValue>,
 }
 
 impl LocalServerReplicatedCvars {
     /// The local server's value of the cvar `name`, if the server has one.
-    pub fn get(&self, name: &str) -> Option<&CvarValue> {
-        self.values.get(name)
+    pub fn get(&self, name: impl AsCName) -> Option<&CvarValue> {
+        self.values.get(&*name.as_cname())
     }
 
     /// Updates the copy with values from the local server.
-    pub fn update(&mut self, values: impl IntoIterator<Item = (String, CvarValue)>) {
+    pub fn update(&mut self, values: impl IntoIterator<Item = (CName, CvarValue)>) {
         self.values.extend(values);
     }
 
@@ -135,20 +136,22 @@ impl LocalServerReplicatedCvars {
 /// updated to match. Names that `registry` doesn't have are skipped.
 ///
 /// Used to replicate cvars between a local client and a local server, in either direction.
-pub fn changed_cvars<'a>(
+pub fn changed_cvars(
     registry: &Registry,
-    names: impl IntoIterator<Item = &'a str>,
-    sent: &mut HashMap<String, CvarValue>,
-) -> Vec<(String, CvarValue)> {
+    names: impl IntoIterator<Item = impl AsCName>,
+    sent: &mut HashMap<CName, CvarValue>,
+) -> Vec<(CName, CvarValue)> {
     names
         .into_iter()
         .filter_map(|name| {
-            let value = registry.cvar_value(name).ok()?;
-            if sent.get(name) == Some(&value) {
+            let name = name.as_cname();
+            let value = registry.cvar_value(&*name).ok()?;
+            if sent.get(&*name) == Some(&value) {
                 return None;
             }
-            sent.insert(name.to_owned(), value.clone());
-            Some((name.to_owned(), value))
+            let name = name.into_owned();
+            sent.insert(name.clone(), value.clone());
+            Some((name, value))
         })
         .collect()
 }
@@ -221,7 +224,7 @@ pub struct ConsoleInputContext {
     pub input_buf: String,
     pub history: lined::History,
     pub key_bindings: KeyBindings,
-    pub commands: Vec<Cmd<'static>>,
+    pub commands: Vec<Cmd>,
     pub terminal: ConsoleInputTerminal,
     pub cmd_buf: String,
 }
@@ -602,8 +605,8 @@ mod tests {
         assert_eq!(
             first,
             [
-                ("crosshair".to_owned(), CvarValue::from("1")),
-                ("viewsize".to_owned(), CvarValue::from("100")),
+                ("crosshair".into(), CvarValue::from("1")),
+                ("viewsize".into(), CvarValue::from("100")),
             ]
         );
 
@@ -612,7 +615,7 @@ mod tests {
         registry.set_cvar("not_listed", "2").unwrap();
         assert_eq!(
             changed_cvars(&registry, names, &mut sent),
-            [("viewsize".to_owned(), CvarValue::from("120"))]
+            [("viewsize".into(), CvarValue::from("120"))]
         );
         assert!(changed_cvars(&registry, names, &mut sent).is_empty());
     }

@@ -114,9 +114,9 @@ pub mod systems {
     /// The commands to run for `binding` when its input changes to `state`: the commands
     /// themselves on press, and the inverted `+`/`-` commands on release.
     pub(crate) fn binding_commands<'a>(
-        binding: &'a Binding<'static>,
+        binding: &'a Binding,
         state: ButtonState,
-    ) -> impl Iterator<Item = Cmd<'static>> + 'a {
+    ) -> impl Iterator<Item = Cmd> + 'a {
         binding.commands.iter().filter_map(move |cmd| match (cmd.0.trigger, state) {
             (Some(Trigger::Positive) | None, ButtonState::Pressed) => Some(cmd.clone()),
             (Some(Trigger::Positive) | None, ButtonState::Released) => cmd.clone().invert(),
@@ -256,7 +256,7 @@ pub mod systems {
 
                     match cmd {
                         Ok(cmd) => {
-                            run_cmds.write(cmd.into_owned());
+                            run_cmds.write(cmd);
                         }
                         Err(e) => warn!("Console error: {}", e),
                     }

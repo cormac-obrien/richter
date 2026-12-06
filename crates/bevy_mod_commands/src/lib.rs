@@ -30,7 +30,7 @@ pub use clap;
 pub use self::{
     buffer::CmdTextBuffer,
     cache::{CvarCache, CvarCacheExt},
-    cmd::{CName, Cmd, CmdName, RunCmd, Trigger, UnhandledCmd},
+    cmd::{AsCName, CName, Cmd, CmdName, RunCmd, Text, Trigger, UnhandledCmd},
     cvar::{Cvar, CvarAccessors, CvarValue},
     error::ConsoleError,
     exec::{
@@ -276,12 +276,10 @@ mod tests {
             .command(|In((_, Mark)): In<(Entity, Mark)>, mut order: ResMut<Order>| {
                 order.0.push("mark".into());
             })
-            .on_unhandled(
-                |In((caller, cmd)): In<(Entity, Cmd<'static>)>, mut order: ResMut<Order>| {
-                    order.0.push(format!("{caller}: {cmd}"));
-                    ExecResult::from("passed on")
-                },
-            )
+            .on_unhandled(|In((caller, cmd)): In<(Entity, Cmd)>, mut order: ResMut<Order>| {
+                order.0.push(format!("{caller}: {cmd}"));
+                ExecResult::from("passed on")
+            })
             .id();
 
         run(&mut app, console, "first 1; mark; second");
@@ -324,7 +322,7 @@ mod tests {
             unhandled,
             [UnhandledCmd {
                 caller: console,
-                cmd: Cmd("some_unknown_cmd".into(), ["1".to_owned()].into())
+                cmd: Cmd("some_unknown_cmd".into(), ["1".into()].into())
             }]
         );
     }

@@ -134,7 +134,7 @@ pub struct TestApp {
 impl TestApp {
     /// Queues `cmd` on the server's own console.
     pub fn run_cmd(&mut self, cmd: &str) {
-        let cmd = Cmd::parse(cmd).unwrap().into_owned();
+        let cmd = Cmd::parse(cmd).unwrap();
         let server = self.server;
         self.server_world_mut().trigger(RunCmd::new(server, cmd));
     }

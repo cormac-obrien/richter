@@ -374,7 +374,7 @@ impl ServerMsgCtx<'_, '_> {
         match commands {
             Ok(("", parsed)) => {
                 for command in parsed {
-                    self.commands.trigger(RunCmd::new(*self.client, command.into_owned()));
+                    self.commands.trigger(RunCmd::new(*self.client, command));
                 }
             }
             Ok((rest, _)) => {

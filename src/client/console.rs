@@ -88,7 +88,7 @@ impl Plugin for SeismonConsoleRenderPlugin {
 pub struct ForwardToServer {
     /// The client entity that ran the command.
     pub client: Entity,
-    pub cmd: Cmd<'static>,
+    pub cmd: Cmd,
     pub to: ForwardTo,
 }
 
@@ -129,7 +129,7 @@ impl ForwardCmds<'_, '_> {
     /// player. Otherwise (e.g. at startup or in a demo), they go to the console of the server that
     /// the client hosts. The hosted server's own commands always go to it, as Quake's host
     /// commands do.
-    pub fn forward(&mut self, client: Entity, cmd: Cmd<'static>) {
+    pub fn forward(&mut self, client: Entity, cmd: Cmd) {
         let playing = self.conn.as_ref().is_some_and(|conn| !conn.is_demo());
 
         let to = match self.local.get_mut(client) {

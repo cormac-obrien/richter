@@ -7,7 +7,9 @@
 use std::collections::HashMap;
 
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
-use bevy_mod_commands::{Cmd, CommandsSystems, CvarValue, PendingCommands, Registry, RunCmd};
+use bevy_mod_commands::{
+    CName, Cmd, CommandsSystems, CvarValue, PendingCommands, Registry, RunCmd,
+};
 
 use super::{PendingLevel, Server, ServerEvent, Session, end_session, server_registry};
 use crate::common::console::{LocalClientReplicatedCvars, changed_cvars};
@@ -19,7 +21,7 @@ pub enum LocalClientRequest {
     ///
     /// `host` identifies the requester in the [`ServerEvent::Handled`] replies. The server doesn't
     /// otherwise use it, so it can be an entity in another world.
-    RunCmd { server: Entity, host: Entity, cmd: Cmd<'static> },
+    RunCmd { server: Entity, host: Entity, cmd: Cmd },
     /// End the server's session, e.g. because its host connected to another server.
     Shutdown { server: Entity },
     /// Reply with a [`ServerEvent::CommandList`].
@@ -30,7 +32,7 @@ pub enum LocalClientRequest {
     SetPaused { server: Entity, client_id: usize, paused: bool },
     /// The current values of the host's cvars that the server can see (see [`LocalClientReplicatedCvars`]): all of
     /// them at first, and then the ones that have changed.
-    ReplicateLocalClientCvars { server: Entity, cvars: Vec<(String, CvarValue)> },
+    ReplicateLocalClientCvars { server: Entity, cvars: Vec<(CName, CvarValue)> },
     /// Send [`ServerEvent::ReplicateLocalServerCvars`] with all of the server's cvars, and again
     /// whenever any of them change.
     SubscribeServerCvars { server: Entity },
@@ -45,7 +47,7 @@ struct LocalServerCvarsSent {
     /// The server registry's [`Registry::cvar_generation`] when they were sent, or `None` if
     /// nothing has been sent yet.
     generation: Option<u64>,
-    values: HashMap<String, CvarValue>,
+    values: HashMap<CName, CvarValue>,
 }
 
 /// On a [`Server`] entity where a local client has asked for it to be paused (see
@@ -113,8 +115,7 @@ fn handle_host_requests(world: &mut World) {
                 if world.get::<Server>(server).is_none() {
                     continue;
                 }
-                let names =
-                    server_registry(world, server).all_names().map(ToString::to_string).collect();
+                let names = server_registry(world, server).all_names().cloned().collect();
                 world.write_message(ServerEvent::CommandList { server, names });
             }
             LocalClientRequest::SetPaused { server, client_id, paused } => {
@@ -350,15 +351,12 @@ mod tests {
 
         app.world_mut().write_message(LocalClientRequest::ReplicateLocalClientCvars {
             server,
-            cvars: vec![
-                ("viewsize".to_owned(), "100".into()),
-                ("crosshair".to_owned(), "1".into()),
-            ],
+            cvars: vec![("viewsize".into(), "100".into()), ("crosshair".into(), "1".into())],
         });
         app.update();
         app.world_mut().write_message(LocalClientRequest::ReplicateLocalClientCvars {
             server,
-            cvars: vec![("viewsize".to_owned(), "110".into())],
+            cvars: vec![("viewsize".into(), "110".into())],
         });
         app.update();
 
@@ -391,11 +389,11 @@ mod tests {
                 _ => None,
             })
             .expect("Replied with a command list");
-        assert!(names.contains(&"count".to_owned()));
-        assert!(names.contains(&"sv_test".to_owned()));
+        assert!(names.contains(&"count".into()));
+        assert!(names.contains(&"sv_test".into()));
     }
 
-    fn replicated_server_cvars(app: &mut App) -> Vec<Vec<(String, CvarValue)>> {
+    fn replicated_server_cvars(app: &mut App) -> Vec<Vec<(CName, CvarValue)>> {
         events(app)
             .into_iter()
             .filter_map(|event| match event {
@@ -416,7 +414,7 @@ mod tests {
         // Then every cvar, once.
         app.world_mut().write_message(LocalClientRequest::SubscribeServerCvars { server });
         app.update();
-        assert_eq!(replicated_server_cvars(&mut app), [vec![("sv_test".to_owned(), "1".into())]]);
+        assert_eq!(replicated_server_cvars(&mut app), [vec![("sv_test".into(), "1".into())]]);
         app.update();
         assert!(replicated_server_cvars(&mut app).is_empty());
 
@@ -427,9 +425,6 @@ mod tests {
         app.update();
         let mut changed = replicated_server_cvars(&mut app).concat();
         changed.sort_by(|a, b| a.0.cmp(&b.0));
-        assert_eq!(
-            changed,
-            [("sv_new".to_owned(), "3".into()), ("sv_test".to_owned(), "2".into())]
-        );
+        assert_eq!(changed, [("sv_new".into(), "3".into()), ("sv_test".into(), "2".into())]);
     }
 }

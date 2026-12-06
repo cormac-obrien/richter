@@ -65,7 +65,7 @@ pub fn cvar_list(registry: &Registry, pattern: &[u8], antipattern: &[u8]) -> Vec
         .cvar_names()
         .filter(|name| pattern.is_empty() || matches_pattern(name.as_bytes(), pattern))
         .filter(|name| antipattern.is_empty() || !matches_pattern(name.as_bytes(), antipattern))
-        .map(str::to_owned)
+        .map(|name| name.as_str().to_owned())
         .collect::<Vec<_>>();
     names.sort();
     names
