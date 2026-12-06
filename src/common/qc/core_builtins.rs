@@ -151,9 +151,7 @@ pub fn core_builtins<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
             let f: f32 = match ctx.registry()?.read_cvar(&name) {
                 Ok(f) => f,
                 Err(ConsoleError::NoSuchCvar { .. })
-                    if let Some(value) = ctx
-                        .local_client_replicated_cvars()
-                        .and_then(|local_client| local_client.get(&name)) =>
+                    if let Some(value) = ctx.fallback_cvar(&name) =>
                 {
                     value.read().unwrap_or_default()
                 }

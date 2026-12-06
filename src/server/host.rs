@@ -4,11 +4,13 @@
 //! These are messages in the server's world, so a host in the same world writes and reads them
 //! directly, and a host in another world forwards them (see [`crate::listen`]).
 
+use std::collections::HashMap;
+
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
-use bevy_mod_commands::{Cmd, CommandsSystems, CvarValue, PendingCommands, RunCmd};
+use bevy_mod_commands::{Cmd, CommandsSystems, CvarValue, PendingCommands, Registry, RunCmd};
 
 use super::{PendingLevel, Server, ServerEvent, Session, end_session, server_registry};
-use crate::common::console::LocalClientReplicatedCvars;
+use crate::common::console::{LocalClientReplicatedCvars, changed_cvars};
 
 /// A request to a server from a local client.
 #[derive(Message, Debug, Clone)]
@@ -29,6 +31,21 @@ pub enum LocalClientRequest {
     /// The current values of the host's cvars that the server can see (see [`LocalClientReplicatedCvars`]): all of
     /// them at first, and then the ones that have changed.
     ReplicateLocalClientCvars { server: Entity, cvars: Vec<(String, CvarValue)> },
+    /// Send [`ServerEvent::ReplicateLocalServerCvars`] with all of the server's cvars, and again
+    /// whenever any of them change.
+    SubscribeServerCvars { server: Entity },
+    /// Stop sending [`ServerEvent::ReplicateLocalServerCvars`].
+    UnsubscribeServerCvars { server: Entity },
+}
+
+/// On a [`Server`] entity whose cvars are replicated to its local client (see
+/// [`LocalClientRequest::SubscribeServerCvars`]): what has been sent so far.
+#[derive(Component, Debug, Default)]
+struct LocalServerCvarsSent {
+    /// The server registry's [`Registry::cvar_generation`] when they were sent, or `None` if
+    /// nothing has been sent yet.
+    generation: Option<u64>,
+    values: HashMap<String, CvarValue>,
 }
 
 /// On a [`Server`] entity where a local client has asked for it to be paused (see
@@ -52,7 +69,13 @@ pub(super) fn build(app: &mut App) {
         .add_systems(PreUpdate, handle_host_requests.before(CommandsSystems))
         .add_systems(
             Last,
-            (report_status, report_handled, report_local_client_cvar_changes).chain(),
+            (
+                report_status,
+                report_handled,
+                report_local_client_cvar_changes,
+                report_local_server_cvars,
+            )
+                .chain(),
         );
 }
 
@@ -126,6 +149,24 @@ fn handle_host_requests(world: &mut World) {
                     .get_mut()
                     .update(cvars);
             }
+            LocalClientRequest::SubscribeServerCvars { server } => {
+                let Ok(mut server_entity) = world.get_entity_mut(server) else {
+                    warn!("Host request for {server}, which doesn't exist");
+                    continue;
+                };
+                if !server_entity.contains::<Server>() {
+                    warn!("Host request for {server}, which isn't a server");
+                    continue;
+                }
+
+                // Resubscribing sends everything again.
+                server_entity.insert(LocalServerCvarsSent::default());
+            }
+            LocalClientRequest::UnsubscribeServerCvars { server } => {
+                if let Ok(mut server_entity) = world.get_entity_mut(server) {
+                    server_entity.remove::<LocalServerCvarsSent>();
+                }
+            }
         }
     }
 }
@@ -187,6 +228,26 @@ fn report_local_client_cvar_changes(
                 .into_iter()
                 .map(|(name, value)| ServerEvent::SetLocalClientCvar { server, name, value }),
         );
+    }
+}
+
+/// Sends [`ServerEvent::ReplicateLocalServerCvars`] for the server's cvars that changed since they
+/// were last sent, on each server whose local client has subscribed to them.
+fn report_local_server_cvars(
+    mut servers: Query<(Entity, &Registry, &mut LocalServerCvarsSent), With<Server>>,
+    mut events: MessageWriter<ServerEvent>,
+) {
+    for (server, registry, mut sent) in &mut servers {
+        let generation = registry.cvar_generation();
+        if sent.generation == Some(generation) {
+            continue;
+        }
+        sent.generation = Some(generation);
+
+        let cvars = changed_cvars(registry, registry.cvar_names(), &mut sent.values);
+        if !cvars.is_empty() {
+            events.write(ServerEvent::ReplicateLocalServerCvars { server, cvars });
+        }
     }
 }
 
@@ -332,5 +393,43 @@ mod tests {
             .expect("Replied with a command list");
         assert!(names.contains(&"count".to_owned()));
         assert!(names.contains(&"sv_test".to_owned()));
+    }
+
+    fn replicated_server_cvars(app: &mut App) -> Vec<Vec<(String, CvarValue)>> {
+        events(app)
+            .into_iter()
+            .filter_map(|event| match event {
+                ServerEvent::ReplicateLocalServerCvars { cvars, .. } => Some(cvars),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn subscribed_server_cvars_are_replicated() {
+        let (mut app, server) = app();
+
+        // Nothing is sent before the local client subscribes.
+        app.update();
+        assert!(replicated_server_cvars(&mut app).is_empty());
+
+        // Then every cvar, once.
+        app.world_mut().write_message(LocalClientRequest::SubscribeServerCvars { server });
+        app.update();
+        assert_eq!(replicated_server_cvars(&mut app), [vec![("sv_test".to_owned(), "1".into())]]);
+        app.update();
+        assert!(replicated_server_cvars(&mut app).is_empty());
+
+        // Then only the ones that change, including new ones.
+        let mut registry = app.world_mut().get_mut::<Registry>(server).expect("Has a registry");
+        registry.set_cvar("sv_test", "2").unwrap();
+        registry.insert_cvar("sv_new", "3", "");
+        app.update();
+        let mut changed = replicated_server_cvars(&mut app).concat();
+        changed.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            changed,
+            [("sv_new".to_owned(), "3".into()), ("sv_test".to_owned(), "2".into())]
+        );
     }
 }

@@ -2,7 +2,8 @@ use std::{collections::HashMap, fmt, io, marker::PhantomData, mem, time::Duratio
 
 use bevy::{asset::AssetLoader, prelude::*};
 use bevy_mod_commands::{
-    Cmd, CommandsPlugin, CvarValue, OutputType, PendingCommands, RegisterCmdExt as _, clap::Parser,
+    Cmd, CommandsPlugin, CvarValue, OutputType, PendingCommands, RegisterCmdExt as _, Registry,
+    clap::Parser,
 };
 use lined::{
     DefaultWordDivider, Editor, EditorContext, Emacs, Key, KeyBindings, KeyMap as _, Prompt, Tty,
@@ -95,6 +96,61 @@ impl LocalClientReplicatedCvars {
     pub fn take_changed(&mut self) -> Vec<(String, CvarValue)> {
         mem::take(&mut self.changed)
     }
+}
+
+/// A read-only copy of the cvars of the local server, on the local client's registry entity.
+///
+/// The reverse of [`LocalClientReplicatedCvars`]. Quake's local client and server shared a cvar
+/// registry, so CSQC could read server cvars such as `skill` (e.g. Quake Brutalist Jam 3's HUD).
+/// None of the protocols we support replicate server cvars, so this only exists in-process, and
+/// it holds all of the server's cvars instead of a whitelist. The client's own cvars take
+/// precedence over these, and nothing can set them from the client.
+///
+/// This is only filled in while the local server is running a level, so that a client connected
+/// to a remote server never reads stale values.
+#[derive(Component, Debug, Default)]
+pub struct LocalServerReplicatedCvars {
+    values: HashMap<String, CvarValue>,
+}
+
+impl LocalServerReplicatedCvars {
+    /// The local server's value of the cvar `name`, if the server has one.
+    pub fn get(&self, name: &str) -> Option<&CvarValue> {
+        self.values.get(name)
+    }
+
+    /// Updates the copy with values from the local server.
+    pub fn update(&mut self, values: impl IntoIterator<Item = (String, CvarValue)>) {
+        self.values.extend(values);
+    }
+
+    /// Forgets every value, e.g. because the local server stopped running a level and the client
+    /// may connect to another server.
+    pub fn clear(&mut self) {
+        self.values.clear();
+    }
+}
+
+/// The cvars called `names` whose values in `registry` differ from those in `sent`, which is
+/// updated to match. Names that `registry` doesn't have are skipped.
+///
+/// Used to replicate cvars between a local client and a local server, in either direction.
+pub fn changed_cvars<'a>(
+    registry: &Registry,
+    names: impl IntoIterator<Item = &'a str>,
+    sent: &mut HashMap<String, CvarValue>,
+) -> Vec<(String, CvarValue)> {
+    names
+        .into_iter()
+        .filter_map(|name| {
+            let value = registry.cvar_value(name).ok()?;
+            if sent.get(name) == Some(&value) {
+                return None;
+            }
+            sent.insert(name.to_owned(), value.clone());
+            Some((name.to_owned(), value))
+        })
+        .collect()
 }
 
 impl Plugin for SeismonConsoleCorePlugin {
@@ -524,5 +580,40 @@ impl ConsoleOutput {
         &mut self,
     ) -> impl ExactSizeIterator<Item = (Timestamp, ConsoleText)> + '_ {
         self.unwritten_chunks.drain(..)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changed_cvars_sends_only_changes() {
+        let mut registry = Registry::new();
+        registry.insert_cvar("viewsize", "100", "");
+        registry.insert_cvar("crosshair", "1", "");
+        registry.insert_cvar("not_listed", "1", "");
+        let names = ["viewsize", "crosshair", "missing"];
+        let mut sent = HashMap::new();
+
+        // Everything that exists, at first.
+        let mut first = changed_cvars(&registry, names, &mut sent);
+        first.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            first,
+            [
+                ("crosshair".to_owned(), CvarValue::from("1")),
+                ("viewsize".to_owned(), CvarValue::from("100")),
+            ]
+        );
+
+        // Then only what changed.
+        registry.set_cvar("viewsize", "120").unwrap();
+        registry.set_cvar("not_listed", "2").unwrap();
+        assert_eq!(
+            changed_cvars(&registry, names, &mut sent),
+            [("viewsize".to_owned(), CvarValue::from("120"))]
+        );
+        assert!(changed_cvars(&registry, names, &mut sent).is_empty());
     }
 }

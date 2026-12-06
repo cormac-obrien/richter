@@ -147,6 +147,10 @@ pub enum ServerEvent {
     CommandList { server: Entity, names: Vec<String> },
     /// The server set one of its host's cvars (see [`LocalClientReplicatedCvars`](crate::common::console::LocalClientReplicatedCvars)).
     SetLocalClientCvar { server: Entity, name: String, value: CvarValue },
+    /// The current values of the server's cvars, after a
+    /// [`LocalClientRequest::SubscribeServerCvars`]: all of them at first, and then the ones that
+    /// have changed (see [`LocalServerReplicatedCvars`](crate::common::console::LocalServerReplicatedCvars)).
+    ReplicateLocalServerCvars { server: Entity, cvars: Vec<(String, CvarValue)> },
 }
 
 /// Spawns a server entity, with the server's commands and cvars registered on its [`Registry`].

@@ -18,7 +18,7 @@ use crate::{
         input::InputFocus,
     },
     common::{
-        console::ConsolePrint,
+        console::{ConsolePrint, LocalServerReplicatedCvars, changed_cvars},
         net::{ClientMessage, LOCAL_CLIENT_ID, ServerMessage, SignOnStage},
     },
     server::{
@@ -80,30 +80,11 @@ fn attach_clients(
                 LocalClientOf(server),
                 LocalServer::default(),
                 LocalClientReplicatedCvarValues::default(),
+                LocalServerReplicatedCvars::default(),
             ));
             requests.write(LocalClientRequest::ListCommands { server });
         }
     }
-}
-
-/// The cvars called `whitelist` whose values in `registry` differ from those in `sent`, which is
-/// updated to match. Names that `registry` doesn't have are skipped.
-fn changed_local_client_replicated_cvars(
-    registry: &Registry,
-    whitelist: &[&str],
-    sent: &mut HashMap<String, CvarValue>,
-) -> Vec<(String, CvarValue)> {
-    whitelist
-        .iter()
-        .filter_map(|&name| {
-            let value = registry.cvar_value(name).ok()?;
-            if sent.get(name) == Some(&value) {
-                return None;
-            }
-            sent.insert(name.to_owned(), value.clone());
-            Some((name.to_owned(), value))
-        })
-        .collect()
 }
 
 /// Keeps the server's copy of the cvars in each client's [`LocalClientReplicatedCvarsWhitelist`]
@@ -127,7 +108,7 @@ fn sync_local_client_cvars(
         }
         sent.generation = Some(generation);
 
-        let cvars = changed_local_client_replicated_cvars(registry, whitelist.0, &mut sent.values);
+        let cvars = changed_cvars(registry, whitelist.0.iter().copied(), &mut sent.values);
         if !cvars.is_empty() {
             requests.write(LocalClientRequest::ReplicateLocalClientCvars { server, cvars });
         }
@@ -161,7 +142,9 @@ fn handle_server_events(
     mut events: MessageReader<ServerEvent>,
     mut clients: Query<(Entity, &LocalClientOf, &mut LocalServer)>,
     replicated_cvars: Query<&LocalClientReplicatedCvarsWhitelist>,
+    mut server_cvars: Query<&mut LocalServerReplicatedCvars>,
     mut prints: MessageWriter<ConsolePrint>,
+    mut requests: MessageWriter<LocalClientRequest>,
 ) {
     for event in events.read() {
         match event {
@@ -177,9 +160,23 @@ fn handle_server_events(
                 }
             }
             ServerEvent::Status { server, active } => {
-                for (.., mut local) in clients.iter_mut().filter(|(_, host, _)| host.0 == *server) {
+                for (client, _, mut local) in
+                    clients.iter_mut().filter(|(_, host, _)| host.0 == *server)
+                {
                     local.set_active(*active);
+
+                    // The client only sees the server's cvars while the server is running a level,
+                    // as otherwise it may be connected to another server.
+                    if let Ok(mut copy) = server_cvars.get_mut(client) {
+                        copy.clear();
+                    }
                 }
+                let request = if *active {
+                    LocalClientRequest::SubscribeServerCvars { server: *server }
+                } else {
+                    LocalClientRequest::UnsubscribeServerCvars { server: *server }
+                };
+                requests.write(request);
             }
             ServerEvent::Handled { host, count, .. } => {
                 if let Ok((.., mut local)) = clients.get_mut(*host) {
@@ -196,6 +193,17 @@ fn handle_server_events(
                     // The server can only set the cvars that it was sent.
                     if replicated_cvars.get(client).is_ok_and(|names| names.0.contains(&&**name)) {
                         commands.trigger(SetCvar::new(client, name.clone(), value.clone()));
+                    }
+                }
+            }
+            ServerEvent::ReplicateLocalServerCvars { server, cvars } => {
+                // Values sent before the server stopped are dropped (see `ServerEvent::Status`).
+                let clients = clients
+                    .iter()
+                    .filter(|(_, host, local)| host.0 == *server && local.is_active());
+                for (client, ..) in clients {
+                    if let Ok(mut copy) = server_cvars.get_mut(client) {
+                        copy.update(cvars.iter().cloned());
                     }
                 }
             }
@@ -287,40 +295,5 @@ impl Plugin for SeismonListenServerPlugin {
             ),
         )
         .add_systems(Last, shutdown_on_remote_connect.run_if(on_message::<NewConnection>));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn changed_local_client_replicated_cvars_sends_only_changes() {
-        let mut registry = Registry::new();
-        registry.insert_cvar("viewsize", "100", "");
-        registry.insert_cvar("crosshair", "1", "");
-        registry.insert_cvar("not_hosted", "1", "");
-        let names = ["viewsize", "crosshair", "missing"];
-        let mut sent = HashMap::new();
-
-        // Everything that exists, at first.
-        let mut first = changed_local_client_replicated_cvars(&registry, &names, &mut sent);
-        first.sort_by(|a, b| a.0.cmp(&b.0));
-        assert_eq!(
-            first,
-            [
-                ("crosshair".to_owned(), CvarValue::from("1")),
-                ("viewsize".to_owned(), CvarValue::from("100")),
-            ]
-        );
-
-        // Then only what changed.
-        registry.set_cvar("viewsize", "120").unwrap();
-        registry.set_cvar("not_hosted", "2").unwrap();
-        assert_eq!(
-            changed_local_client_replicated_cvars(&registry, &names, &mut sent),
-            [("viewsize".to_owned(), CvarValue::from("120"))]
-        );
-        assert!(changed_local_client_replicated_cvars(&registry, &names, &mut sent).is_empty());
     }
 }
