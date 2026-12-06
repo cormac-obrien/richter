@@ -20,8 +20,16 @@ fn parse_seconds(value: &CvarValue) -> Option<Duration> {
 }
 
 pub fn register_cvars(app: &mut EntityWorldMut) {
-    // TODO: X-Men: Ravages of Apocalypse uses `temp1` as a cvar, we should have some way to
-    // explicitly cvars       that haven't been declared.
+    app.cvar("temp1", "0", "Internal")
+        .cvar("scratch1", "0", "Internal")
+        .cvar("scratch2", "0", "Internal")
+        .cvar("scratch3", "0", "Internal")
+        .cvar("scratch4", "0", "Internal")
+        .cvar("saved1", "0", "Internal")
+        .cvar("saved2", "0", "Internal")
+        .cvar("saved3", "0", "Internal")
+        .cvar("saved4", "0", "Internal");
+
     app.cvar("sv_paused", "0", "1 if the server is paused, 0 otherwise")
         // TODO: Have a way to have cvars be basic getter/setter pairs so we can implement `deathmatch` and `coop`
         //       cvars in terms of this.
@@ -34,7 +42,6 @@ pub fn register_cvars(app: &mut EntityWorldMut) {
         )
         .cvar("noexit", "0", "1 to prevent players from leaving the level in deathmatch")
         .cvar("samelevel", "0", "1 to restart the same level instead of going to the next one")
-        .cvar("temp1", "0", "Used internally for QuakeC")
         .cvar("skill", "1", "0: easy, 1: normal, 2: hard, 3: nightmare")
         .cvar("sv_gravity", "800", "Gravity strength")
         .cvar(

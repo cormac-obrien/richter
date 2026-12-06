@@ -25,7 +25,7 @@ use seismon::{
         },
         shared_asset::Shared,
     },
-    server::{Client, HostRequest, ServerEvent, Session, parity},
+    server::{Client, LocalClientRequest, ServerEvent, Session, parity},
 };
 use seismon_bsp::bsp::Bsp;
 
@@ -59,10 +59,10 @@ fn host_starts_level(mode: ServerMode) {
     // The host's own name for itself in requests. The server only passes it back.
     let host = app.world_mut().spawn_empty().id();
 
-    app.world_mut().write_message(HostRequest::RunCmd {
+    app.world_mut().write_message(LocalClientRequest::RunCmd {
         server,
         host,
-        cmd: Cmd::parse("map start").unwrap().into_owned(),
+        cmd: Cmd::parse("map start").unwrap(),
     });
 
     let mut events = app.world().resource::<Messages<ServerEvent>>().get_cursor();

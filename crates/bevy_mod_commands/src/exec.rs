@@ -1,6 +1,5 @@
 use std::{any::Any, collections::VecDeque, marker::PhantomData, ops::ControlFlow};
 
-use beef::Cow;
 use bevy_ecs::{
     component::Component,
     entity::{Entity, EntityHashMap},
@@ -15,7 +14,7 @@ use bevy_ecs::{
 use bevy_log::{error, info, warn};
 
 use crate::{
-    CName, Cmd, CmdKind, CmdName, CommandImpl, CvarValue, Registry, RunCmd, UnhandledCmd,
+    CName, Cmd, CmdKind, CmdName, CommandImpl, CvarValue, Registry, RunCmd, Text, UnhandledCmd,
     registry::EqHack,
 };
 
@@ -116,8 +115,8 @@ where
 }
 
 pub trait CmdExt {
-    fn println<T: Into<CName>>(&self, text: T);
-    fn println_alert<T: Into<CName>>(&self, text: T);
+    fn println<T: Into<Text>>(&self, text: T);
+    fn println_alert<T: Into<Text>>(&self, text: T);
 }
 
 #[derive(Default, Debug, Copy, Clone, PartialEq, Eq)]
@@ -135,7 +134,7 @@ pub enum OutputType {
 pub struct CommandOutput {
     /// The entity whose [`PendingCommands`] ran the command that produced this output.
     pub caller: Entity,
-    pub output: CName,
+    pub output: Text,
     pub output_ty: OutputType,
 }
 
@@ -171,7 +170,7 @@ pub(crate) fn set_cvar(
     match registry {
         Some(mut registry) => {
             set.propagate(false);
-            if let Err(e) = registry.set_cvar_raw(set.name.clone(), set.value.clone()) {
+            if let Err(e) = registry.set_cvar_raw(&set.name, set.value.clone()) {
                 warn!("{e}");
             }
         }
@@ -184,7 +183,7 @@ pub(crate) fn set_cvar(
 
 #[derive(Default)]
 pub struct ExecResult {
-    pub output: CName,
+    pub output: Text,
     pub output_ty: OutputType,
 }
 
@@ -200,8 +199,8 @@ impl From<&'static str> for ExecResult {
     }
 }
 
-impl From<CName> for ExecResult {
-    fn from(value: CName) -> Self {
+impl From<Text> for ExecResult {
+    fn from(value: Text) -> Self {
         Self { output: value, ..Default::default() }
     }
 }
@@ -219,7 +218,7 @@ impl From<()> for ExecResult {
 /// nearest [`ChildOf`] ancestor with one (see [`CmdRegistry`]).
 #[derive(Component, Default)]
 pub struct PendingCommands {
-    queue: VecDeque<Cmd<'static>>,
+    queue: VecDeque<Cmd>,
 }
 
 impl PendingCommands {
@@ -228,16 +227,16 @@ impl PendingCommands {
     }
 
     /// Queues `cmd` to run after the commands that are already queued.
-    pub fn push_back(&mut self, cmd: Cmd<'static>) {
+    pub fn push_back(&mut self, cmd: Cmd) {
         self.queue.push_back(cmd);
     }
 
     /// Queues `cmd` to run before the commands that are already queued.
-    pub fn push_front(&mut self, cmd: Cmd<'static>) {
+    pub fn push_front(&mut self, cmd: Cmd) {
         self.queue.push_front(cmd);
     }
 
-    pub fn pop_front(&mut self) -> Option<Cmd<'static>> {
+    pub fn pop_front(&mut self) -> Option<Cmd> {
         self.queue.pop_front()
     }
 
@@ -410,11 +409,33 @@ fn execute_queue(
                     break 'execute;
                 };
 
-                break match registry.get_mut_untracked(&*name) {
+                break match registry.get_mut_untracked(&name) {
                     Some(CommandImpl { kind, .. }) => {
                         match (trigger, kind) {
+                            // Computed cvars are read and set through their accessors.
+                            (
+                                None,
+                                CmdKind::Cvar {
+                                    cvar: crate::Cvar { accessors: Some(_), .. }, ..
+                                },
+                            ) => match args.split_first() {
+                                None => match registry.cvar_value(&name) {
+                                    Ok(value) => {
+                                        Text::from(format!("\"{name}\" is \"{value}\"")).into()
+                                    }
+                                    Err(e) => Text::from(e.to_string()).into(),
+                                },
+                                Some((new_value, [])) => {
+                                    let new_value = CvarValue::from(new_value.clone());
+                                    match registry.set_cvar_raw(&name, new_value) {
+                                        Ok(_) => continue 'execute,
+                                        Err(e) => Text::from(e.to_string()).into(),
+                                    }
+                                }
+                                Some(_) => Text::from("Too many arguments, expected 1").into(),
+                            },
                             (None, CmdKind::Cvar { cvar, on_set }) => match args.split_first() {
-                                None => Cow::from(format!("\"{}\" is \"{}\"", name, cvar.value()))
+                                None => Text::from(format!("\"{}\" is \"{}\"", name, cvar.value()))
                                     .into(),
                                 Some((new_value, [])) => {
                                     let new_value = CvarValue::from(new_value.clone());
@@ -433,10 +454,10 @@ fn execute_queue(
 
                                     continue 'execute;
                                 }
-                                Some(_) => Cow::from("Too many arguments, expected 1").into(),
+                                Some(_) => Text::from("Too many arguments, expected 1").into(),
                             },
                             (Some(_), CmdKind::Cvar { .. }) => {
-                                Cow::from(format!("{name} is a cvar")).into()
+                                Text::from(format!("{name} is a cvar")).into()
                             }
                             // Currently this allows action aliases - do we want that?
                             (_, CmdKind::Alias(alias)) => {

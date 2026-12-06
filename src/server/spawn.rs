@@ -53,7 +53,7 @@ impl ServerCtx<'_> {
     /// The first entity is written onto worldspawn (edict 0). Every later entity is allocated, has
     /// its keys set, and is freed if it's filtered out by `skill`/`deathmatch` or has no spawn
     /// function. Otherwise, its spawn function (named by its `classname`) is called.
-    pub fn spawn_map_entities(&mut self, entmap: &str) -> Result<(), ServerError> {
+    pub fn spawn_map_entities(&mut self, entmap: &[u8]) -> Result<(), ServerError> {
         let skill =
             self.registry().read_cvar::<f32>("skill").unwrap_or(1.).round().clamp(0., 3.) as i32;
         // QuakeC expects `cvar("skill")` to be rounded and clamped, so we write it back here.
@@ -68,7 +68,7 @@ impl ServerCtx<'_> {
             .map_err(|e| ServerError::with_msg(format!("Failed parsing entity lump: {e}")))?;
 
         let mut inhibited_count = 0usize;
-        for (i, keys) in entity_list.enumerate() {
+        for (i, keys) in entity_list.into_iter().enumerate() {
             let is_world = i == 0;
             // Worldspawn isn't cleared, so the model, solid and movetype set by the server are
             // kept, as in Quake.
@@ -146,10 +146,13 @@ impl ServerCtx<'_> {
     /// - `angle`: This allows QuakeEd to write a single value instead of a set of Euler angles. The
     ///   value should be interpreted as the second component of the `angles` field.
     /// - `light`: This is simply an alias for `light_lev`.
-    fn parse_map_entity<'a, I: IntoIterator<Item = (&'a str, &'a str)>>(
+    ///
+    /// Keys are field names, so they're ASCII. Values are bytes in Quake's character set: string
+    /// values are kept as bytes, and the rest are parsed as text.
+    fn parse_map_entity(
         &mut self,
         ent: Entity,
-        keys: I,
+        keys: parse::EntityKeys,
     ) -> Result<(), ServerError> {
         let tables = self.world.resource::<QcTables>().clone();
 
@@ -160,9 +163,12 @@ impl ServerCtx<'_> {
                 .map_err(|e| ServerError::with_msg(e.to_string()))
         };
 
-        for (key, val) in keys {
+        for (key, raw_val) in keys {
+            let key = String::from_utf8_lossy(&key);
             // Quake trims trailing spaces from key names (but not values).
             let key = key.trim_end_matches(' ');
+            let val = String::from_utf8_lossy(&raw_val);
+            let val = val.as_ref();
             debug!(".{} = {}", key, val);
             match key {
                 // ignore keys starting with an underscore
@@ -191,11 +197,11 @@ impl ServerCtx<'_> {
                     };
 
                     let value = match kind {
-                        Type::String => QcValue::String(if val.is_empty() {
+                        Type::String => QcValue::String(if raw_val.is_empty() {
                             // The string table had the empty string as string 0, i.e. null.
                             QcString::NULL
                         } else {
-                            QcString::from(unescape_map_string(val).as_ref())
+                            QcString::from_bytes(&unescape_map_string(&raw_val))
                         }),
                         Type::Float => QcValue::Float(map_float(val)),
                         Type::Vector => QcValue::Vector(parse::vec3(val)),
@@ -229,23 +235,25 @@ impl ServerCtx<'_> {
 
 /// Unescapes a string value from the map's entity lump, as Quake's `ED_NewString` does: `\n`
 /// becomes a newline, and a backslash followed by anything else becomes a lone backslash.
-fn unescape_map_string(val: &str) -> std::borrow::Cow<'_, str> {
-    if !val.contains('\\') {
+///
+/// The value is bytes in Quake's character set, which can't be decoded as UTF-8.
+fn unescape_map_string(val: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    if !val.contains(&b'\\') {
         return val.into();
     }
 
-    let mut out = String::with_capacity(val.len());
-    let mut chars = val.chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
+    let mut out = Vec::with_capacity(val.len());
+    let mut bytes = val.iter().copied();
+    while let Some(c) = bytes.next() {
+        if c != b'\\' {
             out.push(c);
             continue;
         }
-        match chars.next() {
-            Some('n') => out.push('\n'),
-            Some(_) => out.push('\\'),
+        match bytes.next() {
+            Some(b'n') => out.push(b'\n'),
+            Some(_) => out.push(b'\\'),
             // A trailing backslash is kept.
-            None => out.push('\\'),
+            None => out.push(b'\\'),
         }
     }
     out.into()
@@ -257,10 +265,12 @@ mod tests {
 
     #[test]
     fn unescape_map_string_matches_ed_new_string() {
-        assert_eq!(unescape_map_string("plain"), "plain");
-        assert_eq!(unescape_map_string(r"a\nb"), "a\nb");
-        assert_eq!(unescape_map_string(r"a\xb"), "a\\b");
-        assert_eq!(unescape_map_string("a\\"), "a\\");
+        assert_eq!(&*unescape_map_string(b"plain"), b"plain");
+        assert_eq!(&*unescape_map_string(br"a\nb"), b"a\nb");
+        assert_eq!(&*unescape_map_string(br"a\xb"), b"a\\b");
+        assert_eq!(&*unescape_map_string(b"a\\"), b"a\\");
+        // Alternate-charset (high-bit) bytes are kept as they are.
+        assert_eq!(&*unescape_map_string(b"\xa0\xd0\\nby"), b"\xa0\xd0\nby");
     }
 
     #[test]

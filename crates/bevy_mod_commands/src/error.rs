@@ -1,12 +1,12 @@
 use serde::de::{Expected, Unexpected};
 use snafu::prelude::*;
 
-use crate::{CName, CvarValue};
+use crate::{CName, CvarValue, Text};
 
 #[derive(Snafu, Debug)]
 pub enum ConsoleError {
     #[snafu(display("{error}"))]
-    CmdError { error: CName },
+    CmdError { error: Text },
     #[snafu(display("Could not parse cvar: {name} = \"{value}\""))]
     CvarParseFailed { name: CName, value: CvarValue },
     #[snafu(display("Could not parse cvar"), context(false))]

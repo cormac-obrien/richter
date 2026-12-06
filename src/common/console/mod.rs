@@ -1,8 +1,9 @@
-use std::{fmt, io, marker::PhantomData, mem, time::Duration};
+use std::{collections::HashMap, fmt, io, marker::PhantomData, mem, time::Duration};
 
 use bevy::{asset::AssetLoader, prelude::*};
 use bevy_mod_commands::{
-    Cmd, CommandsPlugin, OutputType, PendingCommands, RegisterCmdExt as _, clap::Parser,
+    AsCName, CName, Cmd, CommandsPlugin, CvarValue, OutputType, PendingCommands,
+    RegisterCmdExt as _, Registry, clap::Parser,
 };
 use lined::{
     DefaultWordDivider, Editor, EditorContext, Emacs, Key, KeyBindings, KeyMap as _, Prompt, Tty,
@@ -28,7 +29,7 @@ impl SeismonConsoleCorePlugin {
 ///
 /// This lives on the same entity as the [`PendingCommands`] that `stuffcmds` queues them on.
 #[derive(Component, Default)]
-pub struct StuffCmds(pub Vec<Cmd<'static>>);
+pub struct StuffCmds(pub Vec<Cmd>);
 
 /// Raw text printed to the console of `console`, e.g. by QuakeC's `print`.
 ///
@@ -53,6 +54,106 @@ impl ConsolePrint {
         text.push(b'\n');
         Self::new(console, text)
     }
+}
+
+/// A copy of the cvars of the console that hosts this one, on a console's registry entity, e.g.
+/// the local client's cvars on a listen server.
+///
+/// In Quake, a listen server shares its client's cvars, and some QuakeC relies on that (e.g. Arcane
+/// Dimensions' cutscenes set `viewsize` and `crosshair` from the server). Here, the two have
+/// separate registries, which can be in different worlds, so the host keeps this up to date and
+/// the hosted console falls back to it for cvars that it doesn't have itself.
+#[derive(Component, Debug, Default)]
+pub struct LocalClientReplicatedCvars {
+    values: HashMap<CName, CvarValue>,
+    /// Cvars set here, which haven't yet been passed on to the host.
+    changed: Vec<(CName, CvarValue)>,
+}
+
+impl LocalClientReplicatedCvars {
+    /// The host's value of the cvar `name`, if the host has one.
+    pub fn get(&self, name: impl AsCName) -> Option<&CvarValue> {
+        self.values.get(&*name.as_cname())
+    }
+
+    /// Updates the copy with values from the host.
+    pub fn update(&mut self, values: impl IntoIterator<Item = (CName, CvarValue)>) {
+        self.values.extend(values);
+    }
+
+    /// Sets a local client's cvars, returning whether the client has it. It is set here
+    /// immediately, and on the host once [`LocalClientReplicatedCvars::take_changed`] has been passed on.
+    pub fn set(&mut self, name: impl AsCName, value: CvarValue) -> bool {
+        let name = name.as_cname();
+        let Some(current) = self.values.get_mut(&*name) else {
+            return false;
+        };
+        *current = value.clone();
+        self.changed.push((name.into_owned(), value));
+        true
+    }
+
+    /// The cvars that have been [set](LocalClientReplicatedCvars::set) since the last call, in order.
+    pub fn take_changed(&mut self) -> Vec<(CName, CvarValue)> {
+        mem::take(&mut self.changed)
+    }
+}
+
+/// A read-only copy of the cvars of the local server, on the local client's registry entity.
+///
+/// The reverse of [`LocalClientReplicatedCvars`]. Quake's local client and server shared a cvar
+/// registry, so CSQC could read server cvars such as `skill` (e.g. Quake Brutalist Jam 3's HUD).
+/// None of the protocols we support replicate server cvars, so this only exists in-process, and
+/// it holds all of the server's cvars instead of a whitelist. The client's own cvars take
+/// precedence over these, and nothing can set them from the client.
+///
+/// This is only filled in while the local server is running a level, so that a client connected
+/// to a remote server never reads stale values.
+#[derive(Component, Debug, Default)]
+pub struct LocalServerReplicatedCvars {
+    values: HashMap<CName, CvarValue>,
+}
+
+impl LocalServerReplicatedCvars {
+    /// The local server's value of the cvar `name`, if the server has one.
+    pub fn get(&self, name: impl AsCName) -> Option<&CvarValue> {
+        self.values.get(&*name.as_cname())
+    }
+
+    /// Updates the copy with values from the local server.
+    pub fn update(&mut self, values: impl IntoIterator<Item = (CName, CvarValue)>) {
+        self.values.extend(values);
+    }
+
+    /// Forgets every value, e.g. because the local server stopped running a level and the client
+    /// may connect to another server.
+    pub fn clear(&mut self) {
+        self.values.clear();
+    }
+}
+
+/// The cvars called `names` whose values in `registry` differ from those in `sent`, which is
+/// updated to match. Names that `registry` doesn't have are skipped.
+///
+/// Used to replicate cvars between a local client and a local server, in either direction.
+pub fn changed_cvars(
+    registry: &Registry,
+    names: impl IntoIterator<Item = impl AsCName>,
+    sent: &mut HashMap<CName, CvarValue>,
+) -> Vec<(CName, CvarValue)> {
+    names
+        .into_iter()
+        .filter_map(|name| {
+            let name = name.as_cname();
+            let value = registry.cvar_value(&*name).ok()?;
+            if sent.get(&*name) == Some(&value) {
+                return None;
+            }
+            let name = name.into_owned();
+            sent.insert(name.clone(), value.clone());
+            Some((name, value))
+        })
+        .collect()
 }
 
 impl Plugin for SeismonConsoleCorePlugin {
@@ -123,7 +224,7 @@ pub struct ConsoleInputContext {
     pub input_buf: String,
     pub history: lined::History,
     pub key_bindings: KeyBindings,
-    pub commands: Vec<Cmd<'static>>,
+    pub commands: Vec<Cmd>,
     pub terminal: ConsoleInputTerminal,
     pub cmd_buf: String,
 }
@@ -482,5 +583,40 @@ impl ConsoleOutput {
         &mut self,
     ) -> impl ExactSizeIterator<Item = (Timestamp, ConsoleText)> + '_ {
         self.unwritten_chunks.drain(..)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changed_cvars_sends_only_changes() {
+        let mut registry = Registry::new();
+        registry.insert_cvar("viewsize", "100", "");
+        registry.insert_cvar("crosshair", "1", "");
+        registry.insert_cvar("not_listed", "1", "");
+        let names = ["viewsize", "crosshair", "missing"];
+        let mut sent = HashMap::new();
+
+        // Everything that exists, at first.
+        let mut first = changed_cvars(&registry, names, &mut sent);
+        first.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            first,
+            [
+                ("crosshair".into(), CvarValue::from("1")),
+                ("viewsize".into(), CvarValue::from("100")),
+            ]
+        );
+
+        // Then only what changed.
+        registry.set_cvar("viewsize", "120").unwrap();
+        registry.set_cvar("not_listed", "2").unwrap();
+        assert_eq!(
+            changed_cvars(&registry, names, &mut sent),
+            [("viewsize".into(), CvarValue::from("120"))]
+        );
+        assert!(changed_cvars(&registry, names, &mut sent).is_empty());
     }
 }

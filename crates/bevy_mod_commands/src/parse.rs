@@ -13,7 +13,7 @@ use nom::{
     sequence::{delimited, pair, preceded, terminated, tuple},
 };
 
-use crate::{Cmd, CmdName, Trigger};
+use crate::{CName, Cmd, CmdName, Trigger};
 
 fn string_contents(input: &str) -> nom::IResult<&str, &str> {
     take_while1(|c: char| !"\"".contains(c) && c.is_ascii() && !c.is_ascii_control())(input)
@@ -124,18 +124,18 @@ pub fn trigger(input: &str) -> nom::IResult<&str, Trigger> {
     alt((tag("+").map(|_| Trigger::Positive), tag("-").map(|_| Trigger::Negative)))(input)
 }
 
-pub fn command_name(input: &str) -> nom::IResult<&str, CmdName<'_>> {
+pub fn command_name(input: &str) -> nom::IResult<&str, CmdName> {
     tuple((opt(trigger), arg))
         .map(|(trigger, name)| CmdName { name: name.into(), trigger })
         .parse(input)
 }
 
-pub fn arg_list(input: &str) -> nom::IResult<&str, Vec<String>> {
-    many0(preceded(space0, arg.map(|arg| arg.to_owned())))(input)
+pub fn arg_list(input: &str) -> nom::IResult<&str, Vec<CName>> {
+    many0(preceded(space0, arg.map(CName::from)))(input)
 }
 
 /// Match a command name followed by its arguments, without anything that follows them.
-fn command_body(input: &str) -> nom::IResult<&str, Cmd<'_>> {
+fn command_body(input: &str) -> nom::IResult<&str, Cmd> {
     tuple((command_name, arg_list)).map(|(cmd, rest)| Cmd(cmd, rest.into())).parse(input)
 }
 
@@ -146,13 +146,13 @@ fn command_body(input: &str) -> nom::IResult<&str, Cmd<'_>> {
 /// - Zero or more arguments, separated by non-newline whitespace characters
 /// - Optionally, a single command terminator (see `command_terminator`), or a line comment at the
 ///   end of the input
-pub fn command(input: &str) -> nom::IResult<&str, Cmd<'_>> {
+pub fn command(input: &str) -> nom::IResult<&str, Cmd> {
     terminated(command_body, command_end)(input)
 }
 
 /// Match a sequence of commands, separated by semicolons or line endings, ignoring blank lines
 /// and line comments.
-pub fn commands(input: &str) -> nom::IResult<&str, Vec<Cmd<'_>>> {
+pub fn commands(input: &str) -> nom::IResult<&str, Vec<Cmd>> {
     preceded(separators, many0(terminated(command, separators)))(input)
 }
 
@@ -207,13 +207,7 @@ mod test {
         let result = command("say (hi) #(1 2);\n");
         assert_eq!(
             result,
-            Ok((
-                "\n",
-                Cmd(
-                    "say".into(),
-                    vec!["(hi)".to_owned(), "#(1".to_owned(), "2)".to_owned()].into()
-                )
-            ))
+            Ok(("\n", Cmd("say".into(), vec!["(hi)".into(), "#(1".into(), "2)".into()].into())))
         );
     }
 
@@ -226,7 +220,7 @@ mod test {
     #[test]
     fn test_command_basic() {
         let result = command("arg_0 arg_1;\n");
-        assert_eq!(result, Ok(("\n", Cmd("arg_0".into(), vec!["arg_1".to_owned()].into()))));
+        assert_eq!(result, Ok(("\n", Cmd("arg_0".into(), vec!["arg_1".into()].into()))));
     }
 
     #[test]
@@ -234,7 +228,7 @@ mod test {
         let result = command("bind \"space\" \"+jump\";\n");
         assert_eq!(
             result,
-            Ok(("\n", Cmd("bind".into(), vec!["space".to_owned(), "+jump".to_owned()].into())))
+            Ok(("\n", Cmd("bind".into(), vec!["space".into(), "+jump".into()].into())))
         );
     }
 
@@ -243,7 +237,7 @@ mod test {
         let result = command("bind \"space\" \"+jump\" // bind space to jump\n\n");
         assert_eq!(
             result,
-            Ok(("\n", Cmd("bind".into(), vec!["space".to_owned(), "+jump".to_owned()].into())))
+            Ok(("\n", Cmd("bind".into(), vec!["space".into(), "+jump".into()].into())))
         );
     }
 
@@ -293,7 +287,7 @@ mod test {
 
     #[test]
     fn test_run_cmd_parse_terminated() {
-        let expected = Cmd("map".into(), vec!["start".to_owned()].into());
+        let expected = Cmd("map".into(), vec!["start".into()].into());
         assert_eq!(Cmd::parse("map start;"), Ok(expected.clone()));
         assert_eq!(Cmd::parse("map start // c"), Ok(expected.clone()));
         assert_eq!(Cmd::parse("map start\n"), Ok(expected));
@@ -321,14 +315,11 @@ stuffcmds
 startdemos demo1 demo2 demo3
 ";
         let expected = vec![
-            Cmd("exec".into(), vec!["default.cfg".to_owned()].into()),
-            Cmd("exec".into(), vec!["config.cfg".to_owned()].into()),
-            Cmd("exec".into(), vec!["autoexec.cfg".to_owned()].into()),
+            Cmd("exec".into(), vec!["default.cfg".into()].into()),
+            Cmd("exec".into(), vec!["config.cfg".into()].into()),
+            Cmd("exec".into(), vec!["autoexec.cfg".into()].into()),
             Cmd("stuffcmds".into(), vec![].into()),
-            Cmd(
-                "startdemos".into(),
-                vec!["demo1".to_owned(), "demo2".to_owned(), "demo3".to_owned()].into(),
-            ),
+            Cmd("startdemos".into(), vec!["demo1".into(), "demo2".into(), "demo3".into()].into()),
         ];
 
         let result = commands(script);

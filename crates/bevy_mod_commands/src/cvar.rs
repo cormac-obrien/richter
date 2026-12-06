@@ -2,7 +2,7 @@ use std::fmt;
 
 use serde::Deserialize;
 
-use crate::{CName, ConsoleError, de::CvarValueDeserializer};
+use crate::{CName, ConsoleError, Registry, de::CvarValueDeserializer};
 
 /// The value of a cvar.
 ///
@@ -17,6 +17,11 @@ impl CvarValue {
     }
 
     pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The interned value.
+    pub fn as_cname(&self) -> &CName {
         &self.0
     }
 
@@ -50,8 +55,26 @@ impl PartialEq<&str> for CvarValue {
     }
 }
 
-impl From<&'static str> for CvarValue {
-    fn from(value: &'static str) -> Self {
+impl From<&str> for CvarValue {
+    fn from(value: &str) -> Self {
+        Self(value.into())
+    }
+}
+
+impl From<&std::borrow::Cow<'_, str>> for CvarValue {
+    fn from(value: &std::borrow::Cow<'_, str>) -> Self {
+        Self(value.into())
+    }
+}
+
+impl From<std::borrow::Cow<'_, str>> for CvarValue {
+    fn from(value: std::borrow::Cow<'_, str>) -> Self {
+        Self(value.into())
+    }
+}
+
+impl From<&String> for CvarValue {
+    fn from(value: &String) -> Self {
         Self(value.into())
     }
 }
@@ -65,6 +88,18 @@ impl From<String> for CvarValue {
 impl From<CName> for CvarValue {
     fn from(value: CName) -> Self {
         Self(value)
+    }
+}
+
+impl From<&CName> for CvarValue {
+    fn from(value: &CName) -> Self {
+        Self(value.clone())
+    }
+}
+
+impl From<CvarValue> for CName {
+    fn from(value: CvarValue) -> Self {
+        value.0
     }
 }
 
@@ -110,10 +145,25 @@ pub struct Cvar {
 
     /// The default value of this variable
     pub default: CvarValue,
+
+    /// If set, this variable doesn't store a value: it is computed when it's read, and setting it
+    /// is handled by [`CvarAccessors::set`] (see [`Cvar::computed`]).
+    pub accessors: Option<CvarAccessors>,
 }
 
-impl From<&'static str> for Cvar {
-    fn from(value: &'static str) -> Self {
+/// How a computed cvar (see [`Cvar::computed`]) is read and set, e.g. for a cvar that is another
+/// cvar in different units.
+#[derive(Debug, Clone, Copy)]
+pub struct CvarAccessors {
+    /// Computes the value, e.g. from other cvars.
+    pub get: fn(&Registry) -> Result<CvarValue, ConsoleError>,
+    /// Sets the value, e.g. by setting other cvars (with [`Registry::set_cvar_raw`], which runs
+    /// their change handlers).
+    pub set: fn(&mut Registry, CvarValue) -> Result<(), ConsoleError>,
+}
+
+impl From<&str> for Cvar {
+    fn from(value: &str) -> Self {
         Self::new(value)
     }
 }
@@ -121,6 +171,14 @@ impl From<&'static str> for Cvar {
 impl Cvar {
     pub fn new<D: Into<CvarValue>>(default: D) -> Self {
         Self { default: default.into(), ..Default::default() }
+    }
+
+    /// A cvar whose value is computed by `accessors` when it's read (with
+    /// [`Registry::cvar_value`] and the other ways of reading cvars), and which `accessors` sets.
+    /// It has no value or default of its own, and resetting it does nothing: reset the cvars that
+    /// it is computed from instead.
+    pub fn computed(accessors: CvarAccessors) -> Self {
+        Self { accessors: Some(accessors), ..Default::default() }
     }
 
     /// Set the [`archive`](#structfield.archive) flag.
@@ -137,6 +195,8 @@ impl Cvar {
         self
     }
 
+    /// The stored value of this variable, or its default if it has never been set. Computed cvars
+    /// (see [`Cvar::computed`]) don't use this: read them with [`Registry::cvar_value`].
     pub fn value(&self) -> &CvarValue {
         self.value.as_ref().unwrap_or(&self.default)
     }

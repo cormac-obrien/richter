@@ -185,8 +185,7 @@ pub fn commit_save(
 ) -> Result<PathBuf, String> {
     let path = save_path(name).map_err(|e| e.to_string())?;
 
-    let args =
-        if pending { vec!["--pending".to_owned(), name.to_owned()] } else { vec![name.to_owned()] };
+    let args = if pending { vec!["--pending".into(), name.into()] } else { vec![name.into()] };
     forward.forward(client, Cmd("sv_save".into(), args.into_boxed_slice()));
     last_save.0 = Some(path.clone());
 
@@ -195,7 +194,7 @@ pub fn commit_save(
 
 /// Loads the save called `name`.
 pub fn commit_load(forward: &mut ForwardCmds, client: Entity, name: &str) {
-    forward.forward(client, Cmd("sv_load".into(), vec![name.to_owned()].into_boxed_slice()));
+    forward.forward(client, Cmd("sv_load".into(), [name.into()].into()));
 }
 
 #[derive(Parser, Debug)]

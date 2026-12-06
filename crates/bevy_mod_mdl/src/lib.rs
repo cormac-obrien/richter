@@ -143,6 +143,7 @@ struct MdlFlatLightmap(Handle<Image>);
 
 /// Processes [`MdlFlatLighting`] and [`MdlForceFlatLighting`] and applies/removes the dummy lightmap
 /// appropriately.
+#[expect(clippy::type_complexity, reason = "Bevy queries")]
 fn apply_flat_lighting(
     mut commands: Commands,
     flat: Res<MdlFlatLighting>,

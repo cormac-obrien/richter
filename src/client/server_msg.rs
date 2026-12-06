@@ -2,6 +2,7 @@
 //! [`execute_server_msg`](super::systems::frame::execute_server_msg).
 
 use bevy::ecs::{entity_disabling::Disabled, system::SystemParam};
+use bevy_mod_mdl::MdlSettings;
 use seismon_utils::QString;
 
 use crate::client::{
@@ -27,6 +28,8 @@ pub struct ServerMsgCtx<'w, 's> {
     pub transforms: Query<'w, 's, &'static Transform>,
     pub level_stats: ResMut<'w, LevelStats>,
     pub intermission: ResMut<'w, HudIntermission>,
+    /// The loaded CSQC, which may handle some messages instead of the engine.
+    pub csqc: Option<Res<'w, crate::client::csqc::Csqc>>,
     pub temp_entity_assets: Option<Res<'w, TempEntityAssets>>,
     /// The client that this connection belongs to.
     // TODO: Get this from the connection once `Connection` is on the client entity.
@@ -73,6 +76,8 @@ impl ServerMsgCtx<'_, '_> {
         self.conn.client_state = Some(state);
 
         self.commands.set_state_if_different(ClientGameState::Loading);
+        // CSQC is loaded with each level.
+        self.commands.queue(crate::client::csqc::BeginLoad);
 
         Ok(())
     }
@@ -169,11 +174,13 @@ impl ServerMsgCtx<'_, '_> {
             return;
         };
 
+        // The world cameras are positioned by the view's `RefDef` (see `view::apply_refdef`),
+        // which is relative to the worldspawn, so they don't follow the view entity's rotation.
         world_camera_entity
             .clone_and_spawn_with_opt_out(|builder| {
                 builder.deny::<Template>();
             })
-            .insert((ViewFor(view_entity), ChildOf(view_entity)))
+            .insert((ViewFor(view_entity), ChildOf(worldspawn)))
             .queue(view::capture_view_base);
 
         // Renders the same view as the world camera for screenshots.
@@ -181,7 +188,7 @@ impl ServerMsgCtx<'_, '_> {
             .clone_and_spawn_with_opt_out(|builder| {
                 builder.deny::<Template>();
             })
-            .insert((ViewFor(view_entity), ChildOf(view_entity)))
+            .insert((ViewFor(view_entity), ChildOf(worldspawn)))
             .queue(view::capture_view_base)
             .queue(screenshot::make_screenshot_camera)
             .id();
@@ -294,23 +301,28 @@ impl ServerMsgCtx<'_, '_> {
         }
     }
 
-    pub fn spawn_static(&mut self, model_id: u32, origin: Vec3, angles: Vec3) {
+    pub fn spawn_static(&mut self, static_state: EntityState) {
         let Some(state) = self.conn.client_state.as_mut() else {
             return;
         };
+
+        let EntityState { origin, angles, model_id, frame_id, skin_id, .. } = static_state;
 
         let mut ent = self.commands.spawn((
             // Same conversion as dynamic entities: `angles` is a Quake pitch/yaw/roll vector in
             // degrees.
             Transform::from_translation(origin)
                 .with_rotation(QAngles::from(angles.to_array()).into()),
-            // TODO: Handle the other fields
+            // TODO: Handle alpha, colormap, effects and scale.
             Visibility::Inherited,
             ChildOf(state.worldspawn),
         ));
 
         if let Some(model) = state.loaded_model(model_id as usize) {
-            ent.insert(WorldAssetRoot(model.clone()));
+            ent.insert((
+                WorldAssetRoot(model.clone()),
+                MdlSettings { frame: frame_id, skin: skin_id },
+            ));
         }
     }
 
@@ -362,7 +374,7 @@ impl ServerMsgCtx<'_, '_> {
         match commands {
             Ok(("", parsed)) => {
                 for command in parsed {
-                    self.commands.trigger(RunCmd::new(*self.client, command.into_owned()));
+                    self.commands.trigger(RunCmd::new(*self.client, command));
                 }
             }
             Ok((rest, _)) => {

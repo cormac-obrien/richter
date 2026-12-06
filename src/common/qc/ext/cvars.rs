@@ -65,7 +65,7 @@ pub fn cvar_list(registry: &Registry, pattern: &[u8], antipattern: &[u8]) -> Vec
         .cvar_names()
         .filter(|name| pattern.is_empty() || matches_pattern(name.as_bytes(), pattern))
         .filter(|name| antipattern.is_empty() || !matches_pattern(name.as_bytes(), antipattern))
-        .map(str::to_owned)
+        .map(|name| name.as_str().to_owned())
         .collect::<Vec<_>>();
     names.sort();
     names
@@ -107,9 +107,14 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
     })
     .register("cvar_string", |name: S| {
         with_vm_ctx(|ctx| {
-            let registry = ctx.registry()?;
-            Ok(match registry.get_cvar(lossy(&name)) {
-                Some(cvar) => qc_string(cvar.value().to_string()),
+            let name = lossy(&name);
+            let value = ctx
+                .registry()?
+                .cvar_value(&name)
+                .ok()
+                .or_else(|| ctx.fallback_cvar(&name).cloned());
+            Ok(match value {
+                Some(value) => qc_string(value.to_string()),
                 None => V(QcString::from("")),
             })
         })
@@ -135,7 +140,14 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
         })
     })
     .register("cvar_type", |name: S| {
-        with_vm_ctx(|ctx| Ok(cvar_type_flags(ctx.registry()?, &lossy(&name)) as f32))
+        with_vm_ctx(|ctx| {
+            let name = lossy(&name);
+            let flags = match cvar_type_flags(ctx.registry()?, &name) {
+                0 if ctx.fallback_cvar(&name).is_some() => cvar_type::EXISTS | cvar_type::ENGINE,
+                flags => flags,
+            };
+            Ok(flags as f32)
+        })
     })
     .register("checkcommand", |name: S| {
         with_vm_ctx(|ctx| Ok(check_command(ctx.registry()?, &lossy(&name))))

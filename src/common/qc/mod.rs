@@ -23,13 +23,16 @@ mod value;
 use std::{fmt, sync::Arc};
 
 use bevy::prelude::*;
-use bevy_mod_commands::{Registry, registry_entity};
+use bevy_mod_commands::{CvarValue, Registry, registry_entity};
 use bevy_mod_scripting::bindings::{
     AppScriptFunctionRegistry, InteropError, MagicFunctions, ReflectReference, ThreadWorldContainer,
 };
 use bevy_mod_scripting_qcvm::{QcField, QcString, qcvm::Type};
 
-use crate::common::script::{self, ScriptSchema};
+use crate::common::{
+    console::{LocalClientReplicatedCvars, LocalServerReplicatedCvars},
+    script::{self, ScriptSchema},
+};
 
 pub use self::{
     storage::{QcComponentIds, QcHandle, QcStorage, QcStorageImpl},
@@ -42,6 +45,9 @@ pub const QC_CREATED_HELP: &str = "cvar created by QuakeC";
 
 /// The namespace that the server's builtins are registered in.
 pub struct SsqcBuiltins;
+
+/// The namespace that the client's CSQC builtins are registered in.
+pub struct CsqcBuiltins;
 
 /// Whether fields and globals can have type `ty`: true for floats, vectors, strings, entities
 /// and functions.
@@ -152,6 +158,28 @@ impl QcVmCtx<'_> {
         let registry = registry_entity(self.world, console)
             .ok_or_else(|| qc_error(format!("The console {console} has no registry")))?;
         Ok(self.world.get_mut::<Registry>(registry).expect("Checked by `registry_entity`"))
+    }
+
+    /// The local client's cvars, if this VM's console is a local server (see
+    /// [`LocalClientReplicatedCvars`]). Cvars that the VM's own registry doesn't have are set on
+    /// this instead.
+    pub fn local_client_replicated_cvars_mut(
+        &mut self,
+    ) -> Option<Mut<'_, LocalClientReplicatedCvars>> {
+        let registry = registry_entity(self.world, self.console().ok()?)?;
+        self.world.get_mut::<LocalClientReplicatedCvars>(registry)
+    }
+
+    /// The value of a cvar that this VM's own registry doesn't have, from the copy of another
+    /// console's cvars: the local client's on the local server (see
+    /// [`LocalClientReplicatedCvars`]), or the local server's on the local client (see
+    /// [`LocalServerReplicatedCvars`]).
+    pub fn fallback_cvar(&self, name: &str) -> Option<&CvarValue> {
+        let registry = self.world.entity(registry_entity(self.world, self.console().ok()?)?);
+        registry
+            .get::<LocalClientReplicatedCvars>()
+            .and_then(|local_client| local_client.get(name))
+            .or_else(|| registry.get::<LocalServerReplicatedCvars>()?.get(name))
     }
 
     /// What the calling VM's script defines.

@@ -12,6 +12,11 @@
 //! returns a [`DirectoryListing`] of `<dir>`, serialized as JSON, unless a real file exists at that
 //! path. This file doesn't exist on disk. Listings are only made for directories added with
 //! [`PakfilePlugin::push_path`], and don't include the contents of pakfiles.
+//!
+//! If the uppermost directory is writable (see [`PakfilePlugin`]), listings are only of that
+//! directory, never of the ones below it: they are for finding the files that were written there
+//! (e.g. a mod's saves, not the base game's). A directory that doesn't exist there yet is listed as
+//! empty.
 
 #![deny(missing_docs)]
 
@@ -83,25 +88,42 @@ fn list_directory(dir: &Path) -> std::io::Result<DirectoryListing> {
     Ok(DirectoryListing { files })
 }
 
-/// The JSON listing of the directory that `path` (relative to `root`) is a [`DIRECTORY_LISTING`]
-/// in, or `None` if `path` isn't a listing (because it has another name, a real file is there, or
-/// its directory doesn't exist).
-fn read_listing(root: &Path, path: &Path) -> Option<Result<Vec<u8>, AssetReaderError>> {
+/// The directory that `path` (relative to `root`) is a [`DIRECTORY_LISTING`] in, or `None` if
+/// `path` isn't a listing (because it has another name, or a real file is there).
+fn listed_directory(root: &Path, path: &Path) -> Option<PathBuf> {
     if path.file_name()? != DIRECTORY_LISTING {
         return None;
     }
 
     let full_path = root.join(path);
-    let dir = full_path.parent()?;
-    if full_path.exists() || !dir.is_dir() {
+    if full_path.exists() {
         return None;
     }
+    full_path.parent().map(Path::to_owned)
+}
 
-    Some(
-        list_directory(dir)
-            .map_err(|e| AssetReaderError::Io(Arc::new(e)))
-            .map(|listing| serde_json::to_vec(&listing).expect("Listings are always serializable")),
-    )
+/// The JSON listing of `dir`, which is empty if `dir` doesn't exist.
+fn listing_json(dir: &Path) -> Result<Vec<u8>, AssetReaderError> {
+    let listing = if dir.is_dir() {
+        list_directory(dir).map_err(|e| AssetReaderError::Io(Arc::new(e)))?
+    } else {
+        DirectoryListing::default()
+    };
+    Ok(serde_json::to_vec(&listing).expect("Listings are always serializable"))
+}
+
+/// The JSON listing of the directory that `path` (relative to `root`) is a [`DIRECTORY_LISTING`]
+/// in, or `None` if `path` isn't a listing (because it has another name, a real file is there, or
+/// its directory doesn't exist).
+fn read_listing(root: &Path, path: &Path) -> Option<Result<Vec<u8>, AssetReaderError>> {
+    let dir = listed_directory(root, path)?;
+    dir.is_dir().then(|| listing_json(&dir))
+}
+
+/// Like [`read_listing`], but for the uppermost, writable directory: a directory that doesn't exist
+/// yet is listed as empty, rather than left to the directories below.
+fn read_writable_listing(root: &Path, path: &Path) -> Option<Result<Vec<u8>, AssetReaderError>> {
+    listed_directory(root, path).map(|dir| listing_json(&dir))
 }
 
 enum PakSource {
@@ -325,6 +347,8 @@ struct PakCollection {
 
 struct VfsCollection {
     inner: Box<[Box<dyn ErasedAssetReader>]>,
+    /// The uppermost directory, if it is writable. Directory listings are only of this directory.
+    writer_root: Option<PathBuf>,
 }
 
 impl PakCollection {
@@ -389,6 +413,12 @@ impl PakCollection {
 // should be part of the same package?
 impl AssetReader for VfsCollection {
     async fn read<'a>(&'a self, path: &'a Path) -> Result<impl Reader + 'a, AssetReaderError> {
+        if let Some(listing) =
+            self.writer_root.as_deref().and_then(|root| read_writable_listing(root, path))
+        {
+            return Ok(Box::new(VecReader::new(listing?)) as Box<dyn Reader + 'a>);
+        }
+
         let mut err = AssetReaderError::NotFound(path.to_owned());
 
         for reader in self.inner.iter().rev() {
@@ -507,6 +537,7 @@ impl AssetReader for PakCollection {
 impl Plugin for PakfilePlugin {
     fn build(&self, app: &mut bevy_app::App) {
         let sources = self.sources.clone();
+        let listing_root = self.writer_root.clone();
         let mut builder = AssetSourceBuilder::new(move || {
             let asset_readers = sources
                 .iter()
@@ -517,7 +548,7 @@ impl Plugin for PakfilePlugin {
                 .collect::<Vec<_>>()
                 .into_boxed_slice();
 
-            Box::new(VfsCollection { inner: asset_readers })
+            Box::new(VfsCollection { inner: asset_readers, writer_root: listing_root.clone() })
         });
 
         if let Some(root) = self.writer_root.clone() {
@@ -556,6 +587,44 @@ mod tests {
         assert!(read_listing(&root, Path::new("missing/meta.json")).is_none());
         std::fs::write(root.join("saves/meta.json"), b"{}").unwrap();
         assert!(read_listing(&root, Path::new("saves/meta.json")).is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn listings_only_come_from_the_writable_directory() {
+        let root =
+            std::env::temp_dir().join(format!("pakfile-writable-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (lower, upper) = (root.join("lower"), root.join("upper"));
+        std::fs::create_dir_all(lower.join("saves")).unwrap();
+        std::fs::create_dir_all(&upper).unwrap();
+        std::fs::write(lower.join("saves/a.sav"), b"a").unwrap();
+
+        let vfs = VfsCollection {
+            inner: [&lower, &upper]
+                .into_iter()
+                .map(|dir| Box::new(PakSource::from(dir.clone())) as Box<dyn ErasedAssetReader>)
+                .collect(),
+            writer_root: Some(upper.clone()),
+        };
+        let names = || {
+            let mut bytes = Vec::new();
+            futures::executor::block_on(async {
+                let mut reader = AssetReader::read(&vfs, Path::new("saves/meta.json")).await?;
+                reader.read_to_end(&mut bytes).await?;
+                Ok::<_, AssetReaderError>(())
+            })
+            .unwrap();
+            let listing: DirectoryListing = serde_json::from_slice(&bytes).unwrap();
+            listing.files.into_iter().map(|file| file.name).collect::<Vec<_>>()
+        };
+
+        // The lower directory's saves aren't listed, even before the upper one has any.
+        assert!(names().is_empty());
+        std::fs::create_dir_all(upper.join("saves")).unwrap();
+        std::fs::write(upper.join("saves/b.sav"), b"b").unwrap();
+        assert_eq!(names(), ["b.sav"]);
 
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -75,6 +75,7 @@ fn mark_item_brush_models(
 }
 
 /// Marks the meshes and light probes in [`ItemBrushModel`]s' models, keeping their baked lighting.
+#[expect(clippy::type_complexity, reason = "Bevy queries")]
 fn mark_item_lighting(
     mut commands: Commands,
     items: Query<Entity, With<ItemBrushModel>>,
@@ -98,6 +99,7 @@ fn mark_item_lighting(
 }
 
 /// Removes or restores the baked lighting of items, following [`MdlFlatLighting`].
+#[expect(clippy::type_complexity, reason = "Bevy queries")]
 fn apply_item_lighting(
     mut commands: Commands,
     flat: Res<MdlFlatLighting>,

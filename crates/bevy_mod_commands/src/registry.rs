@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{borrow::Cow, collections::BTreeSet};
 
 use bevy_ecs::{
     component::Component,
@@ -16,8 +16,8 @@ use serde::{
 };
 
 use crate::{
-    CName, Cmd, ConsoleError, Cvar, CvarValue, ErasedBuiltinSystemReturn, ExecResult, Trigger,
-    de::CvarValueDeserializer,
+    AsCName, CName, Cmd, ConsoleError, Cvar, CvarValue, ErasedBuiltinSystemReturn, ExecResult,
+    Text, Trigger, de::CvarValueDeserializer,
 };
 
 // TODO: Use `On` so this acts like a regular observer, with the only difference being that
@@ -25,13 +25,13 @@ use crate::{
 // This would also make the
 /// A registered command. The entity is the caller (the entity whose
 /// [`PendingCommands`](crate::PendingCommands) queued the command).
-pub(crate) type BuiltinSystem = SystemId<In<(Entity, Box<[String]>)>, ErasedBuiltinSystemReturn>;
+pub(crate) type BuiltinSystem = SystemId<In<(Entity, Box<[CName]>)>, ErasedBuiltinSystemReturn>;
 /// A registered action handler. The entity is the caller.
-pub(crate) type ActionSystem = SystemId<In<(Entity, (Trigger, Box<[String]>))>, ()>;
+pub(crate) type ActionSystem = SystemId<In<(Entity, (Trigger, Box<[CName]>))>, ()>;
 /// A cvar change handler. The entity is the one holding the [`Registry`] whose cvar changed.
 pub(crate) type OnSetCvarSystem = SystemId<In<(Entity, CvarValue)>>;
 /// Runs commands that the registry doesn't know. The entity is the caller.
-pub(crate) type UnhandledSystem = SystemId<In<(Entity, Cmd<'static>)>, ExecResult>;
+pub(crate) type UnhandledSystem = SystemId<In<(Entity, Cmd)>, ExecResult>;
 
 // TODO: Add more-complex scripting language
 #[derive(Clone, Debug)]
@@ -53,12 +53,12 @@ pub enum CmdKind {
 #[derive(Clone, Debug)]
 pub struct CommandImpl {
     pub kind: CmdKind,
-    pub help: CName,
+    pub help: Text,
 }
 
 pub struct AliasInfo<'a> {
-    pub name: &'a str,
-    pub target: &'a str,
+    pub name: &'a CName,
+    pub target: &'a CName,
     pub help: &'a str,
 }
 
@@ -136,7 +136,7 @@ impl Registry {
     ) where
         S: Into<CName>,
         C: Into<Cvar>,
-        H: Into<CName>,
+        H: Into<Text>,
     {
         let cvar = cvar.into();
         if let Some(sys) = on_set {
@@ -169,7 +169,7 @@ impl Registry {
     pub(crate) fn command<N, H>(&mut self, name: N, cmd: BuiltinSystem, help: H)
     where
         N: Into<CName>,
-        H: Into<CName>,
+        H: Into<Text>,
     {
         self.insert(name.into(), CommandImpl { kind: CmdKind::Builtin(cmd), help: help.into() });
     }
@@ -180,20 +180,20 @@ impl Registry {
     // TODO: If we remove a builtin we should also remove the corresponding system from the world
     pub fn remove<S>(&mut self, name: S) -> Result<(), ConsoleError>
     where
-        S: AsRef<str>,
+        S: AsCName,
     {
-        let name = name.as_ref();
+        let name = name.as_cname();
         self.mark_cvars_changed();
         // TODO: Use `HashMap::extract_if` when stabilised
-        match self.commands.get_mut(name) {
+        match self.commands.get_mut(&*name) {
             Some((_, overlays)) => {
                 if overlays.pop().is_none() {
-                    self.commands.remove(name);
+                    self.commands.remove(&*name);
                 }
 
                 Ok(())
             }
-            None => Err(ConsoleError::NoSuchCommand { cmd: name.to_owned().into() }),
+            None => Err(ConsoleError::NoSuchCommand { cmd: name.into_owned() }),
         }
     }
 
@@ -204,10 +204,10 @@ impl Registry {
     pub fn insert_cvar<N, V, H>(&mut self, name: N, value: V, help: H)
     where
         N: Into<CName>,
-        V: AsRef<str>,
-        H: Into<CName>,
+        V: Into<CvarValue>,
+        H: Into<Text>,
     {
-        self.cvar(name, Cvar::new(value.as_ref().to_owned()), None, help);
+        self.cvar(name, Cvar::new(value), None, help);
     }
 
     /// Removes the alias with the given name.
@@ -215,23 +215,23 @@ impl Registry {
     /// Returns an error if there was no command with that name.
     pub fn remove_alias<S>(&mut self, name: S) -> Result<(), ConsoleError>
     where
-        S: AsRef<str>,
+        S: AsCName,
     {
-        let name = name.as_ref();
+        let name = name.as_cname();
         // TODO: Use `HashMap::extract_if` when stabilised
-        match self.commands.get_mut(name) {
+        match self.commands.get_mut(&*name) {
             Some((cmd, overlays)) => {
                 let CommandImpl { kind: CmdKind::Alias(_), .. } = overlays.last().unwrap_or(cmd)
                 else {
-                    return Err(ConsoleError::NoSuchAlias { name: name.to_owned().into() });
+                    return Err(ConsoleError::NoSuchAlias { name: name.into_owned() });
                 };
                 if overlays.pop().is_none() {
-                    self.commands.remove(name);
+                    self.commands.remove(&*name);
                 }
 
                 Ok(())
             }
-            None => Err(ConsoleError::NoSuchAlias { name: name.to_owned().into() }),
+            None => Err(ConsoleError::NoSuchAlias { name: name.into_owned() }),
         }
     }
 
@@ -240,9 +240,9 @@ impl Registry {
     /// Returns an error if no command with the specified name exists.
     pub fn get<S>(&self, name: S) -> Option<&CommandImpl>
     where
-        S: AsRef<str>,
+        S: AsCName,
     {
-        self.commands.get(name.as_ref()).map(|(first, rest)| rest.last().unwrap_or(first))
+        self.commands.get(&*name.as_cname()).map(|(first, rest)| rest.last().unwrap_or(first))
     }
 
     /// Get a command.
@@ -250,7 +250,7 @@ impl Registry {
     /// Returns an error if no command with the specified name exists.
     pub fn get_mut<S>(&mut self, name: S) -> Option<&mut CommandImpl>
     where
-        S: AsRef<str>,
+        S: AsCName,
     {
         // The caller can change a cvar through this.
         self.mark_cvars_changed();
@@ -261,26 +261,28 @@ impl Registry {
     /// they change a cvar.
     pub(crate) fn get_mut_untracked<S>(&mut self, name: S) -> Option<&mut CommandImpl>
     where
-        S: AsRef<str>,
+        S: AsCName,
     {
-        self.commands.get_mut(name.as_ref()).map(|(first, rest)| rest.last_mut().unwrap_or(first))
+        self.commands
+            .get_mut(&*name.as_cname())
+            .map(|(first, rest)| rest.last_mut().unwrap_or(first))
     }
 
     pub fn contains<S>(&self, name: S) -> bool
     where
-        S: AsRef<str>,
+        S: AsCName,
     {
-        self.commands.contains_key(name.as_ref())
+        self.commands.contains_key(&*name.as_cname())
     }
 
-    pub fn get_cvar<S: AsRef<str>>(&self, name: S) -> Option<&Cvar> {
+    pub fn get_cvar<S: AsCName>(&self, name: S) -> Option<&Cvar> {
         self.get(name).and_then(|info| match &info.kind {
             CmdKind::Cvar { cvar, .. } => Some(cvar),
             _ => None,
         })
     }
 
-    pub(crate) fn get_cvar_mut<S: AsRef<str>>(
+    pub(crate) fn get_cvar_mut<S: AsCName>(
         &mut self,
         name: S,
     ) -> Option<(&mut Cvar, Option<OnSetCvarSystem>)> {
@@ -290,7 +292,7 @@ impl Registry {
         })
     }
 
-    pub fn is_pressed<S: AsRef<str>>(&self, name: S) -> bool {
+    pub fn is_pressed<S: AsCName>(&self, name: S) -> bool {
         self.get(name).and_then(|info| match &info.kind {
             CmdKind::Action { state, .. } => Some(*state),
             _ => None,
@@ -299,11 +301,17 @@ impl Registry {
 
     pub fn reset_cvar<N>(&mut self, name: N) -> Result<CvarValue, ConsoleError>
     where
-        N: AsRef<str>,
+        N: AsCName,
     {
+        let name = name.as_cname();
         let (cvar, on_set) = self
-            .get_cvar_mut(name.as_ref())
-            .ok_or_else(|| ConsoleError::NoSuchCvar { name: name.as_ref().to_owned().into() })?;
+            .get_cvar_mut(&*name)
+            .ok_or_else(|| ConsoleError::NoSuchCvar { name: name.clone().into_owned() })?;
+
+        // Computed cvars have no value of their own to reset.
+        if let Some(accessors) = cvar.accessors {
+            return (accessors.get)(self);
+        }
 
         let to_insert = if let Some(sys) = on_set {
             if cvar.value.is_some() { Some((EqHack(sys), cvar.default.clone())) } else { None }
@@ -327,7 +335,7 @@ impl Registry {
 
     /// Resets every cvar to its default value.
     pub fn reset_all(&mut self) {
-        let all_cvars = self.cvar_names().map(ToString::to_string).collect::<Vec<_>>();
+        let all_cvars = self.cvar_names().cloned().collect::<Vec<_>>();
         for name in all_cvars {
             self.reset_cvar(name).expect("Name came from `cvar_names`");
         }
@@ -335,17 +343,25 @@ impl Registry {
 
     /// The help text for `name`, formatted as `name: help`, or `None` if there is no such
     /// command, cvar, alias or action.
-    pub fn help_text(&self, name: &str) -> Option<String> {
-        self.get(name).map(|CommandImpl { help, .. }| format!("{name}: {help}"))
+    pub fn help_text(&self, name: impl AsCName) -> Option<String> {
+        let name = name.as_cname();
+        self.get(&*name).map(|CommandImpl { help, .. }| format!("{name}: {help}"))
     }
 
     pub fn set_cvar_raw<N>(&mut self, name: N, value: CvarValue) -> Result<CvarValue, ConsoleError>
     where
-        N: AsRef<str>,
+        N: AsCName,
     {
+        let name = name.as_cname();
         let (cvar, on_set) = self
-            .get_cvar_mut(name.as_ref())
-            .ok_or_else(|| ConsoleError::NoSuchCvar { name: name.as_ref().to_owned().into() })?;
+            .get_cvar_mut(&*name)
+            .ok_or_else(|| ConsoleError::NoSuchCvar { name: name.clone().into_owned() })?;
+
+        if let Some(accessors) = cvar.accessors {
+            let old = (accessors.get)(self)?;
+            (accessors.set)(self, value)?;
+            return Ok(old);
+        }
 
         let changed = cvar.value() != &value;
         let to_insert = on_set.filter(|_| changed).map(|sys| (EqHack(sys), value.clone()));
@@ -365,27 +381,48 @@ impl Registry {
 
     pub fn set_cvar<N, V>(&mut self, name: N, value: V) -> Result<CvarValue, ConsoleError>
     where
-        N: AsRef<str>,
-        V: AsRef<str>,
+        N: AsCName,
+        V: Into<CvarValue>,
     {
-        self.set_cvar_raw(name, CvarValue::from(value.as_ref().to_owned()))
+        self.set_cvar_raw(name, value.into())
     }
 
     /// Deserialize a single value from cvars
     pub fn read_cvar<'a, V: serde::Deserialize<'a>>(
         &'a self,
-        name: impl AsRef<str>,
+        name: impl AsCName,
     ) -> Result<V, ConsoleError> {
-        let name = name.as_ref();
-        let cvar = self
-            .get_cvar(name)
-            .ok_or_else(|| ConsoleError::NoSuchCvar { name: name.to_owned().into() })?;
-        V::deserialize(CvarValueDeserializer::new(cvar.value().as_str())).map_err(|_| {
-            ConsoleError::CvarParseFailed {
-                name: name.to_owned().into(),
-                value: cvar.value().clone(),
+        let name = name.as_cname();
+        let value = self.cvar_value_cow(&name)?;
+        let failed = |value: CvarValue| ConsoleError::CvarParseFailed {
+            name: name.clone().into_owned(),
+            value,
+        };
+        match value {
+            Cow::Borrowed(value) => V::deserialize(CvarValueDeserializer::new(value.as_str()))
+                .map_err(|_| failed(value.clone())),
+            // Computed values are temporaries, so they can't be borrowed from.
+            Cow::Owned(value) => {
+                V::deserialize(CvarValueDeserializer::new(value.as_str().to_owned()))
+                    .map_err(|_| failed(value))
             }
-        })
+        }
+    }
+
+    /// The value of the cvar `name`, computing it if it is a computed cvar (see
+    /// [`Cvar::computed`]).
+    pub fn cvar_value(&self, name: impl AsCName) -> Result<CvarValue, ConsoleError> {
+        self.cvar_value_cow(&name.as_cname()).map(Cow::into_owned)
+    }
+
+    /// The value of the cvar `name`, borrowed unless it is computed.
+    fn cvar_value_cow(&self, name: &CName) -> Result<Cow<'_, CvarValue>, ConsoleError> {
+        let cvar =
+            self.get_cvar(name).ok_or_else(|| ConsoleError::NoSuchCvar { name: name.clone() })?;
+        match cvar.accessors {
+            Some(accessors) => (accessors.get)(self).map(Cow::Owned),
+            None => Ok(Cow::Borrowed(cvar.value())),
+        }
     }
 
     /// Deserialize a struct or similar from cvars, where each field is read from the cvar with
@@ -408,16 +445,21 @@ impl Registry {
                 V: Visitor<'de>,
             {
                 // Missing cvars are left out, so that they are reported as missing fields.
-                let cvars = fields.iter().filter_map(|&name| {
-                    self.inner.get_cvar(name).map(|cvar| {
-                        (
-                            StrDeserializer::<ConsoleError>::new(name),
-                            CvarValueDeserializer::named(name, cvar.value().as_str()),
-                        )
-                    })
-                });
+                let mut cvars = Vec::with_capacity(fields.len());
+                for &name in fields {
+                    let value = match self.inner.cvar_value_cow(&CName::new(name)) {
+                        Ok(Cow::Borrowed(value)) => Cow::Borrowed(value.as_str()),
+                        Ok(Cow::Owned(value)) => Cow::Owned(value.as_str().to_owned()),
+                        Err(ConsoleError::NoSuchCvar { .. }) => continue,
+                        Err(e) => return Err(e),
+                    };
+                    cvars.push((
+                        StrDeserializer::<ConsoleError>::new(name),
+                        CvarValueDeserializer::named(name, value),
+                    ));
+                }
 
-                visitor.visit_map(MapDeserializer::new(cvars))
+                visitor.visit_map(MapDeserializer::new(cvars.into_iter()))
             }
 
             fn deserialize_any<V>(self, _: V) -> Result<V::Value, Self::Error>
@@ -437,7 +479,7 @@ impl Registry {
         V::deserialize(CvarDeserializer { inner: self })
     }
 
-    pub fn cmd_names(&self) -> impl Iterator<Item = &str> + Clone + '_ {
+    pub fn cmd_names(&self) -> impl Iterator<Item = &CName> + Clone + '_ {
         self.all_names().filter_map(move |name| {
             self.get(name).and_then(|CommandImpl { kind, .. }| match kind {
                 CmdKind::Builtin(_) => Some(name),
@@ -446,7 +488,7 @@ impl Registry {
         })
     }
 
-    pub fn alias_names(&self) -> impl Iterator<Item = &str> + Clone + '_ {
+    pub fn alias_names(&self) -> impl Iterator<Item = &CName> + Clone + '_ {
         self.all_names().filter_map(move |name| {
             self.get(name).and_then(|CommandImpl { kind, .. }| match kind {
                 CmdKind::Alias(_) => Some(name),
@@ -455,7 +497,7 @@ impl Registry {
         })
     }
 
-    pub fn cvar_names(&self) -> impl Iterator<Item = &str> + Clone + '_ {
+    pub fn cvar_names(&self) -> impl Iterator<Item = &CName> + Clone + '_ {
         self.all_names().filter_map(move |name| {
             self.get(name).and_then(|CommandImpl { kind, .. }| match kind {
                 CmdKind::Cvar { .. } => Some(name),
@@ -464,7 +506,7 @@ impl Registry {
         })
     }
 
-    pub fn all_names(&self) -> impl Iterator<Item = &str> + Clone + '_ {
-        self.names.iter().map(AsRef::as_ref)
+    pub fn all_names(&self) -> impl Iterator<Item = &CName> + Clone + '_ {
+        self.names.iter()
     }
 }

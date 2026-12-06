@@ -17,8 +17,8 @@ use serde::Deserialize;
 
 use crate::{
     client::{
-        ClientRoot, Connection, Disconnect, LocalServer, NewConnection, input::InputFocus,
-        text::AtlasText,
+        ClientRoot, Connection, Disconnect, LocalServer, NewConnection, csqc::hooks::CsqcCommands,
+        input::InputFocus, text::AtlasText,
     },
     common::{
         console::{
@@ -88,7 +88,7 @@ impl Plugin for SeismonConsoleRenderPlugin {
 pub struct ForwardToServer {
     /// The client entity that ran the command.
     pub client: Entity,
-    pub cmd: Cmd<'static>,
+    pub cmd: Cmd,
     pub to: ForwardTo,
 }
 
@@ -129,7 +129,7 @@ impl ForwardCmds<'_, '_> {
     /// player. Otherwise (e.g. at startup or in a demo), they go to the console of the server that
     /// the client hosts. The hosted server's own commands always go to it, as Quake's host
     /// commands do.
-    pub fn forward(&mut self, client: Entity, cmd: Cmd<'static>) {
+    pub fn forward(&mut self, client: Entity, cmd: Cmd) {
         let playing = self.conn.as_ref().is_some_and(|conn| !conn.is_demo());
 
         let to = match self.local.get_mut(client) {
@@ -436,12 +436,21 @@ mod systems {
     }
 
     pub fn forward_to_server(
+        mut commands: Commands,
         mut forward: MessageReader<ForwardToServer>,
         mut to_server: MessageWriter<ClientMessage>,
+        csqc_commands: Res<CsqcCommands>,
     ) {
         for ForwardToServer { cmd, to, .. } in forward.read() {
             // Commands for a local server are passed on by whatever runs it.
             if *to != ForwardTo::Connection {
+                continue;
+            }
+
+            // Commands registered by CSQC go to CSQC, which sends them to the server if it
+            // doesn't handle them.
+            if csqc_commands.0.contains(cmd.0.name.as_ref()) {
+                commands.queue(crate::client::csqc::hooks::ConsoleCommand(cmd.to_string()));
                 continue;
             }
 

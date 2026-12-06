@@ -1,4 +1,3 @@
-use beef::Cow;
 use bevy_ecs::{
     entity::Entity,
     system::{In, IntoSystem},
@@ -8,7 +7,7 @@ use clap::{FromArgMatches, Parser};
 
 use crate::{
     CName, Cmd, CmdKind, CommandImpl, Cvar, CvarValue, ErasedBuiltinSystemReturn, ExecResult,
-    IntoWithWorld, Registry, Trigger,
+    IntoWithWorld, Registry, Text, Trigger,
 };
 
 /// Extension trait for registering commands, actions, aliases and cvars on an entity's
@@ -40,7 +39,7 @@ pub trait RegisterCmdExt {
         S: IntoSystem<In<(Entity, CvarValue)>, (), M> + 'static,
         N: Into<CName>,
         C: Into<Cvar>,
-        I: Into<CName>;
+        I: Into<Text>;
 
     fn alias<S, C>(&mut self, name: S, command: C) -> &mut Self
     where
@@ -51,25 +50,25 @@ pub trait RegisterCmdExt {
     where
         N: Into<CName>,
         C: Into<Cvar>,
-        I: Into<CName>;
+        I: Into<Text>;
 
     /// Runs `run` for commands that the registry doesn't know, instead of writing an
     /// [`UnhandledCmd`](crate::UnhandledCmd). It runs in order with the caller's other commands,
     /// so e.g. a command that it passes on elsewhere is passed on before the next one runs.
     fn on_unhandled<S, M>(&mut self, run: S) -> &mut Self
     where
-        S: IntoSystem<In<(Entity, Cmd<'static>)>, ExecResult, M> + 'static;
+        S: IntoSystem<In<(Entity, Cmd)>, ExecResult, M> + 'static;
 }
 
 #[expect(clippy::type_complexity, reason = "Factoring out `impl Trait` is too messy")]
 fn parse_args<A>(
     mut command: clap::Command,
-) -> impl FnMut(In<(Entity, Box<[String]>)>) -> (Entity, Result<A, clap::Error>)
+) -> impl FnMut(In<(Entity, Box<[CName]>)>) -> (Entity, Result<A, clap::Error>)
 where
     A: FromArgMatches,
 {
     move |In((caller, args))| {
-        let matches = command.try_get_matches_from_mut(args.iter());
+        let matches = command.try_get_matches_from_mut(args.iter().map(CName::as_str));
         (caller, matches.and_then(|mut m| A::from_arg_matches_mut(&mut m)))
     }
 }
@@ -90,7 +89,7 @@ impl RegisterCmdExt for EntityWorldMut<'_> {
         O: IntoWithWorld<ErasedBuiltinSystemReturn> + 'static,
     {
         let mut command = A::command().no_binary_name(true);
-        let command_name = Cow::from(command.get_name().to_owned());
+        let command_name = CName::new(command.get_name());
         let usage = command.render_usage();
         let short_about = command.render_help();
         let about = command.render_long_help();
@@ -153,7 +152,7 @@ impl RegisterCmdExt for EntityWorldMut<'_> {
     where
         N: Into<CName>,
         C: Into<Cvar>,
-        I: Into<CName>,
+        I: Into<Text>,
     {
         registry_mut(self).cvar(name, value, None, usage);
 
@@ -165,7 +164,7 @@ impl RegisterCmdExt for EntityWorldMut<'_> {
         S: IntoSystem<In<(Entity, CvarValue)>, (), M> + 'static,
         N: Into<CName>,
         C: Into<Cvar>,
-        I: Into<CName>,
+        I: Into<Text>,
     {
         let sys = self.world_scope(|world| world.register_system(on_set));
         registry_mut(self).cvar(name, value, Some(sys), usage);
@@ -175,7 +174,7 @@ impl RegisterCmdExt for EntityWorldMut<'_> {
 
     fn on_unhandled<S, M>(&mut self, run: S) -> &mut Self
     where
-        S: IntoSystem<In<(Entity, Cmd<'static>)>, ExecResult, M> + 'static,
+        S: IntoSystem<In<(Entity, Cmd)>, ExecResult, M> + 'static,
     {
         let sys = self.world_scope(|world| world.register_system(run));
         registry_mut(self).on_unhandled = Some(sys);

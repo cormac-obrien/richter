@@ -3,7 +3,7 @@
 
 use std::{f32::consts::PI, time::Duration};
 
-use bevy::{ecs::relationship::RelationshipTarget as _, log::error, prelude::*};
+use bevy::{camera::visibility::RenderLayers, log::error, prelude::*};
 use bevy_mod_commands::{CvarCache, Registry};
 use seismon_utils::{QAngles, duration_to_f32, write_if_neq};
 use serde::Deserialize;
@@ -15,16 +15,23 @@ use crate::{
         inventory::FaceAnim,
         post_process::{Bonus, ColorShift, Contents, Damage, Powerup},
         state::ViewModel,
-        systems::frame::ViewEntities,
+        systems::frame::ViewFor,
     },
     common::net::DEFAULT_VIEWHEIGHT,
+    server::math::make_vectors,
 };
 
 /// Per-view state used to compute the final camera and viewmodel transforms. Lives on the view
 /// entity (the entity set by `SetView`).
 #[derive(Component, Reflect, Clone, Debug)]
 #[reflect(Component)]
-#[require(ColorShift<Contents>, ColorShift<Damage>, ColorShift<Bonus>, ColorShift<Powerup>)]
+#[require(
+    ColorShift<Contents>,
+    ColorShift<Damage>,
+    ColorShift<Bonus>,
+    ColorShift<Powerup>,
+    RefDef
+)]
 pub struct ViewEffects {
     /// Eye height above the view entity's origin (`view_ofs.z` on the server).
     pub view_height: f32,
@@ -167,10 +174,66 @@ pub fn kick_factor(dmg_time: f32, kick_time: f32) -> f32 {
     if dmg_time > 0. && kick_time > 0. { (dmg_time / kick_time).min(1.) } else { 0. }
 }
 
-/// Apply eye height, bob, roll, damage kick and punch to the world camera and viewmodel.
+/// Where the view is and which way it looks this frame, in Quake space (relative to the client's
+/// worldspawn). This is the only thing that positions the world cameras (see [`apply_refdef`]).
+/// Lives on the view entity. Port of `r_refdef`'s `vieworg` and `viewangles`.
+///
+/// The engine computes it each frame from the player's look angles and the view effects (see
+/// [`apply_view_effects`]), and full CSQC can then replace it with its own view.
+#[derive(Component, Reflect, Clone, Copy, Debug, Default, PartialEq)]
+#[reflect(Component)]
+pub struct RefDef {
+    pub origin: Vec3,
+    /// Quake view angles: positive pitch looks down, and positive roll tilts the view right.
+    pub angles: QAngles,
+}
+
+/// The rotation of a view with Quake view angles `angles`, in Quake space: the rotated X, Y and Z
+/// axes are the view's forward, left and up vectors (as with `makevectors`).
+pub fn view_rotation(angles: QAngles) -> Quat {
+    Quat::from_mat3(&make_vectors(angles.to_array()))
+}
+
+/// The Quake view angles of a view with the rotation `rotation`. The inverse of
+/// [`view_rotation`].
+pub fn view_angles(rotation: Quat) -> QAngles {
+    let (yaw, pitch, roll) = rotation.to_euler(EulerRot::ZYX);
+    QAngles {
+        pitch_deg: pitch.to_degrees(),
+        yaw_deg: yaw.to_degrees(),
+        roll_deg: roll.to_degrees(),
+    }
+}
+
+/// The transform, relative to the worldspawn, of a camera whose template has the transform `base`
+/// at the view described by `refdef`.
+///
+/// Camera templates are relative to the view entity's origin, which is [`DEFAULT_VIEWHEIGHT`]
+/// below the eye (the default template is at the default eye height, and turns Bevy's cameras,
+/// which look down -Z with Y up, to look along Quake's +X with Z up).
+pub fn camera_transform(refdef: &RefDef, base: &ViewBase) -> Transform {
+    let eye =
+        Transform::from_translation(refdef.origin).with_rotation(view_rotation(refdef.angles));
+    let offset =
+        Transform { translation: base.0.translation - Vec3::Z * DEFAULT_VIEWHEIGHT, ..base.0 };
+    eye * offset
+}
+
+/// The player's look angles: the ones that the client controls when it is playing, or else
+/// (playing a demo) the view entity's, which follow the demo's view angles.
+fn look_angles(conn: Option<&Connection>, view_rotation: Quat) -> QAngles {
+    match conn.filter(|conn| !conn.is_demo()).and_then(Connection::client_state) {
+        Some(state) => state.look_angles,
+        None => view_angles(view_rotation),
+    }
+}
+
+/// Computes each view's [`RefDef`] from its look angles and its eye height, bob, roll, damage kick
+/// and punch. Port of `V_CalcRefdef` (and `V_CalcIntermissionRefdef`).
 #[expect(clippy::type_complexity)]
 pub fn apply_view_effects(
     time: Res<Time<Virtual>>,
+    conn: Option<Res<Connection>>,
     client: Single<
         (
             &Registry,
@@ -182,18 +245,14 @@ pub fn apply_view_effects(
         With<ClientRoot>,
     >,
     intermission: Res<HudIntermission>,
-    mut views: Query<(&Transform, &mut ViewEffects, &ViewEntities)>,
-    mut cameras: Query<
-        (&mut Transform, &ViewBase),
-        (With<Camera3d>, Without<ViewModel>, Without<ViewEffects>),
-    >,
-    mut viewmodels: Query<(&mut Transform, &ViewBase), (With<ViewModel>, Without<ViewEffects>)>,
+    mut views: Query<(&Transform, &mut ViewEffects, &mut RefDef)>,
 ) {
     if views.is_empty() {
         return;
     }
 
     let (registry, idle_vars, bob_vars, roll_vars, kick_vars) = *client;
+    let conn = conn.as_deref();
 
     // Port of `V_CalcIntermissionRefdef`: the view is exactly at the view entity's origin and
     // angles, with only the idle sway (at `v_idlescale 1`) applied. The viewmodel is hidden by
@@ -208,19 +267,9 @@ pub fn apply_view_effects(
         };
         let idle = idle_angles(time.elapsed(), idle_vars, 1.);
 
-        for (view_transform, _, view_entities) in &views {
-            let look = view_transform.rotation;
-            let swayed: Quat = (QAngles::from(look) + idle).into();
-            for child in view_entities.iter() {
-                if let Ok((mut transform, base)) = cameras.get_mut(child) {
-                    let new = Transform {
-                        translation: base.0.translation - Vec3::Z * DEFAULT_VIEWHEIGHT,
-                        rotation: look.inverse() * swayed * base.0.rotation,
-                        scale: base.0.scale,
-                    };
-                    write_if_neq!(*transform, new);
-                }
-            }
+        for (view_transform, _, mut refdef) in &mut views {
+            let angles = look_angles(conn, view_transform.rotation) + idle;
+            write_if_neq!(*refdef, RefDef { origin: view_transform.translation, angles });
         }
 
         return;
@@ -239,12 +288,13 @@ pub fn apply_view_effects(
 
     let dt = time.delta_secs();
 
-    for (view_transform, mut effects, view_entities) in &mut views {
+    for (view_transform, mut effects, mut refdef) in &mut views {
         let bob = bob(time.elapsed(), effects.velocity, bob_vars);
+        let look = look_angles(conn, view_transform.rotation);
 
         // V_CalcViewRoll
         let mut offset = QAngles {
-            roll_deg: roll(view_transform.rotation, effects.velocity, roll_vars),
+            roll_deg: roll(view_rotation(look), effects.velocity, roll_vars),
             ..default()
         };
 
@@ -259,42 +309,32 @@ pub fn apply_view_effects(
             offset.roll_deg = 80.;
         }
 
-        // V_CalcRefdef
-        offset = offset + effects.punch_angles;
+        // V_CalcRefdef: the offsets are added to the view angles.
+        let angles = look + offset + effects.punch_angles;
 
-        // Vanilla offsets the eye in world space (Z-up), but the camera is a child of the view
-        // entity, which is rotated by the look angles, so undo that rotation.
-        let z = view_transform.translation.z;
-        let step_z = smooth_step(effects.step_z, z, dt, effects.on_ground);
+        let origin = view_transform.translation;
+        let step_z = smooth_step(effects.step_z, origin.z, dt, effects.on_ground);
         write_if_neq!(effects.step_z, Some(step_z));
+        let origin = origin + eye_offset(effects.view_height, bob) + Vec3::Z * (step_z - origin.z);
 
-        let local_eye_offset = view_transform.rotation.inverse()
-            * (eye_offset(effects.view_height, bob) + Vec3::Z * (step_z - z));
-        #[expect(unused_variables, reason = "TODO: Fix roll so it's not as disorienting")]
-        let offset_rotation = Quat::from(offset);
+        // TODO: Bob the viewmodel (forward * bob * 0.4). It is drawn by the overlay camera, so
+        // isn't moved by the view.
+        write_if_neq!(*refdef, RefDef { origin, angles });
+    }
+}
 
-        for child in view_entities.iter() {
-            if let Ok((mut transform, base)) = cameras.get_mut(child) {
-                let new = Transform {
-                    translation: base.0.translation - Vec3::Z * DEFAULT_VIEWHEIGHT
-                        + local_eye_offset,
-                    // rotation: offset_rotation * base.0.rotation,
-                    // scale: base.0.scale,
-                    // TODO: Rotation is kinda messed up
-                    ..base.0
-                };
-                write_if_neq!(*transform, new);
-            } else if let Ok((_transform, _base)) = viewmodels.get_mut(child) {
-                // TODO: Bob cycle is messed up
-                // The viewmodel is a child of the world camera, so it already follows the eye;
-                // only the bob relative to the eye applies (forward * bob * 0.4). The camera
-                // looks down -Z.
-                // let new = Transform {
-                //     translation: base.0.translation + Vec3::NEG_Z * bob * 0.4,
-                //     ..base.0
-                // };
-                // write_if_neq!(*transform, new);
-            }
+/// The cameras that show a view of the world (the world camera and the screenshot camera), as
+/// opposed to the overlay cameras, which have render layers.
+type ViewCameraFilter = (With<Camera3d>, Without<ViewModel>, Without<RenderLayers>);
+
+/// Moves each world camera (including the screenshot camera) to its view's [`RefDef`].
+pub fn apply_refdef(
+    views: Query<&RefDef>,
+    mut cameras: Query<(&mut Transform, &ViewBase, &ViewFor), ViewCameraFilter>,
+) {
+    for (mut transform, base, ViewFor(view)) in &mut cameras {
+        if let Ok(refdef) = views.get(*view) {
+            write_if_neq!(*transform, camera_transform(refdef, base));
         }
     }
 }
@@ -513,6 +553,49 @@ mod tests {
         assert_eq!(smooth_step(Some(0.), 18., dt, false), 18.);
         assert_eq!(smooth_step(Some(18.), 0., dt, true), 0.);
         assert_eq!(smooth_step(None, 18., dt, true), 18.);
+    }
+
+    /// The default world camera template's transform.
+    fn default_base() -> ViewBase {
+        let mut world = World::new();
+        let camera = world.spawn(crate::client::default_world_camera()).id();
+        ViewBase(*world.get::<Transform>(camera).unwrap())
+    }
+
+    const ANGLES: [[f32; 3]; 5] =
+        [[0., 0., 0.], [30., 0., 0.], [-45., 90., 0.], [10., 200., 15.], [-80., -30., -20.]];
+
+    #[test]
+    fn view_rotation_matches_angle_vectors() {
+        for angles in ANGLES {
+            let rotation = view_rotation(angles.into());
+            let vectors = crate::server::math::angle_vectors(angles);
+            assert!((rotation * Vec3::X).abs_diff_eq(vectors.forward, 1e-5), "{angles:?}");
+            assert!((rotation * Vec3::NEG_Y).abs_diff_eq(vectors.right, 1e-5), "{angles:?}");
+            assert!((rotation * Vec3::Z).abs_diff_eq(vectors.up, 1e-5), "{angles:?}");
+
+            // The angles may wrap (e.g. a yaw of 200 is -160), but describe the same view.
+            let back = view_angles(rotation);
+            assert!(view_rotation(back).abs_diff_eq(rotation, 1e-5), "{angles:?}: {back:?}");
+            assert!((back.pitch_deg - angles[0]).abs() < 1e-3, "{angles:?}: {back:?}");
+        }
+        // Positive pitch looks down.
+        assert!((view_rotation([30., 0., 0.].into()) * Vec3::X).z < 0.);
+    }
+
+    #[test]
+    fn camera_looks_along_the_view() {
+        let base = default_base();
+        for angles in ANGLES {
+            let origin = Vec3::new(1., 2., 3.);
+            let camera = camera_transform(&RefDef { origin, angles: angles.into() }, &base);
+            let vectors = crate::server::math::angle_vectors(angles);
+            // Bevy cameras look down -Z with Y up.
+            assert!(camera.forward().abs_diff_eq(vectors.forward, 1e-5), "{angles:?}");
+            assert!(camera.up().abs_diff_eq(vectors.up, 1e-5), "{angles:?}");
+            // The default template is at the eye.
+            assert!(camera.translation.abs_diff_eq(origin, 1e-5), "{angles:?}");
+        }
     }
 
     #[test]

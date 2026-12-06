@@ -4,6 +4,7 @@ mod brush_model_lighting;
 pub mod commands;
 pub mod console;
 // TODO: Put this behind a feature flag
+pub mod csqc;
 mod cvars;
 pub mod demo;
 mod diagnostics;
@@ -12,6 +13,7 @@ mod hud;
 pub mod input;
 mod interpolation;
 mod inventory;
+pub mod light;
 pub mod lightstyle;
 mod loading_screen;
 pub mod menu;
@@ -38,6 +40,7 @@ use self::{
 };
 
 use std::{
+    collections::VecDeque,
     iter,
     net::ToSocketAddrs,
     ops::Range,
@@ -77,14 +80,15 @@ use bevy::{
         message::MessageCursor,
         system::{Res, ResMut},
     },
+    platform::collections::HashSet,
     prelude::*,
     time::{Time, Virtual},
     window::PrimaryWindow,
 };
 use bevy_billboard::plugin::BillboardPlugin;
 use bevy_mod_commands::{
-    Cmd, CmdTextBuffer, CommandsSystems, ConsoleError, CvarCache, CvarCacheExt as _,
-    PendingCommands, RunCmd,
+    AsCName, CName, Cmd, CmdTextBuffer, CommandsSystems, ConsoleError, CvarCache,
+    CvarCacheExt as _, PendingCommands, RunCmd,
 };
 use input::InputFocus;
 use menu::Menu;
@@ -113,6 +117,12 @@ pub struct SeismonClientPlugin<
     /// Called with the client entity after the client's own commands are registered, to add
     /// commands, cvars and queued commands of its own.
     pub configure_client: Box<dyn Fn(&mut EntityWorldMut) + Send + Sync + 'static>,
+    /// The client's cvars that a server it hosts (e.g. a listen server) can read and set, as
+    /// Quake's listen servers shared their client's cvars. See [`LocalClientReplicatedCvarsWhitelist`].
+    ///
+    /// We whitelist these values by default, since technically this is incorrect behaviour and
+    /// violates Quake's client/server split.
+    pub local_client_replicated_cvars_whitelist: &'static [&'static str],
 }
 
 /// The local client's state. Holds the client's [`Registry`](bevy_mod_commands::Registry) and
@@ -121,7 +131,13 @@ pub struct SeismonClientPlugin<
 #[require(input::MouseDelta, saves::LastSave)]
 pub struct ClientRoot;
 
-/// A server that the client hosts, e.g. a listen server.
+/// The names of the client's cvars that a listen server in the same process can get/set on the client entity
+/// (see [`SeismonClientPlugin::local_client_replicated_cvars_whitelist`]). Whatever runs the server keeps the server's
+/// copy of these up to date.
+#[derive(Component, Debug, Clone, Default)]
+pub struct LocalClientReplicatedCvarsWhitelist(pub &'static [&'static str]);
+
+/// A listen server in the same process as the client.
 ///
 /// Whatever runs the server (e.g. [`SeismonListenServerPlugin`](crate::listen::SeismonListenServerPlugin))
 /// inserts this, passes on the [`ForwardToServer`]s sent to it, and keeps this up to date from
@@ -135,7 +151,7 @@ pub struct LocalServer {
     /// Whether the server is running or loading a level.
     active: bool,
     /// The server's commands, cvars and aliases.
-    commands: bevy::platform::collections::HashSet<String>,
+    commands: HashSet<CName>,
 }
 
 impl LocalServer {
@@ -149,12 +165,12 @@ impl LocalServer {
         self.handled < self.sent
     }
 
-    pub fn has_command(&self, name: &str) -> bool {
-        self.commands.contains(name)
+    pub fn has_command(&self, name: impl AsCName) -> bool {
+        self.commands.contains(&*name.as_cname())
     }
 
-    pub fn commands(&self) -> impl Iterator<Item = &str> + Clone {
-        self.commands.iter().map(String::as_str)
+    pub fn commands(&self) -> impl Iterator<Item = &CName> + Clone {
+        self.commands.iter()
     }
 
     pub(crate) fn record_sent(&mut self) {
@@ -170,7 +186,7 @@ impl LocalServer {
         self.handled = count;
     }
 
-    pub fn set_commands(&mut self, commands: impl IntoIterator<Item = String>) {
+    pub fn set_commands(&mut self, commands: impl IntoIterator<Item = CName>) {
         self.commands = commands.into_iter().collect();
     }
 }
@@ -189,12 +205,12 @@ impl ClientCommands<'_, '_> {
         *self.client
     }
 
-    pub fn write(&mut self, cmd: Cmd<'static>) {
+    pub fn write(&mut self, cmd: Cmd) {
         let client = *self.client;
         self.commands.trigger(RunCmd::new(client, cmd));
     }
 
-    pub fn write_batch(&mut self, cmds: impl IntoIterator<Item = Cmd<'static>>) {
+    pub fn write_batch(&mut self, cmds: impl IntoIterator<Item = Cmd>) {
         for cmd in cmds {
             self.write(cmd);
         }
@@ -222,6 +238,7 @@ impl SeismonClientPlugin {
             game: None,
             main_menu: Box::new(build_default),
             configure_client: Box::new(|_| {}),
+            local_client_replicated_cvars_whitelist: &[],
         }
     }
 }
@@ -402,6 +419,7 @@ where
             .init_state::<ClientGameState>()
             .init_state::<SignOn>()
             .init_resource::<Conchars>()
+            .init_resource::<InputHistory>()
             .init_resource::<MusicPlayer>()
             .init_resource::<DemoQueue>()
             .init_asset::<Demo>()
@@ -418,7 +436,10 @@ where
             .add_systems(Startup, self::loading_screen::init_loading_screen)
             .add_systems(
                 Last,
-                self::loading_screen::update_loading_screen_visible
+                (
+                    self::loading_screen::update_loading_screen_visible,
+                    self::loading_screen::update_disconnected_camera,
+                )
                     .run_if(state_changed::<ClientGameState>),
             )
             .add_systems(
@@ -506,7 +527,8 @@ where
             )
             .add_systems(
                 PostUpdate,
-                view::apply_view_effects
+                (view::apply_view_effects, view::apply_refdef)
+                    .chain()
                     .after(systems::apply_local_view_angles)
                     .before(TransformSystems::Propagate),
             )
@@ -538,6 +560,7 @@ where
             .add_plugins(InventoryPlugin::default())
             .add_plugins(particles::ParticlesPlugin)
             .add_plugins(temp_entity::TempEntityPlugin)
+            .add_plugins(csqc::CsqcPlugin)
             .add_plugins(BspLoaderPlugins(bsp_loader_config()))
             // Quake has no ambient light: unlit areas are dark, and models are lit by the map's
             // irradiance volume, or by flat light if it has none.
@@ -568,10 +591,12 @@ where
             PendingCommands::new(),
             StuffCmds::default(),
             EmptyContentsShift::default(),
+            LocalClientReplicatedCvarsWhitelist(self.local_client_replicated_cvars_whitelist),
             Name::new("Client"),
         ));
         register_core_commands(&mut client);
         cvars::register_cvars(&mut client);
+        csqc::register_cvars(&mut client);
         commands::register_commands(&mut client);
         fog::register_commands(&mut client);
         skybox::register_commands(&mut client);
@@ -825,7 +850,43 @@ pub struct InputFrame {
     /// The buttons (`input_buttons`): 1 is attack, 2 is jump and 4 is use.
     pub buttons: u32,
     /// The impulse (`input_impulse`).
-    pub impulse: u8,
+    pub impulse: u32,
+}
+
+/// The move commands that have been sent to the server, most recent last, for CSQC's
+/// `getinputstate`.
+#[derive(Resource, Debug, Default)]
+pub struct InputHistory {
+    frames: VecDeque<InputFrame>,
+    /// The sequence number of the last command (0 before any are sent).
+    last_sequence: u32,
+}
+
+impl InputHistory {
+    /// How many commands are kept.
+    pub const LEN: usize = 128;
+
+    /// Records a command that is being sent, returning its sequence number.
+    pub fn push(&mut self, mut frame: InputFrame) -> u32 {
+        self.last_sequence += 1;
+        frame.sequence = self.last_sequence;
+        if self.frames.len() == Self::LEN {
+            self.frames.pop_front();
+        }
+        self.frames.push_back(frame);
+        self.last_sequence
+    }
+
+    /// The sequence number of the last command sent.
+    pub fn last_sequence(&self) -> u32 {
+        self.last_sequence
+    }
+
+    /// The command with sequence number `sequence`, if it is still kept.
+    pub fn get(&self, sequence: u32) -> Option<&InputFrame> {
+        let first = self.frames.front()?.sequence;
+        self.frames.get(sequence.checked_sub(first)? as usize)
+    }
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -1251,12 +1312,17 @@ mod systems {
         mut cursor_options: Single<&mut CursorOptions, (With<Window>, With<PrimaryWindow>)>,
         registry: Single<&Registry, With<ClientRoot>>,
         focus: Res<State<InputFocus>>,
+        csqc_cursor: Option<Res<csqc::hooks::CsqcCursor>>,
+        csqc: Option<Res<csqc::Csqc>>,
     ) {
-        let (grab_mode, visible) = if *focus == InputFocus::Game && registry.is_pressed("mlook") {
-            (CursorGrabMode::Locked, false)
-        } else {
-            (CursorGrabMode::None, true)
-        };
+        // CSQC can ask for the cursor to be free, e.g. for its own menus.
+        let csqc_cursor = csqc.is_some() && csqc_cursor.is_some_and(|cursor| cursor.enabled);
+        let (grab_mode, visible) =
+            if *focus == InputFocus::Game && registry.is_pressed("mlook") && !csqc_cursor {
+                (CursorGrabMode::Locked, false)
+            } else {
+                (CursorGrabMode::None, true)
+            };
 
         // This runs often, so only mark the options as changed when they are.
         if cursor_options.grab_mode != grab_mode {
@@ -1267,7 +1333,7 @@ mod systems {
         }
     }
 
-    #[expect(clippy::type_complexity)]
+    #[expect(clippy::type_complexity, clippy::too_many_arguments)]
     pub fn send_input_to_server(
         client: Single<
             (&Registry, &CvarCache<MoveVars>, &CvarCache<MouseVars>, &MouseDelta),
@@ -1278,6 +1344,8 @@ mod systems {
         mut client_events: MessageWriter<ClientMessage>,
         mut impulses: MessageReader<Impulse>,
         intermission: Res<HudIntermission>,
+        mut history: ResMut<InputHistory>,
+        csqc_sensitivity: Option<Res<csqc::hooks::CsqcSensitivity>>,
     ) -> Result<(), ClientError> {
         fn handle_input(
             registry: &Registry,
@@ -1364,7 +1432,10 @@ mod systems {
         // TODO: Error handling
         let (registry, move_vars, mouse_vars, &MouseDelta(mouse_delta)) = *client;
         let move_vars = move_vars.read(registry).unwrap();
-        let mouse_vars = mouse_vars.read(registry).unwrap();
+        let mut mouse_vars = mouse_vars.read(registry).unwrap();
+        if let Some(scale) = csqc_sensitivity {
+            mouse_vars.sensitivity *= scale.0;
+        }
 
         let impulse = impulses.read().map(|i| i.0).reduce(|a, b| a | b);
 
@@ -1390,6 +1461,29 @@ mod systems {
             return Ok(());
         };
 
+        if let ClientCmd::Move {
+            delta_time,
+            angles,
+            fwd_move,
+            side_move,
+            up_move,
+            button_flags,
+            impulse,
+        } = &move_cmd
+        {
+            let buttons = [(ButtonFlags::ATTACK, 1), (ButtonFlags::JUMP, 2), (ButtonFlags::USE, 4)]
+                .into_iter()
+                .filter(|(flag, _)| button_flags.contains(*flag))
+                .fold(0, |bits, (_, bit)| bits | bit);
+            history.push(InputFrame {
+                sequence: 0,
+                timelength: delta_time.as_secs_f32(),
+                angles: Vec3::new(angles.pitch_deg, angles.yaw_deg, angles.roll_deg),
+                movevalues: Vec3::new(*fwd_move as f32, *side_move as f32, *up_move as f32),
+                buttons,
+                impulse: *impulse,
+            });
+        }
         client_events.write(ClientMessage {
             client_id: net::LOCAL_CLIENT_ID,
             kind: MessageKind::Unreliable,
@@ -1486,7 +1580,13 @@ mod systems {
         bsp_assets: Res<Assets<Bsp>>,
         worldspawn: Query<&Worldspawn>,
         asset_server: Res<AssetServer>,
+        csqc_load: Option<Res<csqc::CsqcLoad>>,
     ) {
+        // Keep showing the loading screen until CSQC has loaded (or failed to).
+        if csqc::csqc_loading(csqc_load.as_deref()) {
+            return;
+        }
+
         let Some(client_state) = &mut conn.client_state else {
             commands.set_state_if_different(ClientGameState::Disconnected);
             return;
@@ -1524,6 +1624,7 @@ mod systems {
     ) {
         // `follow_server_time` may have stopped the clock, and won't run again to restart it.
         time.set_relative_speed(1.);
+        commands.queue(csqc::Shutdown);
 
         if let Some(state) = &conn.client_state
             && let Ok(mut worldspawn) = commands.get_entity(state.worldspawn)
@@ -1713,8 +1814,14 @@ mod systems {
                             sound::MusicSource::TrackId(track as usize),
                         )));
                     }
+                    ServerCmd::CenterPrint { text } if ctx.csqc.is_some() => {
+                        ctx.commands.queue(csqc::hooks::CenterPrint(text));
+                    }
                     ServerCmd::CenterPrint { text } => {
                         ctx.console_output.set_center_print(text, &ctx.wall_time);
+                    }
+                    ServerCmd::Print { text } if ctx.csqc.is_some() => {
+                        ctx.commands.queue(csqc::hooks::Print(text));
                     }
                     ServerCmd::Print { text } => {
                         ctx.console_output.print_alert(text.raw, &ctx.wall_time)
@@ -1724,6 +1831,9 @@ mod systems {
                     ServerCmd::PlayerData(player_data) => {
                         ctx.commands
                             .run_system_cached_with(ClientState::update_player, player_data);
+                    }
+                    ServerCmd::Damage { armor, blood, source } if ctx.csqc.is_some() => {
+                        ctx.commands.queue(csqc::hooks::Damage { armor, blood, source });
                     }
                     ServerCmd::Damage { armor, blood, source } => {
                         ctx.commands
@@ -1745,10 +1855,8 @@ mod systems {
 
                     ServerCmd::FastUpdate(ent_update) => ctx.fast_update(ent_update),
                     ServerCmd::SpawnBaseline { ent_id, state } => ctx.spawn_baseline(ent_id, state),
-                    // TODO: Render the static entity's frame, skin and FitzQuake's alpha.
-                    ServerCmd::SpawnStatic { state } => {
-                        ctx.spawn_static(state.model_id, state.origin, state.angles)
-                    }
+                    // TODO: Render FitzQuake's alpha for static entities.
+                    ServerCmd::SpawnStatic { state } => ctx.spawn_static(state),
                     ServerCmd::SetAngle { angles } => ctx.set_angle(angles),
                     ServerCmd::SetView { ent_id } => ctx.set_view(ent_id),
                     ServerCmd::SignOnStage { stage } => {

@@ -30,8 +30,8 @@ pub use clap;
 pub use self::{
     buffer::CmdTextBuffer,
     cache::{CvarCache, CvarCacheExt},
-    cmd::{CName, Cmd, CmdName, RunCmd, Trigger, UnhandledCmd},
-    cvar::{Cvar, CvarValue},
+    cmd::{AsCName, CName, Cmd, CmdName, RunCmd, Text, Trigger, UnhandledCmd},
+    cvar::{Cvar, CvarAccessors, CvarValue},
     error::ConsoleError,
     exec::{
         CmdExt, CmdRegistry, CommandIncomplete, CommandOutput, ErasedBuiltinSystemReturn,
@@ -174,6 +174,70 @@ mod tests {
         assert_eq!(read(&app), (false, TestVars { a: 1., b: 5. }));
     }
 
+    /// `b` is `a` doubled.
+    const DOUBLE_A: CvarAccessors = CvarAccessors {
+        get: |registry| Ok(CvarValue::from(registry.read_cvar::<f32>("a")? * 2.)),
+        set: |registry, value| {
+            let b: f32 = value.read().map_err(|_| ConsoleError::CvarParseFailed {
+                name: "b".into(),
+                value: value.clone(),
+            })?;
+            registry.set_cvar_raw("a", CvarValue::from(b / 2.))?;
+            Ok(())
+        },
+    };
+
+    #[test]
+    fn computed_cvars() {
+        let mut app = app();
+        app.add_message::<CommandOutput>();
+        app.cache_cvars::<Owner, TestVars>();
+        let owner = app
+            .world_mut()
+            .spawn((Owner, PendingCommands::new()))
+            .cvar("a", "1", "")
+            .cvar("b", Cvar::computed(DOUBLE_A), "")
+            .id();
+        app.update();
+
+        let read = |app: &App| {
+            let cache = app.world().get::<CvarCache<TestVars>>(owner).unwrap();
+            cache.read(registry(app, owner)).unwrap()
+        };
+        assert_eq!(registry(&app, owner).cvar_value("b").unwrap(), "2");
+        assert_eq!(registry(&app, owner).read_cvar::<f32>("b").unwrap(), 2.);
+        assert_eq!(read(&app), TestVars { a: 1., b: 2. });
+
+        // Setting it sets what it's computed from, which invalidates caches.
+        let generation = registry(&app, owner).cvar_generation();
+        let mut registry_mut = app.world_mut().get_mut::<Registry>(owner).unwrap();
+        assert_eq!(registry_mut.set_cvar("b", "6").unwrap(), "2");
+        assert!(registry(&app, owner).cvar_generation() > generation);
+        assert_eq!(read(&app), TestVars { a: 3., b: 6. });
+
+        // It has no value of its own to reset.
+        app.world_mut().get_mut::<Registry>(owner).unwrap().reset_cvar("b").unwrap();
+        assert_eq!(read(&app), TestVars { a: 3., b: 6. });
+
+        // The console reads and sets it through its accessors, and reports errors.
+        run(&mut app, owner, "b 10");
+        assert_eq!(read(&app), TestVars { a: 5., b: 10. });
+        run(&mut app, owner, "b");
+        run(&mut app, owner, "b x");
+        assert_eq!(
+            outputs(&mut app),
+            [
+                (owner, "\"b\" is \"10\"".to_owned()),
+                (
+                    owner,
+                    ConsoleError::CvarParseFailed { name: "b".into(), value: "x".into() }
+                        .to_string()
+                ),
+            ]
+        );
+        assert_eq!(read(&app), TestVars { a: 5., b: 10. });
+    }
+
     #[derive(Parser)]
     #[command(name = "who")]
     struct Who;
@@ -212,12 +276,10 @@ mod tests {
             .command(|In((_, Mark)): In<(Entity, Mark)>, mut order: ResMut<Order>| {
                 order.0.push("mark".into());
             })
-            .on_unhandled(
-                |In((caller, cmd)): In<(Entity, Cmd<'static>)>, mut order: ResMut<Order>| {
-                    order.0.push(format!("{caller}: {cmd}"));
-                    ExecResult::from("passed on")
-                },
-            )
+            .on_unhandled(|In((caller, cmd)): In<(Entity, Cmd)>, mut order: ResMut<Order>| {
+                order.0.push(format!("{caller}: {cmd}"));
+                ExecResult::from("passed on")
+            })
             .id();
 
         run(&mut app, console, "first 1; mark; second");
@@ -260,7 +322,7 @@ mod tests {
             unhandled,
             [UnhandledCmd {
                 caller: console,
-                cmd: Cmd("some_unknown_cmd".into(), ["1".to_owned()].into())
+                cmd: Cmd("some_unknown_cmd".into(), ["1".into()].into())
             }]
         );
     }

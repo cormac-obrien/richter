@@ -16,7 +16,9 @@ use bevy::{
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use seismon_bsp::bsp::Bsp;
 
-use super::{HostRequest, SeismonServerPlugin, ServerEvent, clock::ServerClock, spawn_server};
+use super::{
+    LocalClientRequest, SeismonServerPlugin, ServerEvent, clock::ServerClock, spawn_server,
+};
 use crate::common::{
     net::{ClientMessage, ServerMessage},
     shared_asset::{SharedAssetCache, add_shared_loader, add_shared_source},
@@ -119,7 +121,7 @@ pub fn spawn_server_thread(
 fn add_link_messages(host: &mut App) {
     host.add_message::<ClientMessage>()
         .add_message::<ServerMessage>()
-        .add_message::<HostRequest>()
+        .add_message::<LocalClientRequest>()
         .add_message::<ServerEvent>();
 }
 
@@ -127,7 +129,7 @@ fn add_link_messages(host: &mut App) {
 #[derive(Debug, Clone)]
 pub enum ToServer {
     Client(ClientMessage),
-    Host(HostRequest),
+    Host(LocalClientRequest),
 }
 
 /// A message from a server to its host.
@@ -144,14 +146,14 @@ pub enum ToHost {
 #[derive(Resource, Default)]
 pub struct HostLink {
     client_messages: MessageCursor<ClientMessage>,
-    host_requests: MessageCursor<HostRequest>,
+    host_requests: MessageCursor<LocalClientRequest>,
 }
 
 impl HostLink {
     /// The messages for the server written since the last call.
     pub fn outgoing(&mut self, host: &World) -> Vec<ToServer> {
         let client = self.client_messages.read(host.resource::<Messages<ClientMessage>>());
-        let requests = self.host_requests.read(host.resource::<Messages<HostRequest>>());
+        let requests = self.host_requests.read(host.resource::<Messages<LocalClientRequest>>());
         client.cloned().map(ToServer::Client).chain(requests.cloned().map(ToServer::Host)).collect()
     }
 

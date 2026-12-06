@@ -81,9 +81,14 @@ impl EdictTable {
     }
 
     /// Puts `entity` in slot `edict`, which should come from [`EdictTable::vacant_slot`] or
-    /// [`EdictTable::reserved_slot`].
+    /// [`EdictTable::reserved_slot`], or from a save. The table grows to fit it if necessary, with
+    /// the slots in between left vacant.
     pub fn occupy(&mut self, edict: u16, entity: Entity) {
-        let slot = &mut self.slots[edict as usize];
+        let index = edict as usize;
+        if index >= self.slots.len() {
+            self.slots.resize(index + 1, Slot::Vacant);
+        }
+        let slot = &mut self.slots[index];
         if let Slot::Occupied(_) = slot {
             self.recycled.push(edict);
         }
@@ -204,5 +209,21 @@ mod tests {
 
         table.free(5);
         assert_eq!(table.vacant_slot(max), Some(5));
+    }
+
+    /// Restoring a save puts entities back in their own slots, which can be past the ones that
+    /// the table starts with.
+    #[test]
+    fn occupy_grows_the_table() {
+        let mut table = EdictTable::new(entity(1), 1);
+        let edict = MAX_ENTITIES as u16 + 100;
+        table.occupy(edict, entity(10));
+
+        assert_eq!(table.get(edict), Some(entity(10)));
+        assert_eq!(table.get(edict - 1), None);
+        assert_eq!(table.iter().collect::<Vec<_>>(), [(0, entity(1)), (edict, entity(10))]);
+        // The slots in between are vacant, and still allocated lowest-first.
+        assert_eq!(table.vacant_slot(MAX), Some(2));
+        assert!(table.take_recycled().next().is_none());
     }
 }

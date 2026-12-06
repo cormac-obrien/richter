@@ -2,7 +2,7 @@ use std::{marker::PhantomData, ops::ControlFlow};
 
 use bevy::{asset::LoadState, prelude::*};
 use bevy_mod_commands::{
-    AliasInfo, Cmd, CmdRegistry, CommandIncomplete, ExecResult, PendingCommands,
+    AliasInfo, CName, Cmd, CmdRegistry, CommandIncomplete, ExecResult, PendingCommands,
     RegisterCmdExt as _,
 };
 use clap::Parser;
@@ -22,12 +22,10 @@ use super::{
 
 pub fn register_commands(client: &mut EntityWorldMut) {
     // Commands the client doesn't know are the server's.
-    client.on_unhandled(
-        |In((caller, cmd)): In<(Entity, Cmd<'static>)>, mut forward: ForwardCmds| {
-            forward.forward(caller, cmd);
-            ExecResult::default()
-        },
-    );
+    client.on_unhandled(|In((caller, cmd)): In<(Entity, Cmd)>, mut forward: ForwardCmds| {
+        forward.forward(caller, cmd);
+        ExecResult::default()
+    });
 
     super::saves::register_commands(client);
     super::screenshot::register_commands(client);
@@ -122,6 +120,29 @@ pub fn register_commands(client: &mut EntityWorldMut) {
                         unreachable!("Game focus is invalid when we are disconnected")
                     }
                 }
+            }
+            ExecResult::default()
+        },
+    );
+
+    #[derive(Parser)]
+    #[command(name = "menu_main", about = "Open the main menu")]
+    struct MenuMain;
+
+    client.command(
+        |In((_, MenuMain)): In<(Entity, MenuMain)>,
+         focus: Res<State<InputFocus>>,
+         mut next_focus: ResMut<NextState<InputFocus>>,
+         mut next_page: ResMut<NextState<super::menu::MenuPage>>,
+         menu: Option<ResMut<super::menu::Menu>>| {
+            if *focus.get() == InputFocus::Menu {
+                // Entering the menu resets it, so only reset it here if it's already open.
+                if let Some(mut menu) = menu {
+                    menu.reset();
+                }
+                next_page.set(super::menu::MenuPage::Main);
+            } else {
+                next_focus.set(InputFocus::Menu);
             }
             ExecResult::default()
         },
@@ -383,6 +404,7 @@ pub fn register_commands(client: &mut EntityWorldMut) {
                 .all_names()
                 .skip_while(|item| !item.starts_with(&pattern))
                 .take_while(|item| item.starts_with(&pattern))
+                .map(CName::as_str)
                 .collect::<Vec<_>>()
                 .join("\n");
 
@@ -440,7 +462,7 @@ pub fn register_commands(client: &mut EntityWorldMut) {
                 match Cmd::parse_many(&script_file.text) {
                     Ok(commands) => {
                         for cmd in commands.into_iter().rev() {
-                            pending_commands.push_front(cmd.into_owned());
+                            pending_commands.push_front(cmd);
                         }
                     }
                     Err(e) => {
@@ -546,8 +568,8 @@ pub fn register_commands(client: &mut EntityWorldMut) {
             };
 
             let names = match arg_name {
-                Some(name) => vec![name],
-                None => registry.all_names().map(ToString::to_string).collect(),
+                Some(name) => vec![CName::from(name)],
+                None => registry.all_names().cloned().collect(),
             };
 
             let mut out = String::new();
@@ -589,7 +611,7 @@ pub fn register_commands(client: &mut EntityWorldMut) {
             }
 
             if !remote.is_empty() {
-                let cmd = Cmd("reset".into(), remote.into_boxed_slice());
+                let cmd = Cmd("reset".into(), remote.into_iter().map(CName::from).collect());
                 forward.forward(caller, cmd);
             }
         },
