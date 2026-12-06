@@ -1855,10 +1855,8 @@ mod systems {
 
                     ServerCmd::FastUpdate(ent_update) => ctx.fast_update(ent_update),
                     ServerCmd::SpawnBaseline { ent_id, state } => ctx.spawn_baseline(ent_id, state),
-                    // TODO: Render the static entity's frame, skin and FitzQuake's alpha.
-                    ServerCmd::SpawnStatic { state } => {
-                        ctx.spawn_static(state.model_id, state.origin, state.angles)
-                    }
+                    // TODO: Render FitzQuake's alpha for static entities.
+                    ServerCmd::SpawnStatic { state } => ctx.spawn_static(state),
                     ServerCmd::SetAngle { angles } => ctx.set_angle(angles),
                     ServerCmd::SetView { ent_id } => ctx.set_view(ent_id),
                     ServerCmd::SignOnStage { stage } => {

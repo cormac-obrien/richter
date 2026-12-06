@@ -2,6 +2,7 @@
 //! [`execute_server_msg`](super::systems::frame::execute_server_msg).
 
 use bevy::ecs::{entity_disabling::Disabled, system::SystemParam};
+use bevy_mod_mdl::MdlSettings;
 use seismon_utils::QString;
 
 use crate::client::{
@@ -300,23 +301,28 @@ impl ServerMsgCtx<'_, '_> {
         }
     }
 
-    pub fn spawn_static(&mut self, model_id: u32, origin: Vec3, angles: Vec3) {
+    pub fn spawn_static(&mut self, static_state: EntityState) {
         let Some(state) = self.conn.client_state.as_mut() else {
             return;
         };
+
+        let EntityState { origin, angles, model_id, frame_id, skin_id, .. } = static_state;
 
         let mut ent = self.commands.spawn((
             // Same conversion as dynamic entities: `angles` is a Quake pitch/yaw/roll vector in
             // degrees.
             Transform::from_translation(origin)
                 .with_rotation(QAngles::from(angles.to_array()).into()),
-            // TODO: Handle the other fields
+            // TODO: Handle alpha, colormap, effects and scale.
             Visibility::Inherited,
             ChildOf(state.worldspawn),
         ));
 
         if let Some(model) = state.loaded_model(model_id as usize) {
-            ent.insert(WorldAssetRoot(model.clone()));
+            ent.insert((
+                WorldAssetRoot(model.clone()),
+                MdlSettings { frame: frame_id, skin: skin_id },
+            ));
         }
     }
 
