@@ -432,7 +432,10 @@ where
             .add_systems(Startup, self::loading_screen::init_loading_screen)
             .add_systems(
                 Last,
-                self::loading_screen::update_loading_screen_visible
+                (
+                    self::loading_screen::update_loading_screen_visible,
+                    self::loading_screen::update_disconnected_camera,
+                )
                     .run_if(state_changed::<ClientGameState>),
             )
             .add_systems(

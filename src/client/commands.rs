@@ -128,6 +128,29 @@ pub fn register_commands(client: &mut EntityWorldMut) {
     );
 
     #[derive(Parser)]
+    #[command(name = "menu_main", about = "Open the main menu")]
+    struct MenuMain;
+
+    client.command(
+        |In((_, MenuMain)): In<(Entity, MenuMain)>,
+         focus: Res<State<InputFocus>>,
+         mut next_focus: ResMut<NextState<InputFocus>>,
+         mut next_page: ResMut<NextState<super::menu::MenuPage>>,
+         menu: Option<ResMut<super::menu::Menu>>| {
+            if *focus.get() == InputFocus::Menu {
+                // Entering the menu resets it, so only reset it here if it's already open.
+                if let Some(mut menu) = menu {
+                    menu.reset();
+                }
+                next_page.set(super::menu::MenuPage::Main);
+            } else {
+                next_focus.set(InputFocus::Menu);
+            }
+            ExecResult::default()
+        },
+    );
+
+    #[derive(Parser)]
     #[command(name = "connect", about = "Connect to a remote server")]
     struct Connect {
         remote: String,
