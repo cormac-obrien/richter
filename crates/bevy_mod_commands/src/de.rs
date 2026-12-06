@@ -1,6 +1,6 @@
 //! Deserializing cvar values, which are stored as plain strings like in Quake.
 
-use std::str::FromStr;
+use std::{borrow::Cow, str::FromStr};
 
 use serde::de::{self, Error as _, IntoDeserializer, Unexpected, Visitor};
 
@@ -10,30 +10,47 @@ use crate::ConsoleError;
 ///
 /// Numbers, `bool`s (`0`/`1` or `true`/`false`), strings, unit enum variants and options (where
 /// the empty string is `None`) are supported. Compound types like sequences and structs are not.
-#[derive(Clone, Copy, Debug)]
+///
+/// The value is usually borrowed, but computed cvars (see [`Cvar::computed`](crate::Cvar::computed))
+/// have owned values, which can't be deserialized as borrowed strings.
+#[derive(Clone, Debug)]
 pub struct CvarValueDeserializer<'a> {
-    value: &'a str,
+    value: Cow<'a, str>,
     /// The name of the cvar, if known, for error messages.
     name: Option<&'a str>,
 }
 
 impl<'a> CvarValueDeserializer<'a> {
-    pub fn new(value: &'a str) -> Self {
-        Self { value, name: None }
+    pub fn new(value: impl Into<Cow<'a, str>>) -> Self {
+        Self { value: value.into(), name: None }
     }
 
     /// A deserializer whose errors name the cvar `name`.
-    pub fn named(name: &'a str, value: &'a str) -> Self {
-        Self { value, name: Some(name) }
+    pub fn named(name: &'a str, value: impl Into<Cow<'a, str>>) -> Self {
+        Self { value: value.into(), name: Some(name) }
+    }
+
+    fn visit_str<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, ConsoleError> {
+        match self.value {
+            Cow::Borrowed(value) => visitor.visit_borrowed_str(value),
+            Cow::Owned(value) => visitor.visit_string(value),
+        }
+    }
+
+    fn visit_bytes<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, ConsoleError> {
+        match self.value {
+            Cow::Borrowed(value) => visitor.visit_borrowed_bytes(value.as_bytes()),
+            Cow::Owned(value) => visitor.visit_byte_buf(value.into_bytes()),
+        }
     }
 
     fn invalid(&self, expected: &'static str) -> ConsoleError {
         match self.name {
             Some(name) => ConsoleError::CvarParseFailed {
                 name: name.to_owned().into(),
-                value: self.value.to_owned().into(),
+                value: self.value.clone().into_owned().into(),
             },
-            None => ConsoleError::invalid_value(Unexpected::Str(self.value), &expected),
+            None => ConsoleError::invalid_value(Unexpected::Str(&self.value), &expected),
         }
     }
 
@@ -86,7 +103,7 @@ impl<'a> de::Deserializer<'a> for CvarValueDeserializer<'a> {
         } else if let Ok(float) = trimmed.parse::<f64>() {
             visitor.visit_f64(float)
         } else {
-            visitor.visit_borrowed_str(self.value)
+            self.visit_str(visitor)
         }
     }
 
@@ -115,23 +132,23 @@ impl<'a> de::Deserializer<'a> for CvarValueDeserializer<'a> {
     }
 
     fn deserialize_str<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        visitor.visit_borrowed_str(self.value)
+        self.visit_str(visitor)
     }
 
     fn deserialize_string<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        visitor.visit_borrowed_str(self.value)
+        self.visit_str(visitor)
     }
 
     fn deserialize_identifier<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        visitor.visit_borrowed_str(self.value)
+        self.visit_str(visitor)
     }
 
     fn deserialize_bytes<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        visitor.visit_borrowed_bytes(self.value.as_bytes())
+        self.visit_bytes(visitor)
     }
 
     fn deserialize_byte_buf<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        visitor.visit_borrowed_bytes(self.value.as_bytes())
+        self.visit_bytes(visitor)
     }
 
     fn deserialize_option<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, Self::Error> {
@@ -164,7 +181,12 @@ impl<'a> de::Deserializer<'a> for CvarValueDeserializer<'a> {
         _variants: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
-        visitor.visit_enum(de::value::BorrowedStrDeserializer::new(self.value))
+        match self.value {
+            Cow::Borrowed(value) => {
+                visitor.visit_enum(de::value::BorrowedStrDeserializer::new(value))
+            }
+            Cow::Owned(value) => visitor.visit_enum(de::value::StringDeserializer::new(value)),
+        }
     }
 
     fn deserialize_seq<V: Visitor<'a>>(self, _visitor: V) -> Result<V::Value, Self::Error> {

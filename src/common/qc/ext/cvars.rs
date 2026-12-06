@@ -108,9 +108,9 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
     .register("cvar_string", |name: S| {
         with_vm_ctx(|ctx| {
             let registry = ctx.registry()?;
-            Ok(match registry.get_cvar(lossy(&name)) {
-                Some(cvar) => qc_string(cvar.value().to_string()),
-                None => V(QcString::from("")),
+            Ok(match registry.cvar_value(lossy(&name)) {
+                Ok(value) => qc_string(value.to_string()),
+                Err(_) => V(QcString::from("")),
             })
         })
     })

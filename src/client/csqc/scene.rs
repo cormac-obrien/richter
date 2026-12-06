@@ -94,7 +94,7 @@ pub struct CsqcView {
     pub draw_engine_sbar: bool,
     /// `VF_DRAWCROSSHAIR`.
     pub draw_crosshair: bool,
-    /// The size of a virtual pixel in UI (logical) pixels: `scr_sbarscale` (see
+    /// The size of a virtual pixel in UI (logical) pixels: the status bar's scale (see
     /// [`ui_scale`]). CSQC can't change this.
     pub ui_scale: f32,
     /// `VF_PERSPECTIVE`: a perspective projection, or an orthographic one whose size is the field
@@ -238,13 +238,16 @@ impl CsqcScene {
 }
 
 /// The size of a virtual (Quake) pixel, as CSQC draws in, in UI (logical) pixels. Like
-/// QuakeSpasm-Spiked, this is `scr_sbarscale`, so CSQC's status bar is scaled like the engine's.
+/// QuakeSpasm-Spiked, this is the status bar's scale (`scr_logical_sbarscale`, which is
+/// `scr_sbarscale` in logical pixels), so CSQC's status bar is scaled like the engine's.
 pub fn ui_scale(world: &mut World) -> f32 {
-    let sbar_scale = super::client_registry(world)
-        .and_then(|r| r.read_cvar::<f32>("scr_sbarscale").ok())
+    let logical_scale = super::client_registry(world)
+        .and_then(|r| r.read_cvar::<f32>("scr_logical_sbarscale").ok())
         .unwrap_or(UI_SCALE);
-    let width = primary_window(world).map_or(320., |window| window.width());
-    crate::client::ui::sbar_scale(sbar_scale, width)
+    match primary_window(world) {
+        Some(window) => crate::client::ui::sbar_scale(logical_scale, &window),
+        None => logical_scale,
+    }
 }
 
 /// The size of the screen in virtual (Quake) pixels, as passed to CSQC.

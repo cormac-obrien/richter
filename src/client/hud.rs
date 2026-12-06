@@ -770,7 +770,7 @@ struct PickingUp;
 #[derive(Deserialize, Clone, Copy, Debug)]
 struct HudVars {
     viewsize: f32,
-    scr_sbarscale: f32,
+    scr_logical_sbarscale: f32,
     scr_sbaralpha: f32,
     cl_drawhud: f32,
     crosshair: f32,
@@ -1046,7 +1046,7 @@ mod systems {
         let (Ok(vars), Ok(window)) = (vars.read(registry), windows.single()) else {
             return;
         };
-        let scale = sbar_scale(vars.scr_sbarscale, window.width());
+        let scale = sbar_scale(vars.scr_logical_sbarscale, window);
         for hud in &hud_owners {
             if let Ok((mut node, mut transform)) = roots.get_mut(hud.0) {
                 scale_full_screen_node(&mut node, &mut transform, scale);

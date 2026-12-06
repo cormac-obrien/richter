@@ -112,7 +112,7 @@ fn toggle_value(state: bool) -> CvarValue {
 }
 
 fn read_toggle(registry: &Registry, cvar: &str) -> Option<bool> {
-    registry.get_cvar(cvar)?.value().read().ok()
+    registry.read_cvar(cvar).ok()
 }
 
 // TODO: add wrapping configuration to enums
@@ -177,9 +177,9 @@ impl Enum {
 
     /// The index of the item matching the current value of the cvar, if any.
     pub fn read(&self, registry: &Registry) -> Option<usize> {
-        let value = registry.get_cvar(&self.cvar)?.value();
+        let value = registry.cvar_value(&self.cvar).ok()?;
 
-        self.items.iter().position(|item| item.value == *value)
+        self.items.iter().position(|item| item.value == value)
     }
 
     /// The name of the item matching the current value of the cvar, falling back to the

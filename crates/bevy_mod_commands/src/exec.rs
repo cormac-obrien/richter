@@ -413,6 +413,28 @@ fn execute_queue(
                 break match registry.get_mut_untracked(&*name) {
                     Some(CommandImpl { kind, .. }) => {
                         match (trigger, kind) {
+                            // Computed cvars are read and set through their accessors.
+                            (
+                                None,
+                                CmdKind::Cvar {
+                                    cvar: crate::Cvar { accessors: Some(_), .. }, ..
+                                },
+                            ) => match args.split_first() {
+                                None => match registry.cvar_value(&*name) {
+                                    Ok(value) => {
+                                        Cow::from(format!("\"{name}\" is \"{value}\"")).into()
+                                    }
+                                    Err(e) => Cow::from(e.to_string()).into(),
+                                },
+                                Some((new_value, [])) => {
+                                    let new_value = CvarValue::from(new_value.clone());
+                                    match registry.set_cvar_raw(&*name, new_value) {
+                                        Ok(_) => continue 'execute,
+                                        Err(e) => Cow::from(e.to_string()).into(),
+                                    }
+                                }
+                                Some(_) => Cow::from("Too many arguments, expected 1").into(),
+                            },
                             (None, CmdKind::Cvar { cvar, on_set }) => match args.split_first() {
                                 None => Cow::from(format!("\"{}\" is \"{}\"", name, cvar.value()))
                                     .into(),

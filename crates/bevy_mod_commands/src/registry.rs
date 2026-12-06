@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{borrow::Cow, collections::BTreeSet};
 
 use bevy_ecs::{
     component::Component,
@@ -305,6 +305,11 @@ impl Registry {
             .get_cvar_mut(name.as_ref())
             .ok_or_else(|| ConsoleError::NoSuchCvar { name: name.as_ref().to_owned().into() })?;
 
+        // Computed cvars have no value of their own to reset.
+        if let Some(accessors) = cvar.accessors {
+            return (accessors.get)(self);
+        }
+
         let to_insert = if let Some(sys) = on_set {
             if cvar.value.is_some() { Some((EqHack(sys), cvar.default.clone())) } else { None }
         } else {
@@ -347,6 +352,12 @@ impl Registry {
             .get_cvar_mut(name.as_ref())
             .ok_or_else(|| ConsoleError::NoSuchCvar { name: name.as_ref().to_owned().into() })?;
 
+        if let Some(accessors) = cvar.accessors {
+            let old = (accessors.get)(self)?;
+            (accessors.set)(self, value)?;
+            return Ok(old);
+        }
+
         let changed = cvar.value() != &value;
         let to_insert = on_set.filter(|_| changed).map(|sys| (EqHack(sys), value.clone()));
 
@@ -377,15 +388,36 @@ impl Registry {
         name: impl AsRef<str>,
     ) -> Result<V, ConsoleError> {
         let name = name.as_ref();
+        let value = self.cvar_value_cow(name)?;
+        let failed = |value: &str| ConsoleError::CvarParseFailed {
+            name: name.to_owned().into(),
+            value: CvarValue::new(value.to_owned()),
+        };
+        match value {
+            Cow::Borrowed(value) => V::deserialize(CvarValueDeserializer::new(value.as_str()))
+                .map_err(|_| failed(value.as_str())),
+            Cow::Owned(value) => {
+                let text = value.as_str().to_owned();
+                V::deserialize(CvarValueDeserializer::new(text.clone())).map_err(|_| failed(&text))
+            }
+        }
+    }
+
+    /// The value of the cvar `name`, computing it if it is a computed cvar (see
+    /// [`Cvar::computed`]).
+    pub fn cvar_value(&self, name: impl AsRef<str>) -> Result<CvarValue, ConsoleError> {
+        self.cvar_value_cow(name.as_ref()).map(Cow::into_owned)
+    }
+
+    /// The value of the cvar `name`, borrowed unless it is computed.
+    fn cvar_value_cow(&self, name: &str) -> Result<Cow<'_, CvarValue>, ConsoleError> {
         let cvar = self
             .get_cvar(name)
             .ok_or_else(|| ConsoleError::NoSuchCvar { name: name.to_owned().into() })?;
-        V::deserialize(CvarValueDeserializer::new(cvar.value().as_str())).map_err(|_| {
-            ConsoleError::CvarParseFailed {
-                name: name.to_owned().into(),
-                value: cvar.value().clone(),
-            }
-        })
+        match cvar.accessors {
+            Some(accessors) => (accessors.get)(self).map(Cow::Owned),
+            None => Ok(Cow::Borrowed(cvar.value())),
+        }
     }
 
     /// Deserialize a struct or similar from cvars, where each field is read from the cvar with
@@ -408,16 +440,21 @@ impl Registry {
                 V: Visitor<'de>,
             {
                 // Missing cvars are left out, so that they are reported as missing fields.
-                let cvars = fields.iter().filter_map(|&name| {
-                    self.inner.get_cvar(name).map(|cvar| {
-                        (
-                            StrDeserializer::<ConsoleError>::new(name),
-                            CvarValueDeserializer::named(name, cvar.value().as_str()),
-                        )
-                    })
-                });
+                let mut cvars = Vec::with_capacity(fields.len());
+                for &name in fields {
+                    let value = match self.inner.cvar_value_cow(name) {
+                        Ok(Cow::Borrowed(value)) => Cow::Borrowed(value.as_str()),
+                        Ok(Cow::Owned(value)) => Cow::Owned(value.as_str().to_owned()),
+                        Err(ConsoleError::NoSuchCvar { .. }) => continue,
+                        Err(e) => return Err(e),
+                    };
+                    cvars.push((
+                        StrDeserializer::<ConsoleError>::new(name),
+                        CvarValueDeserializer::named(name, value),
+                    ));
+                }
 
-                visitor.visit_map(MapDeserializer::new(cvars))
+                visitor.visit_map(MapDeserializer::new(cvars.into_iter()))
             }
 
             fn deserialize_any<V>(self, _: V) -> Result<V::Value, Self::Error>

@@ -184,9 +184,22 @@ pub fn register_cvars(client: &mut EntityWorldMut) {
     client.cvar("con_showfps", "0", "if 1, show the frames per second in the top-right corner");
     client.cvar("scr_centertime", "2", "sets the duration that center text remains on the screen");
     client.cvar(
-        "scr_sbarscale",
+        "vid_scalefactor",
+        "1",
+        "the number of physical pixels per logical pixel on the current monitor (set by the engine)",
+    );
+    client.cvar(
+        "scr_logical_sbarscale",
         Cvar::new(crate::client::ui::UI_SCALE.to_string()).archive(),
-        "the scale of the status bar, in screen pixels per Quake pixel",
+        "the scale of the status bar, in logical pixels per Quake pixel",
+    );
+    client.cvar(
+        "scr_sbarscale",
+        Cvar::computed(crate::client::ui::SBAR_SCALE_ACCESSORS),
+        concat!(
+            "the scale of the status bar, in physical pixels per Quake pixel (as in QuakeSpasm). ",
+            "Setting it sets scr_logical_sbarscale for the current monitor",
+        ),
     );
     client.cvar(
         "scr_sbaralpha",
