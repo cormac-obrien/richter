@@ -33,7 +33,7 @@ use bevy::{
     time::{Real, Time},
     ui::{
         BackgroundColor, Display, GlobalZIndex, JustifyContent, Node, PositionType, UiRect, Val,
-        widget::ImageNode,
+        widget::{ImageNode, NodeImageMode},
     },
 };
 use bevy_mod_commands::Registry;
@@ -303,7 +303,10 @@ mod systems {
                     Name::new("menu background"),
                     MenuBackground,
                     fill_node(Display::None),
-                    ui_image(gfx.conback.clone()),
+                    ImageNode {
+                        image_mode: NodeImageMode::Stretch,
+                        ..ui_image(gfx.conback.clone())
+                    },
                 ),
                 (
                     Name::new("menu fade"),
