@@ -254,7 +254,7 @@ pub fn csqc_input_events(world: &mut World) {
         if motion != Vec2::ZERO
             && let Some(position) = position
         {
-            let position = position / crate::client::ui::UI_SCALE;
+            let position = position / super::scene::ui_scale(world);
             if input_event(world, input_event::MOUSE_ABS, position.x, position.y) {
                 world.resource_mut::<ConsumedInput>().mouse_motion = true;
             }

@@ -637,6 +637,7 @@ impl Plugin for CsqcPlugin {
                 )
                     .chain()
                     .after(crate::client::view::apply_view_effects)
+                    .before(crate::client::view::apply_refdef)
                     .before(bevy::transform::TransformSystems::Propagate)
                     .before(crate::client::text::systems::update_atlas_text),
             );

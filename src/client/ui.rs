@@ -14,7 +14,10 @@ use bevy::{
         world::Mut,
     },
     image::Image,
-    ui::{Display, JustifyContent, Node, PositionType, UiRect, Val, widget::ImageNode},
+    math::Vec2,
+    ui::{
+        Display, JustifyContent, Node, PositionType, UiRect, UiTransform, Val, widget::ImageNode,
+    },
 };
 use seismon_utils::write_if_neq;
 
@@ -22,6 +25,28 @@ use crate::client::text::{AtlasText, Conchars};
 
 /// The scale applied to Quake-pixel coordinates when converting them to UI pixels.
 pub const UI_SCALE: f32 = 1.8;
+
+/// The scale of the status bar (the HUD, or what CSQC draws) for an `scr_sbarscale` of
+/// `sbar_scale` and a window `window_width` wide, in UI pixels per Quake pixel (like
+/// [`UI_SCALE`]). As in QuakeSpasm, it is at least 1, and at most what makes the screen 320 Quake
+/// pixels wide.
+pub fn sbar_scale(sbar_scale: f32, window_width: f32) -> f32 {
+    sbar_scale.clamp(1., (window_width / 320.).max(1.))
+}
+
+/// Scales a full-screen node, whose descendants are laid out with [`px`] (at [`UI_SCALE`]), so
+/// that they are drawn at `scale` UI pixels per Quake pixel instead: the node is shrunk by the
+/// ratio, centred, and scaled back up about its centre, so that it still fills the screen.
+pub fn scale_full_screen_node(node: &mut Mut<Node>, transform: &mut Mut<UiTransform>, scale: f32) {
+    let ratio = scale / UI_SCALE;
+    let size = 100. / ratio;
+    let margin = (100. - size) / 2.;
+    write_if_neq!(node.width, Val::Percent(size));
+    write_if_neq!(node.height, Val::Percent(size));
+    write_if_neq!(node.left, Val::Percent(margin));
+    write_if_neq!(node.top, Val::Percent(margin));
+    write_if_neq!(transform.scale, Vec2::splat(ratio));
+}
 
 /// The width and height of a conchars glyph.
 pub const GLYPH_SIZE: f32 = 8.;

@@ -173,11 +173,13 @@ impl ServerMsgCtx<'_, '_> {
             return;
         };
 
+        // The world cameras are positioned by the view's `RefDef` (see `view::apply_refdef`),
+        // which is relative to the worldspawn, so they don't follow the view entity's rotation.
         world_camera_entity
             .clone_and_spawn_with_opt_out(|builder| {
                 builder.deny::<Template>();
             })
-            .insert((ViewFor(view_entity), ChildOf(view_entity)))
+            .insert((ViewFor(view_entity), ChildOf(worldspawn)))
             .queue(view::capture_view_base);
 
         // Renders the same view as the world camera for screenshots.
@@ -185,7 +187,7 @@ impl ServerMsgCtx<'_, '_> {
             .clone_and_spawn_with_opt_out(|builder| {
                 builder.deny::<Template>();
             })
-            .insert((ViewFor(view_entity), ChildOf(view_entity)))
+            .insert((ViewFor(view_entity), ChildOf(worldspawn)))
             .queue(view::capture_view_base)
             .queue(screenshot::make_screenshot_camera)
             .id();

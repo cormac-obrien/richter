@@ -510,7 +510,8 @@ where
             )
             .add_systems(
                 PostUpdate,
-                view::apply_view_effects
+                (view::apply_view_effects, view::apply_refdef)
+                    .chain()
                     .after(systems::apply_local_view_angles)
                     .before(TransformSystems::Propagate),
             )

@@ -51,7 +51,10 @@ use crate::{
         },
         state::PlayerState,
         text::{AtlasText, Conchars},
-        ui::{GLYPH_SIZE, abs_node, abs_rect, fill_node, px, ui_image, ui_text},
+        ui::{
+            GLYPH_SIZE, abs_node, abs_rect, fill_node, px, sbar_scale, scale_full_screen_node,
+            ui_image, ui_text,
+        },
     },
     common::net::ItemFlags,
 };
@@ -84,6 +87,7 @@ impl Plugin for HudPlugin {
                         systems::update_current_ammo,
                         systems::update_items,
                         systems::update_layout,
+                        systems::update_scale,
                         systems::update_scoreboard,
                         systems::update_overlay,
                     ),
@@ -766,6 +770,8 @@ struct PickingUp;
 #[derive(Deserialize, Clone, Copy, Debug)]
 struct HudVars {
     viewsize: f32,
+    scr_sbarscale: f32,
+    scr_sbaralpha: f32,
     cl_drawhud: f32,
     crosshair: f32,
     cl_crossx: f32,
@@ -1029,6 +1035,25 @@ mod systems {
         }
     }
 
+    /// Scales the HUD by `scr_sbarscale`.
+    pub fn update_scale(
+        hud_owners: Query<&HasHud>,
+        client: Single<(&Registry, &CvarCache<HudVars>), With<ClientRoot>>,
+        windows: Query<&bevy::window::Window, With<bevy::window::PrimaryWindow>>,
+        mut roots: Query<(&mut Node, &mut bevy::ui::UiTransform)>,
+    ) {
+        let (registry, vars) = *client;
+        let (Ok(vars), Ok(window)) = (vars.read(registry), windows.single()) else {
+            return;
+        };
+        let scale = sbar_scale(vars.scr_sbarscale, window.width());
+        for hud in &hud_owners {
+            if let Ok((mut node, mut transform)) = roots.get_mut(hud.0) {
+                scale_full_screen_node(&mut node, &mut transform, scale);
+            }
+        }
+    }
+
     #[expect(clippy::too_many_arguments)]
     pub fn update_layout(
         hud_owners: Query<(&HasHud, &Health)>,
@@ -1082,6 +1107,18 @@ mod systems {
             {
                 let image = if scoreboard { gfx.scorebar.clone() } else { gfx.sbar.clone() };
                 write_if_neq!(background.image, image);
+                write_if_neq!(
+                    background.color,
+                    bevy::color::Color::srgba(1., 1., 1., vars.scr_sbaralpha)
+                );
+            }
+            if let Some(mut background) =
+                element(&inventory_bars, hud).and_then(|e| images.get_mut(e).ok())
+            {
+                write_if_neq!(
+                    background.color,
+                    bevy::color::Color::srgba(1., 1., 1., vars.scr_sbaralpha)
+                );
             }
 
             if let Some(mut crosshair) =

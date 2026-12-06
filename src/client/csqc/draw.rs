@@ -16,7 +16,7 @@ use seismon_utils::QString;
 
 use crate::client::{
     text::Conchars,
-    ui::{abs_rect, px, ui_image, ui_text},
+    ui::{abs_rect, px, scale_full_screen_node, ui_image, ui_text},
 };
 
 /// A 2D drawing operation, in the order that CSQC made it.
@@ -244,11 +244,15 @@ pub fn init_csqc_hud(mut commands: Commands) {
 pub fn render_csqc_2d(
     mut commands: Commands,
     draw_list: Res<CsqcDrawList>,
-    root: Single<Entity, With<CsqcHudRoot>>,
+    scene: Res<super::scene::CsqcScene>,
+    root: Single<(Entity, &mut Node, &mut UiTransform), With<CsqcHudRoot>>,
     conchars: Res<Conchars>,
     images: Res<Assets<Image>>,
 ) {
-    let root = *root;
+    let (root, mut node, mut transform) = root.into_inner();
+    // CSQC draws in virtual pixels of `scr_sbarscale` UI pixels, and the nodes below are laid out
+    // at `UI_SCALE`.
+    scale_full_screen_node(&mut node, &mut transform, scene.view.ui_scale);
     commands.entity(root).despawn_children();
 
     // The parent that drawing currently goes to: the root, or a clipping node.

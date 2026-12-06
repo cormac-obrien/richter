@@ -183,4 +183,14 @@ pub fn register_cvars(client: &mut EntityWorldMut) {
     client.cvar("con_scrollback", "1024", "the number of lines of console output to keep");
     client.cvar("con_showfps", "0", "if 1, show the frames per second in the top-right corner");
     client.cvar("scr_centertime", "2", "sets the duration that center text remains on the screen");
+    client.cvar(
+        "scr_sbarscale",
+        Cvar::new(crate::client::ui::UI_SCALE.to_string()).archive(),
+        "the scale of the status bar, in screen pixels per Quake pixel",
+    );
+    client.cvar(
+        "scr_sbaralpha",
+        Cvar::new("0.75").archive(),
+        "the opacity of the status bar's background",
+    );
 }

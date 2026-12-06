@@ -9,15 +9,20 @@
 use bevy::{
     camera::{ScalingMode, Viewport},
     prelude::*,
-    transform::helper::TransformHelper,
     window::PrimaryWindow,
 };
 use bevy_seedling::spatial::SpatialListener3D;
-use seismon_utils::QAngles;
+use seismon_utils::{QAngles, write_if_neq};
 
 use super::{Csqc, CsqcMode};
 use crate::{
-    client::{Connection, state::ViewModel, systems::frame::ViewFor, ui::UI_SCALE, view::ViewBase},
+    client::{
+        Connection,
+        state::ViewModel,
+        systems::frame::ViewFor,
+        ui::UI_SCALE,
+        view::{RefDef, ViewBase},
+    },
     server::math::{AngleVectors, angle_vectors},
 };
 
@@ -89,6 +94,9 @@ pub struct CsqcView {
     pub draw_engine_sbar: bool,
     /// `VF_DRAWCROSSHAIR`.
     pub draw_crosshair: bool,
+    /// The size of a virtual pixel in UI (logical) pixels: `scr_sbarscale` (see
+    /// [`ui_scale`]). CSQC can't change this.
+    pub ui_scale: f32,
     /// `VF_PERSPECTIVE`: a perspective projection, or an orthographic one whose size is the field
     /// of view.
     pub perspective: bool,
@@ -110,6 +118,7 @@ impl Default for CsqcView {
             // CSQC draws its own status bar and crosshair.
             draw_engine_sbar: false,
             draw_crosshair: false,
+            ui_scale: UI_SCALE,
             perspective: true,
         }
     }
@@ -228,9 +237,20 @@ impl CsqcScene {
     }
 }
 
+/// The size of a virtual (Quake) pixel, as CSQC draws in, in UI (logical) pixels. Like
+/// QuakeSpasm-Spiked, this is `scr_sbarscale`, so CSQC's status bar is scaled like the engine's.
+pub fn ui_scale(world: &mut World) -> f32 {
+    let sbar_scale = super::client_registry(world)
+        .and_then(|r| r.read_cvar::<f32>("scr_sbarscale").ok())
+        .unwrap_or(UI_SCALE);
+    let width = primary_window(world).map_or(320., |window| window.width());
+    crate::client::ui::sbar_scale(sbar_scale, width)
+}
+
 /// The size of the screen in virtual (Quake) pixels, as passed to CSQC.
 pub fn virtual_screen_size(world: &mut World) -> Vec2 {
-    primary_window(world).map(|window| window.size() / UI_SCALE).unwrap_or(Vec2::new(320., 200.))
+    let scale = ui_scale(world);
+    primary_window(world).map(|window| window.size() / scale).unwrap_or(Vec2::new(320., 200.))
 }
 
 /// The size of the screen in physical pixels.
@@ -242,33 +262,39 @@ fn primary_window(world: &mut World) -> Option<Window> {
     world.query_filtered::<&Window, With<PrimaryWindow>>().iter(world).next().cloned()
 }
 
-/// The engine's view this frame: where its world camera is, from where the player is looking,
-/// with the whole screen and the `fov` cvar. This is what `clearscene` resets the view to.
+/// The entity that the client views the world from (set by the server with `SetView`).
+fn view_entity(world: &World) -> Option<Entity> {
+    let state = world.get_resource::<Connection>()?.client_state()?;
+    state.view.and_then(|id| state.server_entity_to_client_entity.get(&id)).copied()
+}
+
+/// The engine's view this frame (its [`RefDef`], including view bob, roll and kick), with the
+/// whole screen and the `fov` cvar. This is what `clearscene` resets the view to, as in FTEQW.
 pub fn default_view(world: &mut World) -> CsqcView {
     let size = virtual_screen_size(world);
     let default_fov =
         super::client_registry(world).and_then(|r| r.read_cvar::<f32>("fov").ok()).unwrap_or(90.);
 
-    let look_angles = world
-        .get_resource::<Connection>()
-        .and_then(Connection::client_state)
-        .map(|state| state.look_angles)
-        .unwrap_or_default();
-    let mut eye = (Vec3::ZERO, Vec3::new(look_angles.pitch_deg, look_angles.yaw_deg, 0.));
-    let mut state = bevy::ecs::system::SystemState::<(
-        TransformHelper,
-        Query<(Entity, &ViewBase), (With<Camera3d>, With<ViewFor>)>,
-    )>::new(world);
-    if let Ok((helper, cameras)) = state.get(world)
-        && let Some((camera, base)) = cameras.iter().next()
-        && let Ok(global) = helper.compute_global_transform(camera)
-    {
-        // The camera is rotated by its base rotation relative to the view.
-        let angles = QAngles::from(global.rotation() * base.0.rotation.inverse());
-        eye = (global.translation(), Vec3::new(angles.pitch_deg, angles.yaw_deg, angles.roll_deg));
-    }
+    let refdef = view_entity(world).and_then(|view| world.get::<RefDef>(view)).copied();
+    let RefDef { origin, angles } = refdef.unwrap_or_else(|| {
+        // Before the engine has worked out the view, look where the player is looking.
+        let angles = world
+            .get_resource::<Connection>()
+            .and_then(Connection::client_state)
+            .map(|state| state.look_angles)
+            .unwrap_or_default();
+        RefDef { origin: Vec3::ZERO, angles }
+    });
 
-    CsqcView { origin: eye.0, angles: eye.1, default_fov, size, ..default() }
+    let ui_scale = ui_scale(world);
+    CsqcView {
+        origin,
+        angles: Vec3::from(angles.to_array()),
+        default_fov,
+        size,
+        ui_scale,
+        ..default()
+    }
 }
 
 /// A world camera that has been turned off because full CSQC didn't render the scene.
@@ -284,34 +310,28 @@ pub struct CsqcViewCamera(pub Projection);
 type WorldCameras<'w, 's> = Query<
     'w,
     's,
-    (
-        Entity,
-        &'static mut Camera,
-        &'static mut Transform,
-        &'static mut Projection,
-        &'static ChildOf,
-    ),
-    (With<Camera3d>, With<ViewFor>, With<ViewBase>),
+    (Entity, &'static mut Camera, &'static mut Projection, &'static ViewFor),
+    (With<Camera3d>, With<ViewBase>),
 >;
 
 /// Applies [`CsqcScene`] to the world cameras for full CSQC: the world is only drawn if CSQC
-/// called `renderscene`, from the view that it set up.
+/// called `renderscene`, from the view that it set up. The view replaces the engine's [`RefDef`],
+/// which positions the cameras (see [`apply_refdef`](crate::client::view::apply_refdef)).
+#[expect(clippy::too_many_arguments)]
 pub fn apply_csqc_scene(
     mut commands: Commands,
     csqc: Option<Res<Csqc>>,
     scene: Res<CsqcScene>,
     windows: Query<&Window, With<PrimaryWindow>>,
-    // `TransformHelper` reads every `Transform`, so it can't be used at the same time as the
-    // cameras.
-    mut cameras: ParamSet<(TransformHelper, WorldCameras)>,
+    mut cameras: WorldCameras,
+    mut refdefs: Query<&mut RefDef>,
     disabled: Query<Entity, With<CsqcDisabledCamera>>,
     controlled: Query<(Entity, &CsqcViewCamera)>,
 ) {
     let full = csqc.is_some_and(|csqc| csqc.mode == CsqcMode::Full);
     if !full {
         // Turn the cameras back on once CSQC stops drawing the scene. Their transforms are reset
-        // by the engine's view effects each frame.
-        let mut cameras = cameras.p1();
+        // by the engine's view each frame.
         for entity in &disabled {
             if let Ok((_, mut camera, ..)) = cameras.get_mut(entity) {
                 camera.is_active = true;
@@ -319,7 +339,7 @@ pub fn apply_csqc_scene(
             commands.entity(entity).remove::<CsqcDisabledCamera>();
         }
         for (entity, CsqcViewCamera(old_projection)) in &controlled {
-            if let Ok((_, mut camera, _, mut projection, _)) = cameras.get_mut(entity) {
+            if let Ok((_, mut camera, mut projection, _)) = cameras.get_mut(entity) {
                 camera.viewport = None;
                 *projection = old_projection.clone();
             }
@@ -328,25 +348,11 @@ pub fn apply_csqc_scene(
         return;
     }
 
-    // The cameras are children of the view entity, so their transforms are relative to it.
-    let parents = cameras
-        .p1()
-        .iter()
-        .map(|(entity, .., parent)| (entity, parent.parent()))
-        .collect::<Vec<_>>();
-    let parent_transforms = parents
-        .into_iter()
-        .filter_map(|(entity, parent)| {
-            Some((entity, cameras.p0().compute_global_transform(parent).ok()?))
-        })
-        .collect::<Vec<_>>();
-
     let view = &scene.view;
     let active = scene.rendered_this_frame && view.draw_world;
     let viewport = windows.single().ok().and_then(|window| viewport(view, window));
-    let target = GlobalTransform::from(view.camera_transform());
-    let mut cameras = cameras.p1();
-    for (entity, mut camera, mut transform, mut projection, _) in &mut cameras {
+    let refdef = RefDef { origin: view.origin, angles: QAngles::from(view.angles.to_array()) };
+    for (entity, mut camera, mut projection, ViewFor(view_entity)) in &mut cameras {
         if camera.is_active != active {
             camera.is_active = active;
         }
@@ -358,11 +364,8 @@ pub fn apply_csqc_scene(
             commands.entity(entity).insert(CsqcViewCamera(projection.clone()));
         }
 
-        if let Some((_, parent)) = parent_transforms.iter().find(|(e, _)| *e == entity) {
-            let local = target.reparented_to(parent);
-            if *transform != local {
-                *transform = local;
-            }
+        if let Ok(mut view_refdef) = refdefs.get_mut(*view_entity) {
+            write_if_neq!(*view_refdef, refdef);
         }
 
         let rect = |viewport: &Option<Viewport>| {
@@ -378,7 +381,7 @@ pub fn apply_csqc_scene(
 /// The camera viewport for `view`'s rectangle on the screen, or `None` if it's the whole screen.
 fn viewport(view: &CsqcView, window: &Window) -> Option<Viewport> {
     let screen = window.physical_size();
-    let scale = UI_SCALE * window.scale_factor();
+    let scale = view.ui_scale * window.scale_factor();
     let min = (view.min * scale).round().as_uvec2().min(screen);
     let size = (view.size * scale).round().as_uvec2().min(screen - min).max(UVec2::ONE);
     (min != UVec2::ZERO || size != screen).then(|| Viewport {
