@@ -115,7 +115,8 @@ impl Default for CsqcView {
             min_dist: PROJECTION_NEAR,
             max_dist: 0.,
             draw_world: true,
-            // CSQC draws its own status bar and crosshair.
+            // CSQC draws its own status bar, and the engine only draws the crosshair if CSQC asks
+            // it to.
             draw_engine_sbar: false,
             draw_crosshair: false,
             ui_scale: UI_SCALE,

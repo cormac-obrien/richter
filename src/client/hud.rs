@@ -45,6 +45,7 @@ use serde::Deserialize;
 use crate::{
     client::{
         ClientRoot, IntermissionKind,
+        csqc::{Csqc, CsqcMode, scene::CsqcScene},
         inventory::{
             ActiveWeaponFor, Ammo, Armor, CurrentAmmo, FaceAnim, Health, InventoryItem, Item,
             Sigil, Weapon,
@@ -87,7 +88,6 @@ impl Plugin for HudPlugin {
                         systems::update_current_ammo,
                         systems::update_items,
                         systems::update_layout,
-                        systems::update_scale,
                         systems::update_scoreboard,
                         systems::update_overlay,
                     ),
@@ -102,6 +102,13 @@ impl Plugin for HudPlugin {
             .add_systems(
                 PostUpdate,
                 systems::hide_hud_for_csqc.run_if(crate::client::csqc::csqc_draws_hud),
+            )
+            .add_systems(
+                PostUpdate,
+                // These apply whether or not CSQC draws the HUD, as the crosshair is still drawn.
+                (systems::update_scale, systems::update_crosshair)
+                    .after(crate::client::csqc::run_csqc_frame)
+                    .before(crate::client::text::systems::update_atlas_text),
             );
     }
 }
@@ -1025,8 +1032,9 @@ mod systems {
         }
     }
 
-    /// Hides the engine's HUD (including the scoreboard and crosshair) while CSQC draws it.
-    /// [`update_layout`] shows it again once CSQC is unloaded.
+    /// Hides the engine's HUD (including the scoreboard) while CSQC draws it. [`update_layout`]
+    /// shows it again once CSQC is unloaded. The crosshair is still shown (see
+    /// [`update_crosshair`]).
     pub fn hide_hud_for_csqc(huds: Query<&HasHud>, mut visibilities: Query<&mut Visibility>) {
         for hud in &huds {
             if let Ok(mut visibility) = visibilities.get_mut(hud.0) {
@@ -1065,7 +1073,6 @@ mod systems {
         sbar_backgrounds: Query<&HudContainers<HudSbarBackground>>,
         status_groups: Query<&HudContainers<HudStatusGroup>>,
         scoreboards: Query<&HudContainers<HudScoreboard>>,
-        crosshairs: Query<&HudContainers<HudCrosshair>>,
         mut nodes: Query<&mut Node, Without<HudNumber>>,
         mut images: Query<&mut ImageNode>,
         mut visibilities: Query<&mut Visibility>,
@@ -1120,24 +1127,52 @@ mod systems {
                     bevy::color::Color::srgba(1., 1., 1., vars.scr_sbaralpha)
                 );
             }
+        }
+    }
 
-            if let Some(mut crosshair) =
-                element(&crosshairs, hud).and_then(|e| nodes.get_mut(e).ok())
-            {
-                let display = if vars.crosshair != 0. && !in_intermission {
-                    Display::Flex
-                } else {
-                    Display::None
-                };
-                let margin = UiRect {
-                    left: px(vars.cl_crossx),
-                    top: px(vars.cl_crossy),
-                    ..Default::default()
-                };
+    /// Shows the crosshair, if the `crosshair` cvar is set and it isn't an intermission. Like
+    /// QuakeSpasm-Spiked and FTEQW, the engine draws the crosshair even when CSQC draws the HUD,
+    /// unless full CSQC rendered the scene without `VF_DRAWCROSSHAIR`.
+    pub fn update_crosshair(
+        hud_owners: Query<&HasHud>,
+        client: Single<(&Registry, &CvarCache<HudVars>), With<ClientRoot>>,
+        intermission: Res<HudIntermission>,
+        csqc: Option<Res<Csqc>>,
+        csqc_scene: Option<Res<CsqcScene>>,
+        crosshairs: Query<&HudContainers<HudCrosshair>>,
+        mut nodes: Query<(&mut Node, &mut Visibility)>,
+    ) {
+        let (registry, vars) = *client;
+        let Ok(vars) = vars.read(registry) else {
+            // `update_layout` warns about this.
+            return;
+        };
 
-                write_if_neq!(crosshair.display, display);
-                write_if_neq!(crosshair.margin, margin);
-            }
+        let csqc_allows = match csqc.as_deref().map(|csqc| csqc.mode) {
+            None | Some(CsqcMode::Simple) => true,
+            Some(CsqcMode::Full) => csqc_scene
+                .is_some_and(|scene| scene.rendered_this_frame && scene.view.draw_crosshair),
+        };
+        let display = if vars.crosshair != 0. && intermission.0.is_none() && csqc_allows {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        // While CSQC draws the HUD, the engine's HUD is hidden (see `hide_hud_for_csqc`), but
+        // the crosshair is still drawn. Otherwise, it's hidden with the HUD (by `cl_drawhud`).
+        let visibility = if csqc.is_some() { Visibility::Visible } else { Visibility::Inherited };
+        let margin =
+            UiRect { left: px(vars.cl_crossx), top: px(vars.cl_crossy), ..Default::default() };
+
+        for hud in &hud_owners {
+            let Some((mut node, mut current_visibility)) =
+                element(&crosshairs, hud.0).and_then(|e| nodes.get_mut(e).ok())
+            else {
+                continue;
+            };
+            write_if_neq!(node.display, display);
+            write_if_neq!(node.margin, margin);
+            write_if_neq!(*current_visibility, visibility);
         }
     }
 
