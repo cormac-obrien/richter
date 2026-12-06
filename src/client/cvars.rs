@@ -190,7 +190,7 @@ pub fn register_cvars(client: &mut EntityWorldMut) {
     );
     client.cvar(
         "scr_sbaralpha",
-        Cvar::new("0.75").archive(),
+        Cvar::new("1").archive(),
         "the opacity of the status bar's background",
     );
 }
