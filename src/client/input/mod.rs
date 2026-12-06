@@ -153,8 +153,14 @@ pub mod systems {
         mut run_cmds: ClientCommands,
         input: Res<GameInput>,
         mut mouse_delta: Single<&mut MouseDelta, With<ClientRoot>>,
+        csqc_consumed: Res<crate::client::csqc::hooks::ConsumedInput>,
     ) {
-        for key in reader.reader.read(&keyboard_events) {
+        for (key, id) in reader.reader.read_with_id(&keyboard_events) {
+            // Handled by CSQC.
+            if csqc_consumed.keys.contains(&id) {
+                continue;
+            }
+
             // Ignore key-repeat events.
             let is_edge = match key.state {
                 ButtonState::Pressed => keyboard_input.just_pressed(key.key_code),
@@ -172,13 +178,17 @@ pub mod systems {
             }
         }
 
-        for button in mouse_button_reader.reader.read(&mouse_button_events) {
+        for (button, id) in mouse_button_reader.reader.read_with_id(&mouse_button_events) {
+            if csqc_consumed.buttons.contains(&id) {
+                continue;
+            }
             if let Ok(Some(binding)) = input.binding(button.button) {
                 run_cmds.write_batch(binding_commands(binding, button.state));
             }
         }
 
-        mouse_delta.0 = mouse_events.read().map(|motion| motion.delta).sum();
+        let mouse_total: Vec2 = mouse_events.read().map(|motion| motion.delta).sum();
+        mouse_delta.0 = if csqc_consumed.mouse_motion { Vec2::ZERO } else { mouse_total };
     }
 
     // TODO: Should use a proper input manager

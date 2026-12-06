@@ -181,6 +181,7 @@ strum_macros = "0.26"
 uuid = "1.12"
 bevy_mod_scripting_qcvm = "0.4"
 qcvm-defs-quake1 = "0.4"
+qcvm-defs-csqc = "0.4"
 wgpu = { version = "30.0", features = ["spirv", "vulkan-portability"] }
 
 tracing = { version = "^0.1", optional = true }

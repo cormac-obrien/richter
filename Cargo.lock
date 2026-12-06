@@ -7267,6 +7267,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "qcvm-defs-csqc"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "37fba5a953f618690a89f225388d27ed647515388413406a4f1bb721a71659be"
+dependencies = [
+ "qcvm",
+ "qcvm-defs-quake1",
+ "strum 0.27.2",
+]
+
+[[package]]
 name = "qcvm-defs-quake1"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7976,6 +7987,7 @@ dependencies = [
  "pest",
  "pest_derive",
  "qbsp",
+ "qcvm-defs-csqc",
  "qcvm-defs-quake1",
  "rand 0.9.5",
  "ron",

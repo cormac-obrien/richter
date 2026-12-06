@@ -43,6 +43,9 @@ pub const QC_CREATED_HELP: &str = "cvar created by QuakeC";
 /// The namespace that the server's builtins are registered in.
 pub struct SsqcBuiltins;
 
+/// The namespace that the client's CSQC builtins are registered in.
+pub struct CsqcBuiltins;
+
 /// Whether fields and globals can have type `ty`: true for floats, vectors, strings, entities
 /// and functions.
 pub fn is_storable(ty: Type) -> bool {
