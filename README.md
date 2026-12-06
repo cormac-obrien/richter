@@ -2,9 +2,9 @@
 
 ### An extensible, modern Quake engine
 
-#### Click here for a preview video:
+#### Click here for a preview video (running Quake Brutalist Jam 3):
 
-[![Preview video](https://img.youtube.com/vi/0GbJI6-S9bk/0.jpg)](https://youtu.be/0GbJI6-S9bk)
+[![Preview video](https://img.youtube.com/vi/dq2MGfoWMLI/0.jpg)](https://youtu.be/dq2MGfoWMLI)
 
 Seismon is a Quake engine written in Rust, based on the [Bevy](https://bevyengine.org/) framework. It is extensible,
 written in a modern ECS style, has a modern deferred and pipelined rendering system, and includes a modern audio
