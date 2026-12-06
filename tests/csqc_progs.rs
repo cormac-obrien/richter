@@ -38,6 +38,7 @@ use seismon::{
     common::{
         qc::{CsqcBuiltins, QcStorage, QcValue, with_vm_ctx},
         script::{self, ScriptSchema},
+        wad::{Palette, PaletteLoader, QPicLoader},
         world::{collision::Collision, hull::BrushModel, model::Model},
     },
 };
@@ -124,7 +125,11 @@ impl TestCsqc {
         csqc::register_builtins(app.world_mut());
         app.init_resource::<CsqcDrawList>()
             .init_resource::<CsqcScene>()
-            .init_resource::<CsqcCommands>();
+            .init_resource::<CsqcCommands>()
+            // The client registers these, for pictures.
+            .init_asset::<Palette>()
+            .init_asset_loader::<PaletteLoader>()
+            .init_asset_loader::<QPicLoader>();
 
         let handle: Handle<ScriptAsset> = app.world().resource::<AssetServer>().load("csprogs.dat");
         // CSQC uses the console of the client that it runs for.
@@ -589,8 +594,7 @@ fn client_state() {
 
 #[test]
 fn drawing() {
-    // Pictures (`precache_pic`, `drawpic` etc.) need synchronous file access, so aren't
-    // implemented yet.
+    // Pictures are tested in `pictures`.
     let Some(mut csqc) = TestCsqc::new(
         "drawing",
         "
@@ -618,7 +622,7 @@ fn drawing() {
     assert_eq!(csqc.float("t_width_raw"), 56.);
 
     use seismon::client::csqc::draw::DrawCmd;
-    let cmds = &csqc.app.world().resource::<CsqcDrawList>().0;
+    let cmds = &csqc.app.world().resource::<CsqcDrawList>().cmds;
     let kinds = cmds
         .iter()
         .map(|cmd| match cmd {
@@ -633,6 +637,90 @@ fn drawing() {
     assert_eq!(kinds, ["fill", "clip", "string", "string", "reset", "string"]);
     let DrawCmd::Fill { pos, size, .. } = &cmds[0] else { unreachable!() };
     assert_eq!((*pos, *size), (Vec2::ZERO, Vec2::new(5., 5.)));
+}
+
+#[test]
+fn pictures() {
+    // A 4x2 `.lmp`, and the palette that `.lmp`s need.
+    let palette = [0u8; 768];
+    let pic = [&4u32.to_le_bytes()[..], &2u32.to_le_bytes(), &[0; 8]].concat();
+    let Some(mut csqc) = TestCsqc::new(
+        "pictures",
+        "
+        string t_precached;
+        float t_cached;
+        vector t_size, t_missing;
+        void() precache = {
+            t_precached = precache_pic(\"gfx/test.lmp\");
+            t_cached = iscachedpic(\"gfx/test.lmp\");
+        };
+        void() query = {
+            t_cached = iscachedpic(\"gfx/test.lmp\");
+            t_size = drawgetimagesize(\"gfx/test.lmp\");
+        };
+        void() missing = {
+            t_missing = drawgetimagesize(\"gfx/missing.lmp\");
+        };
+        void() draw = {
+            drawpic('1 2 0', \"gfx/test.lmp\", '3 4 0', '1 1 1', 1, 0);
+            drawsubpic('0 0 0', '2 2 0', \"gfx/test.lmp\", '0.5 0 0', '0.5 1 0', '1 1 1', 1, 0);
+        };
+        ",
+        &[("gfx/palette.lmp", &palette), ("gfx/test.lmp", &pic)],
+    ) else {
+        return;
+    };
+
+    /// Calls `name` as if it were the frame's drawing, returning whether it used an image that
+    /// hadn't loaded yet.
+    fn call_frame(csqc: &mut TestCsqc, name: &str) -> bool {
+        csqc.app.world_mut().resource_mut::<CsqcDrawList>().clear();
+        csqc.call(name);
+        csqc.app.world().resource::<CsqcDrawList>().uses_pending_asset
+    }
+
+    // Precaching starts loading the image, and `CSQC_Init` would wait for it.
+    csqc.call("precache");
+    assert_eq!(csqc.string("t_precached"), "gfx/test.lmp");
+    assert_eq!(csqc.float("t_cached"), 0.);
+    assert!(csqc::precaches_loading(csqc.app.world(), csqc.worldspawn));
+
+    // Until it has loaded, its size is a placeholder, and the frame isn't shown.
+    assert!(call_frame(&mut csqc, "query"));
+    assert_eq!(csqc.vector("t_size"), Vec3::ZERO);
+
+    for frame in 0.. {
+        assert!(frame < MAX_LOAD_FRAMES, "gfx/test.lmp didn't load");
+        if !csqc::precaches_loading(csqc.app.world(), csqc.worldspawn) {
+            break;
+        }
+        csqc.app.update();
+    }
+    assert!(!call_frame(&mut csqc, "query"));
+    assert_eq!(csqc.float("t_cached"), 1.);
+    assert_eq!(csqc.vector("t_size"), Vec3::new(4., 2., 0.));
+
+    // A missing image is pending until it fails to load, and then has no size. It doesn't block
+    // loading or shut CSQC down.
+    for frame in 0.. {
+        assert!(frame < MAX_LOAD_FRAMES, "gfx/missing.lmp didn't fail to load");
+        if !call_frame(&mut csqc, "missing") {
+            break;
+        }
+        csqc.app.update();
+    }
+    assert_eq!(csqc.vector("t_missing"), Vec3::ZERO);
+    assert!(!csqc::precaches_loading(csqc.app.world(), csqc.worldspawn));
+
+    use seismon::client::csqc::draw::DrawCmd;
+    assert!(!call_frame(&mut csqc, "draw"));
+    let cmds = &csqc.app.world().resource::<CsqcDrawList>().cmds;
+    let [DrawCmd::Pic { pos, size, .. }, DrawCmd::SubPic { src_pos, src_size, .. }] = &cmds[..]
+    else {
+        panic!("{cmds:?}");
+    };
+    assert_eq!((*pos, *size), (Vec2::new(1., 2.), Vec2::new(3., 4.)));
+    assert_eq!((*src_pos, *src_size), (Vec2::new(0.5, 0.), Vec2::new(0.5, 1.)));
 }
 
 #[test]

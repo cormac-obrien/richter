@@ -102,6 +102,10 @@ pub enum CsqcLoad {
         /// The frames that have passed without the VM loading.
         frames_missing: u32,
     },
+    /// `CSQC_Init` has run, and the game is waiting for the assets that it precached to load (or
+    /// fail to), so that CSQC can use them as soon as the game starts, as in other engines where
+    /// precaching loads synchronously.
+    Initializing { worldspawn: Entity },
     /// Finished, whether or not CSQC loaded.
     Done,
 }
@@ -119,6 +123,7 @@ pub const HOST_GLOBALS: &[&str] = &[
     "player_localentnum",
     "player_localnum",
     "maxclients",
+    "numclientseats",
     "view_angles",
     "intermission",
     "intermission_time",
@@ -201,7 +206,7 @@ pub fn shutdown(world: &mut World, call_qc: bool) {
     }
 
     if let Some(mut draw_list) = world.get_resource_mut::<CsqcDrawList>() {
-        draw_list.0.clear();
+        draw_list.clear();
     }
     if let Some(mut scene) = world.get_resource_mut::<CsqcScene>() {
         scene.reset(default());
@@ -247,7 +252,10 @@ impl Command for Shutdown {
 
 /// Whether `wait_for_load` should wait for CSQC to load before continuing.
 pub fn csqc_loading(load: Option<&CsqcLoad>) -> bool {
-    matches!(load, Some(CsqcLoad::Pending(_) | CsqcLoad::Attaching { .. }))
+    matches!(
+        load,
+        Some(CsqcLoad::Pending(_) | CsqcLoad::Attaching { .. } | CsqcLoad::Initializing { .. })
+    )
 }
 
 /// Advances [`CsqcLoad`]: waits for `csprogs.dat`, attaches it to a new worldspawn, waits for the
@@ -327,7 +335,37 @@ pub fn advance_csqc_load(world: &mut World) {
 
             start(world, &schema, worldspawn);
         }
+        CsqcLoad::Initializing { worldspawn } => {
+            let worldspawn = *worldspawn;
+            draw::load_pic_fallbacks(world, worldspawn);
+            if !precaches_loading(world, worldspawn) {
+                world.insert_resource(CsqcLoad::Done);
+            }
+        }
     }
+}
+
+/// Whether any asset that CSQC has precached (or otherwise used) is still loading. Failed loads
+/// count as finished: CSQC treats them as missing.
+pub fn precaches_loading(world: &World, worldspawn: Entity) -> bool {
+    let models = world.get::<models::CsqcModels>(worldspawn).into_iter().flat_map(|m| m.handles());
+    let sounds =
+        world.get::<builtins::sound::CsqcSounds>(worldspawn).into_iter().flat_map(|s| s.handles());
+    let pics = world.get::<draw::CsqcPics>(worldspawn).into_iter().flat_map(|p| p.handles());
+
+    let asset_server = world.resource::<AssetServer>();
+    models.chain(sounds).chain(pics).any(|id| {
+        use bevy::asset::{LoadState, RecursiveDependencyLoadState};
+
+        let Some((state, _, recursive)) = asset_server.get_load_states(id) else {
+            return false;
+        };
+        !matches!(state, LoadState::Failed(_))
+            && !matches!(
+                recursive,
+                RecursiveDependencyLoadState::Loaded | RecursiveDependencyLoadState::Failed(_)
+            )
+    })
 }
 
 /// The client's map, if it is connected to a level.
@@ -382,6 +420,11 @@ fn start(world: &mut World, schema: &ScriptSchema, worldspawn: Entity) {
             QcValue::String(env!("CARGO_PKG_VERSION").into()),
         ],
     );
+
+    // Unless `CSQC_Init` failed (and so shut CSQC down), wait for what it precached.
+    if world.contains_resource::<Csqc>() {
+        world.insert_resource(CsqcLoad::Initializing { worldspawn });
+    }
 }
 
 /// Sets a CSQC global if the `csprogs.dat` defines it (most of the globals that the engine sets
@@ -434,6 +477,8 @@ fn set_frame_globals(world: &mut World) {
             // Players are entities 1..=maxclients.
             ("player_localnum", QcValue::Float((view - 1.).max(0.))),
             ("maxclients", QcValue::Float(max_clients as f32)),
+            // There is no split-screen.
+            ("numclientseats", QcValue::Float(1.)),
             (
                 "view_angles",
                 QcValue::Vector(Vec3::new(
@@ -476,7 +521,14 @@ pub fn run_csqc_frame(world: &mut World) {
         return;
     };
 
-    world.resource_mut::<CsqcDrawList>().0.clear();
+    // CSQC draws the frame from scratch, but the previous frame's drawing is kept if this frame
+    // turns out to have used an image that hadn't loaded yet.
+    let previous = {
+        let mut draw_list = world.resource_mut::<CsqcDrawList>();
+        let previous = std::mem::take(&mut draw_list.cmds);
+        draw_list.clear();
+        previous
+    };
     let view = scene::default_view(world);
     world.resource_mut::<CsqcScene>().reset(view);
     set_frame_globals(world);
@@ -514,6 +566,14 @@ pub fn run_csqc_frame(world: &mut World) {
                     QcValue::Float(if not_menu { 1. } else { 0. }),
                 ],
             );
+        }
+    }
+
+    // CSQC may have been shut down by an error, which clears the draw list.
+    if world.contains_resource::<Csqc>() {
+        let mut draw_list = world.resource_mut::<CsqcDrawList>();
+        if draw_list.uses_pending_asset {
+            draw_list.cmds = previous;
         }
     }
 }

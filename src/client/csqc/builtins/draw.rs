@@ -10,9 +10,9 @@ use bevy_mod_scripting_qcvm::builtin_argc;
 use seismon_utils::QString;
 
 use crate::{
-    client::csqc::draw::{CsqcDrawList, DrawCmd},
+    client::csqc::draw::{CsqcDrawList, CsqcPics, DrawCmd, PicState, pic_handle, pic_state},
     common::qc::{
-        stub::{S, Vec3Arg, string, unimplemented_builtin},
+        stub::{S, Vec3Arg, string},
         text::{colored_chars, visible_len},
         with_vm_ctx,
     },
@@ -28,6 +28,10 @@ fn check_draw_flag(flag: f32) {
     if flag != 0. && !WARNED.swap(true, Ordering::Relaxed) {
         warn!("CSQC draw flag {flag} isn't supported, drawing normally");
     }
+}
+
+fn lossy(s: &S) -> String {
+    String::from_utf8_lossy(string(s)).into_owned()
 }
 
 fn color(rgb: Vec3Arg, alpha: f32) -> Color {
@@ -99,34 +103,89 @@ fn glyph_size(size: Vec3Arg) -> Vec2 {
 }
 
 pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
-    ns.register("precache_pic", |_name: S, _flags: f32| -> Result<(), _> {
-        unimplemented_builtin!("precache_pic", 317)
+    ns.register("precache_pic", |name: S, _flags: f32| {
+        with_vm_ctx(|ctx| {
+            // Precaching only starts the load: the images that `CSQC_Init` precaches have loaded
+            // by the time the game starts (see `CsqcLoad::Initializing`).
+            pic_handle(ctx.world, ctx.root, &lossy(&name));
+            Ok(name)
+        })
     })
-    .register("iscachedpic", |_name: S| Ok(0f32))
-    .register("drawgetimagesize", |_name: S| -> Result<(), _> {
-        unimplemented_builtin!("drawgetimagesize", 318)
+    .register("iscachedpic", |name: S| {
+        with_vm_ctx(|ctx| {
+            let name = lossy(&name);
+            let cached =
+                ctx.world.get::<CsqcPics>(ctx.root).is_some_and(|pics| pics.contains(&name))
+                    && matches!(pic_state(ctx.world, ctx.root, &name), PicState::Loaded(_));
+            Ok(if cached { 1f32 } else { 0. })
+        })
+    })
+    .register("drawgetimagesize", |name: S| {
+        with_vm_ctx(|ctx| {
+            let size = match pic_state(ctx.world, ctx.root, &lossy(&name)) {
+                PicState::Loaded(size) => size,
+                PicState::Missing => Vec2::ZERO,
+                PicState::Pending => {
+                    // CSQC can't wait for the image, so it gets a placeholder (the size of a
+                    // missing image) and this frame isn't shown.
+                    if let Some(mut list) = ctx.world.get_resource_mut::<CsqcDrawList>() {
+                        list.uses_pending_asset = true;
+                    }
+                    Vec2::ZERO
+                }
+            };
+            Ok([size.x, size.y, 0.])
+        })
     })
     .register(
         "drawpic",
-        |_pos: Vec3Arg,
-         _name: S,
-         _size: Vec3Arg,
-         _rgb: Vec3Arg,
-         _alpha: f32,
-         _flag: f32|
-         -> Result<(), _> { unimplemented_builtin!("drawpic", 322) },
+        |pos: Vec3Arg, name: S, size: Vec3Arg, rgb: Vec3Arg, alpha: f32, flag: f32| {
+            check_draw_flag(flag);
+            with_vm_ctx(|ctx| {
+                // An image that hasn't loaded yet is drawn once it has.
+                if let Some(image) = pic_handle(ctx.world, ctx.root, &lossy(&name)) {
+                    push(
+                        ctx.world,
+                        DrawCmd::Pic {
+                            pos: Vec2::new(pos[0], pos[1]),
+                            size: Vec2::new(size[0], size[1]),
+                            image,
+                            color: color(rgb, alpha),
+                        },
+                    );
+                }
+                Ok(1f32)
+            })
+        },
     )
     .register(
         "drawsubpic",
-        |_pos: Vec3Arg,
-         _size: Vec3Arg,
-         _name: S,
-         _src_pos: Vec3Arg,
-         _src_size: Vec3Arg,
-         _rgb: Vec3Arg,
-         _alpha: f32,
-         _flag: f32|
-         -> Result<(), _> { unimplemented_builtin!("drawsubpic", 328) },
+        |pos: Vec3Arg,
+         size: Vec3Arg,
+         name: S,
+         src_pos: Vec3Arg,
+         src_size: Vec3Arg,
+         rgb: Vec3Arg,
+         alpha: f32,
+         flag: f32| {
+            check_draw_flag(flag);
+            with_vm_ctx(|ctx| {
+                if let Some(image) = pic_handle(ctx.world, ctx.root, &lossy(&name)) {
+                    push(
+                        ctx.world,
+                        DrawCmd::SubPic {
+                            pos: Vec2::new(pos[0], pos[1]),
+                            size: Vec2::new(size[0], size[1]),
+                            image,
+                            src_pos: Vec2::new(src_pos[0], src_pos[1]),
+                            src_size: Vec2::new(src_size[0], src_size[1]),
+                            color: color(rgb, alpha),
+                        },
+                    );
+                }
+                Ok(())
+            })
+        },
     )
     .register("drawfill", |pos: Vec3Arg, size: Vec3Arg, rgb: Vec3Arg, alpha: f32, flag: f32| {
         check_draw_flag(flag);

@@ -42,6 +42,11 @@ impl CsqcSounds {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    /// The handles of every sound that CSQC has precached.
+    pub fn handles(&self) -> impl Iterator<Item = bevy::asset::UntypedAssetId> + '_ {
+        self.0.values().map(|handle| handle.id().untyped())
+    }
 }
 
 /// The listener that CSQC set with `SetListener` this frame.

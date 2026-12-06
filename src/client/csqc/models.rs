@@ -3,7 +3,7 @@
 //! Like FTEQW, positive model indices are the server's model precache (as the engine received it),
 //! and negative ones are models that only CSQC precached (`-1` is the first). Model 0 is no model.
 
-use bevy::{prelude::*, world_serialization::WorldAsset};
+use bevy::{asset::UntypedAssetId, prelude::*, world_serialization::WorldAsset};
 use bevy_mod_mdl::Mdl;
 
 use crate::client::{
@@ -15,6 +15,13 @@ use crate::client::{
 #[derive(Component, Debug, Default)]
 pub struct CsqcModels {
     client: Vec<(String, Handle<WorldAsset>)>,
+}
+
+impl CsqcModels {
+    /// The handles of every model that CSQC has precached.
+    pub fn handles(&self) -> impl Iterator<Item = UntypedAssetId> + '_ {
+        self.client.iter().map(|(_, handle)| handle.id().untyped())
+    }
 }
 
 /// The name of the model with index `index`.
