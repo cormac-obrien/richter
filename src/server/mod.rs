@@ -1849,7 +1849,7 @@ pub mod systems {
             .enumerate()
             .map(|(i, model)| Model::from_brush_model(format!("*{i}"), model).cast())
             .collect::<Vec<_>>();
-        let entmap = String::from_utf8_lossy(&bsp.data.entities).into_owned();
+        let entmap = bsp.data.entities.clone();
         let vis = LevelVis::new(bsp.data.clone());
 
         let server = pending.server;

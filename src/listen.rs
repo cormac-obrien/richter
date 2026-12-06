@@ -12,7 +12,7 @@ use bevy_mod_commands::{Cmd, CommandsSystems, CvarValue, Registry, RunCmd, SetCv
 
 use crate::{
     client::{
-        ClientRoot, ConnectionStage, HostedServerCvars, LocalServer, NewConnection,
+        ClientRoot, ConnectionStage, ListenServerReplicatedCvars, LocalServer, NewConnection,
         console::{ForwardTo, ForwardToServer},
         input::InputFocus,
     },
@@ -52,9 +52,9 @@ pub enum ListenServerMode {
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 struct HostOf(Entity);
 
-/// The values of a client's [`HostedServerCvars`] that it last sent to the server it hosts.
+/// The values of a client's [`ListenServerReplicatedCvars`].
 #[derive(Component, Debug, Default)]
-struct SentHostCvars {
+struct ListenServerReplicatedCvarValues {
     /// The client registry's [`Registry::cvar_generation`] when they were sent, or `None` if
     /// nothing has been sent yet.
     generation: Option<u64>,
@@ -72,7 +72,7 @@ fn attach_clients(
             commands.entity(client).insert((
                 HostOf(server),
                 LocalServer::default(),
-                SentHostCvars::default(),
+                ListenServerReplicatedCvarValues::default(),
             ));
             requests.write(HostRequest::ListCommands { server });
         }
@@ -99,13 +99,18 @@ fn changed_host_cvars(
         .collect()
 }
 
-/// Keeps the server's copy of each client's [`HostedServerCvars`] up to date, sending all of them
+/// Keeps the server's copy of each client's [`ListenServerReplicatedCvars`] up to date, sending all of them
 /// once the client is attached, and then the ones that changed.
 ///
 /// Runs after [`attach_clients`], so that the server has them before it runs any of the client's
 /// commands (e.g. `map`).
 fn sync_host_cvars(
-    mut clients: Query<(&HostOf, &Registry, &HostedServerCvars, &mut SentHostCvars)>,
+    mut clients: Query<(
+        &HostOf,
+        &Registry,
+        &ListenServerReplicatedCvars,
+        &mut ListenServerReplicatedCvarValues,
+    )>,
     mut requests: MessageWriter<HostRequest>,
 ) {
     for (&HostOf(server), registry, names, mut sent) in &mut clients {
@@ -148,7 +153,7 @@ fn handle_server_events(
     mut commands: Commands,
     mut events: MessageReader<ServerEvent>,
     mut clients: Query<(Entity, &HostOf, &mut LocalServer)>,
-    hosted_cvars: Query<&HostedServerCvars>,
+    replicated_cvars: Query<&ListenServerReplicatedCvars>,
     mut prints: MessageWriter<ConsolePrint>,
 ) {
     for event in events.read() {
@@ -182,7 +187,7 @@ fn handle_server_events(
             ServerEvent::SetHostCvar { server, name, value } => {
                 for (client, ..) in clients.iter().filter(|(_, host, _)| host.0 == *server) {
                     // The server can only set the cvars that it was sent.
-                    if hosted_cvars.get(client).is_ok_and(|names| names.0.contains(&&**name)) {
+                    if replicated_cvars.get(client).is_ok_and(|names| names.0.contains(&&**name)) {
                         commands.trigger(SetCvar::new(client, name.clone(), value.clone()));
                     }
                 }
@@ -265,17 +270,16 @@ impl Plugin for SeismonListenServerPlugin {
             PreUpdate,
             (attach_clients(server), sync_host_cvars).chain().before(CommandsSystems),
         )
-            .add_systems(
-                PostUpdate,
-                (
-                    forward_to_local_server,
-                    handle_server_events,
-                    pause_local_server.run_if(
-                        state_changed::<InputFocus>.or_else(any_match_filter::<Added<HostOf>>),
-                    ),
-                ),
-            )
-            .add_systems(Last, shutdown_on_remote_connect.run_if(on_message::<NewConnection>));
+        .add_systems(
+            PostUpdate,
+            (
+                forward_to_local_server,
+                handle_server_events,
+                pause_local_server
+                    .run_if(state_changed::<InputFocus>.or_else(any_match_filter::<Added<HostOf>>)),
+            ),
+        )
+        .add_systems(Last, shutdown_on_remote_connect.run_if(on_message::<NewConnection>));
     }
 }
 

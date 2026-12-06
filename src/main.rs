@@ -444,10 +444,13 @@ fn main() -> ExitCode {
             game: opt.game.clone(),
             main_menu: menu::build_main_menu,
             configure_client: Box::new(move |client| configure_client(client, stuff.clone())),
-            // Arcane Dimensions' cutscene cameras (`misc_camera.qc`) save these from the server,
-            // set `viewsize 120` and `crosshair 0` to hide the HUD and crosshair, and restore the
-            // saved values when the cutscene ends.
-            hosted_server_cvars: &["viewsize", "crosshair"],
+            listen_server_replicated_cvars: &[
+                // Arcane Dimensions' cutscene camera accesses these from the server.
+                "viewsize",
+                "crosshair",
+                // QBJ3 accesses `cl_upspeed` to handle swimming upwards.
+                "cl_upspeed",
+            ],
         })
         .add_plugins(listen_server)
         .add_systems(Startup, startup);

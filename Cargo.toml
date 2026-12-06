@@ -171,8 +171,6 @@ hi_sparse_bitset = { version = "0.10", features = ["simd"] }
 image = "0.25"
 imstr = "0.2"
 indexmap = "2.9"
-pest = "2.8"
-pest_derive = "2.8"
 rand = { version = "0.9", features = ["thread_rng"] }
 slab = "0.4"
 smol_str = "0.2"
