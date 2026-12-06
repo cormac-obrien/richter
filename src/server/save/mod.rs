@@ -858,6 +858,13 @@ pub(super) fn restore(world: &mut World, save: SaveGame) -> anyhow::Result<()> {
         anyhow::bail!("Failed to load the save's entities (see the log)");
     }
 
+    let max_edicts = world.resource::<LevelState>().protocol().limits().max_edicts;
+    if let Some(&(_, edict)) = loaded.iter().find(|(_, edict)| *edict as usize >= max_edicts) {
+        anyhow::bail!(
+            "Edict {edict} is in the save, but the protocol only allows {max_edicts} edicts"
+        );
+    }
+
     let mut edicts = EntityHashMap::default();
     for &(entity, edict) in &loaded {
         if edict == 0 {
