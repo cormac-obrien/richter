@@ -40,6 +40,7 @@ pub fn register_cvars(app: &mut EntityWorldMut) {
             "0",
             "0: no teams, 1: friendly fire disabled, 2: friendly fire enabled",
         )
+        .cvar("nomonsters", "0", "1 to inhibit monsters from spawning (in supported mods)")
         .cvar("noexit", "0", "1 to prevent players from leaving the level in deathmatch")
         .cvar("samelevel", "0", "1 to restart the same level instead of going to the next one")
         .cvar("skill", "1", "0: easy, 1: normal, 2: hard, 3: nightmare")

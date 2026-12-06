@@ -286,6 +286,14 @@ impl Collision {
         &self.models
     }
 
+    /// Inserts a .bsp from a separate file (ammo boxes, explosives etc)
+    pub fn insert_model(&mut self, index: usize, model: Model) {
+        if index >= self.models.len() {
+            self.models.resize_with(index + 1, || Model::none(""));
+        }
+        self.models[index] = model;
+    }
+
     pub fn contents_at_point(&self, point: Vec3) -> BspLeafContents {
         match self.models[1].kind() {
             ModelKind::Brush(brush) => brush.hull(0).unwrap().contents_at_point(point).unwrap(),
@@ -493,8 +501,14 @@ impl Collision {
     /// The null model (index 0) has no size. Returns `None` if the model isn't one the world has
     /// loaded, i.e. it isn't a brush model.
     pub fn model_bounds(&self, model_id: usize) -> Option<(Vec3, Vec3)> {
+        if model_id == 0 {
+            return Some((Vec3::ZERO, Vec3::ZERO));
+        }
         let model = self.models.get(model_id)?;
-        Some(if model_id == 0 { (Vec3::ZERO, Vec3::ZERO) } else { (model.min(), model.max()) })
+        match model.kind() {
+            ModelKind::None => None,
+            _ => Some((model.min(), model.max())),
+        }
     }
 
     // TODO: handle the offset return value internally
@@ -549,9 +563,10 @@ impl Collision {
 
                         Ok((hull, offset))
                     }
-                    _ => Err(CollisionError::with_msg(
-                        "Non-brush entities may not have MoveKind::Push",
-                    )),
+                    _ => Err(CollisionError::with_msg(format!(
+                        "SOLID_BSP entity {e_id} has model {model_index}, which isn't a loaded \
+                         brush model"
+                    ))),
                 }
             }
 
@@ -948,5 +963,40 @@ mod test {
         assert_ne!(node, 0);
         assert_eq!(collision.area_nodes[node].solids, [3]);
         assert_eq!(world.get::<TestEnt>(entities[0]).unwrap().fields.absmin, Vec3::splat(891.));
+    }
+    /// Brush models with their own files (e.g. `maps/b_explob.bsp`) are added after the level's
+    /// own models, at their precache index.
+    #[test]
+    fn external_brush_models_collide() {
+        let half = Vec3::splat(1024.);
+        let world_model = BrushModel::solid_box(-half, half).unwrap();
+        let mut collision = Collision::new(vec![Model::from_brush_model("world", world_model)]);
+        let (box_min, box_max) = (Vec3::ZERO, Vec3::new(32., 32., 64.));
+        let model = BrushModel::solid_box(box_min, box_max).unwrap();
+        collision.insert_model(3, Model::from_brush_model("maps/b_explob.bsp", model));
+
+        assert_eq!(collision.model_bounds(2), None);
+        // Like Quake's submodels, the bounds are padded by a unit.
+        assert_eq!(collision.model_bounds(3), Some((box_min - 1., box_max + 1.)));
+        assert_eq!(collision.model_bounds(4), None);
+
+        let ent = |modelindex: f32| CollisionEntity {
+            solid: EntitySolid::Bsp as i32 as f32,
+            movetype: MoveKind::Push as u32 as f32,
+            origin: Vec3::ZERO,
+            mins: box_min,
+            maxs: box_max,
+            absmin: Vec3::ZERO,
+            absmax: Vec3::ZERO,
+            size: box_max - box_min,
+            flags: EntityFlags::empty(),
+            owner: None,
+            modelindex: Some(modelindex),
+            has_touch: Some(false),
+        };
+        let e_id = Entity::PLACEHOLDER;
+        assert!(collision.hull_for(&ent(3.), e_id, Vec3::ZERO, Vec3::ZERO).is_ok());
+        assert!(collision.hull_for(&ent(2.), e_id, Vec3::ZERO, Vec3::ZERO).is_err());
+        assert!(collision.hull_for(&ent(4.), e_id, Vec3::ZERO, Vec3::ZERO).is_err());
     }
 }

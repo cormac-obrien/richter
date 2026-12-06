@@ -210,7 +210,7 @@ impl Plugin for SeismonServerPlugin {
             )
             .add_systems(
                 clock::ServerTick,
-                (systems::server_spawn, systems::server_update)
+                (systems::install_brush_models, systems::server_spawn, systems::server_update)
                     .chain()
                     .run_if(resource_exists::<Session>),
             )
@@ -852,6 +852,52 @@ pub struct LevelState {
     /// Subsequent calls to `changelevel` are ignored until the level
     /// actually changes.
     pub changelevel_issued: bool,
+
+    /// Precached brush models with their own files (e.g. `maps/b_explob.bsp`) that are still
+    /// loading. The level doesn't start until they're in its collision: see [`load_brush_model`].
+    pending_brush_models: Vec<PendingBrushModel>,
+}
+
+/// A precached brush model with its own file, which is loading.
+#[derive(Debug)]
+struct PendingBrushModel {
+    /// The model's precache index.
+    index: usize,
+    handle: Handle<Shared<Bsp>>,
+}
+
+/// An entity whose model was set (by `setmodel`) to the brush model with this precache index
+/// before the model had loaded. Once it has, the entity is given the model's size, as `setmodel`
+/// would have, unless `setsize` or `setmodel` was called since.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct PendingModelBounds(usize);
+
+/// Starts loading the precached model with index `index`, if it's a brush model with its own file
+/// rather than one of the level's models, so that entities using it can collide with it.
+///
+/// Quake loads every model in `PF_precache_model`, but the server only needs the size and hulls
+/// of brush models. Does nothing if the model is already loaded or loading.
+pub fn load_brush_model(world: &mut World, index: usize) {
+    // Index 1 is the level itself.
+    if index <= 1 || world.resource::<LevelCollision>().model_bounds(index).is_some() {
+        return;
+    }
+    let level = world.resource::<LevelState>();
+    if level.brush_model_pending(index) {
+        return;
+    }
+    let name = level.model_precache.get(index);
+    let Some(name) = name.to_string_lossy() else {
+        return;
+    };
+    if name.starts_with('*') || !name.to_ascii_lowercase().ends_with(".bsp") {
+        return;
+    }
+    let handle = world.resource::<AssetServer>().load(name.into_owned());
+    world
+        .resource_mut::<LevelState>()
+        .pending_brush_models
+        .push(PendingBrushModel { index, handle });
 }
 
 impl LevelState {
@@ -895,7 +941,19 @@ impl LevelState {
             last_check_time: Duration::ZERO,
             check_pvs: default(),
             changelevel_issued: false,
+            pending_brush_models: Vec::new(),
         }
+    }
+
+    /// Whether the brush model with precache index `index` is still loading (see
+    /// [`load_brush_model`]).
+    pub fn brush_model_pending(&self, index: usize) -> bool {
+        self.pending_brush_models.iter().any(|pending| pending.index == index)
+    }
+
+    /// The number of models in the precache, not counting index 0.
+    pub fn model_count(&self) -> usize {
+        self.model_precache.iter().count()
     }
 
     /// The protocol that clients are sent messages in.
@@ -1941,6 +1999,69 @@ pub mod systems {
         Ok(())
     }
 
+    /// Adds the precached brush models that have finished loading to the level's collision (see
+    /// [`load_brush_model`]), and gives the entities that were waiting for them their size.
+    pub fn install_brush_models(world: &mut World) {
+        let pending = std::mem::take(&mut world.resource_mut::<LevelState>().pending_brush_models);
+        let mut still_pending = Vec::new();
+        for pending in pending {
+            let name = world.resource::<LevelState>().model_precache.get(pending.index);
+            let model = match world.resource::<AssetServer>().load_state(&pending.handle) {
+                LoadState::Failed(e) => {
+                    error!("Failed loading model {name}: {e}");
+                    None
+                }
+                _ => match world.resource::<Assets<Shared<Bsp>>>().get(&pending.handle) {
+                    None => {
+                        still_pending.push(pending);
+                        continue;
+                    }
+                    Some(bsp) => match BrushModel::from_bsp_data(&bsp.data) {
+                        Ok(models) => models.into_iter().next(),
+                        Err(e) => {
+                            error!("Failed loading model {name}: {e}");
+                            None
+                        }
+                    },
+                },
+            };
+            if let Some(model) = model {
+                let name = name.to_string_lossy().unwrap_or_default().into_owned();
+                world
+                    .resource_mut::<LevelCollision>()
+                    .insert_model(pending.index, Model::from_brush_model(name, model));
+            }
+            set_pending_bounds(world, pending.index);
+        }
+        world.resource_mut::<LevelState>().pending_brush_models = still_pending;
+    }
+
+    /// Gives the entities that are waiting for the model with precache index `index` its size, or
+    /// leaves them with the size they have if it failed to load.
+    fn set_pending_bounds(world: &mut World, index: usize) {
+        let waiting = world
+            .query::<(Entity, &PendingModelBounds)>()
+            .iter(world)
+            .filter(|(_, pending)| pending.0 == index)
+            .map(|(entity, _)| entity)
+            .collect::<Vec<_>>();
+        let bounds = world.resource::<LevelCollision>().model_bounds(index);
+        let mut ctx = ServerCtx::new(world);
+        for entity in waiting {
+            ctx.world.entity_mut(entity).remove::<PendingModelBounds>();
+            let Some((mins, maxs)) = bounds else {
+                continue;
+            };
+            let result = ctx
+                .phys_mut(entity)
+                .map(|mut phys| phys.set_min_max_size(mins, maxs))
+                .and_then(|()| ctx.link_entity(entity, false));
+            if let Err(e) = result {
+                error!("Failed setting the size of {entity}: {}", Report::from_error(e));
+            }
+        }
+    }
+
     pub fn server_spawn(world: &mut World) {
         if let Err(e) = try_server_spawn(world) {
             error!("Failed spawning server: {}", Report::from_error(e));
@@ -1952,6 +2073,11 @@ pub mod systems {
 
     fn try_server_spawn(world: &mut World) -> Result<(), ServerError> {
         if !world.resource::<Session>().loading() {
+            return Ok(());
+        }
+
+        // Physics needs the collision of every brush model that's been precached.
+        if !world.resource::<LevelState>().pending_brush_models.is_empty() {
             return Ok(());
         }
 

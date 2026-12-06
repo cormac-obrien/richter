@@ -332,6 +332,9 @@ fn precache_model(s: S) -> Result<S, InteropError> {
         if ctx.level().model_id(s.0.clone()).is_none() {
             ctx.level_mut().model_precache.precache(s.0.clone())?;
         }
+        if let Some(index) = ctx.level().model_id(s.0.clone()) {
+            crate::server::load_brush_model(ctx.world, index);
+        }
         Ok(())
     })?;
 

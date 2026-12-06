@@ -73,6 +73,7 @@ impl ServerCtx<'_> {
         mins: Vec3,
         maxs: Vec3,
     ) -> Result<(), ServerError> {
+        self.world.entity_mut(ent_id).remove::<super::PendingModelBounds>();
         self.phys_mut(ent_id)?.set_min_max_size(mins, maxs);
         self.link_entity(ent_id, false)
     }
@@ -103,6 +104,12 @@ impl ServerCtx<'_> {
         // TODO: Quake uses the frame size for sprites, we should actually load those.
         // TODO: Feels brittle, maybe we can clean this up.
         let bounds = self.world.resource::<world::LevelCollision>().model_bounds(model_id);
+        // A brush model that's still loading gets its size once it has loaded.
+        if self.level().brush_model_pending(model_id) {
+            self.world.entity_mut(ent_id).insert(super::PendingModelBounds(model_id));
+        } else {
+            self.world.entity_mut(ent_id).remove::<super::PendingModelBounds>();
+        }
         let (mins, maxs) = bounds
             .unwrap_or((Vec3::splat(-ALIAS_MODEL_HALF_SIZE), Vec3::splat(ALIAS_MODEL_HALF_SIZE)));
         self.phys_mut(ent_id)?.set_min_max_size(mins, maxs);

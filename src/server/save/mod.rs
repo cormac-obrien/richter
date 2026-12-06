@@ -914,6 +914,9 @@ pub(super) fn restore(world: &mut World, save: SaveGame) -> anyhow::Result<()> {
         level.model_precache = restore_precache(&saved_level.model_precache, max_models);
         level.sound_precache = restore_precache(&saved_level.sound_precache, max_sounds);
     }
+    for index in 1..=world.resource::<LevelState>().model_count() {
+        super::load_brush_model(world, index);
+    }
     let init_protocol = saved_level.protocol.as_deref().unwrap_or(NETQUAKE.id());
     let init_protocol = world.resource::<NetProtocols>().get(init_protocol).ok_or_else(|| {
         anyhow::anyhow!("The save's messages use an unknown protocol, \"{init_protocol}\"")
