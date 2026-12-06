@@ -80,7 +80,8 @@ See [issues](https://github.com/eira-fransham/seismon/issues) for a reasonably-u
     - [x] Connection protocol implemented
     - [x] All in-game server commands handled
     - [x] Carryover between levels
-  - [ ] FitzQuake extended protocol support (`sv_protocol 666`)
+  - [x] FitzQuake extended protocol support (`sv_protocol 666`)
+  - [x] RMQ extended protocol support (`sv_protocol 999`)
 - Server
   - [x] Saving and loading
   - [x] Initialisation routines
@@ -91,7 +92,7 @@ See [issues](https://github.com/eira-fransham/seismon/issues) for a reasonably-u
   - [x] Full client connection
   - [x] Single-player
   - [ ] External clients
-  - [ ] Extended QuakeC builtins, supporting mods built for engines like FTEQW, QSS, DarkPlaces etc
+  - [x] Extended QuakeC builtins, supporting mods built for engines like FTEQW, QSS, DarkPlaces etc
 - Rendering
   - [x] Overlay textures
   - [x] Deferred dynamic lighting
@@ -119,7 +120,7 @@ See [issues](https://github.com/eira-fransham/seismon/issues) for a reasonably-u
     - [x] Level intermissions
     - [x] On-screen messages
     - [x] Menus
-    - [ ] CSQC (client-side QuakeC) - implemented on the `csqc` branch, but needs to be cleaned up
+    - [x] CSQC (client-side QuakeC) - works enough to play Arcane Dimensions and Quake Brutalist Jam 3, please file issues if you find any!
 - Use Bevy libraries instead of hand-rolling code
   - [x] Use `bevy_seedling` for audio
   - [x] Use `bevy_hanabi` for particles
