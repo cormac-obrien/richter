@@ -1,8 +1,8 @@
-use std::{fmt, io, marker::PhantomData, mem, time::Duration};
+use std::{collections::HashMap, fmt, io, marker::PhantomData, mem, time::Duration};
 
 use bevy::{asset::AssetLoader, prelude::*};
 use bevy_mod_commands::{
-    Cmd, CommandsPlugin, OutputType, PendingCommands, RegisterCmdExt as _, clap::Parser,
+    Cmd, CommandsPlugin, CvarValue, OutputType, PendingCommands, RegisterCmdExt as _, clap::Parser,
 };
 use lined::{
     DefaultWordDivider, Editor, EditorContext, Emacs, Key, KeyBindings, KeyMap as _, Prompt, Tty,
@@ -52,6 +52,48 @@ impl ConsolePrint {
         let mut text = text.as_ref().to_vec();
         text.push(b'\n');
         Self::new(console, text)
+    }
+}
+
+/// A copy of the cvars of the console that hosts this one, on a console's registry entity, e.g.
+/// the local client's cvars on a listen server.
+///
+/// In Quake, a listen server shares its client's cvars, and some QuakeC relies on that (e.g. Arcane
+/// Dimensions' cutscenes set `viewsize` and `crosshair` from the server). Here, the two have
+/// separate registries, which can be in different worlds, so the host keeps this up to date and
+/// the hosted console falls back to it for cvars that it doesn't have itself.
+#[derive(Component, Debug, Default)]
+pub struct HostCvars {
+    values: HashMap<String, CvarValue>,
+    /// Cvars set here, which haven't yet been passed on to the host.
+    changed: Vec<(String, CvarValue)>,
+}
+
+impl HostCvars {
+    /// The host's value of the cvar `name`, if the host has one.
+    pub fn get(&self, name: &str) -> Option<&CvarValue> {
+        self.values.get(name)
+    }
+
+    /// Updates the copy with values from the host.
+    pub fn update(&mut self, values: impl IntoIterator<Item = (String, CvarValue)>) {
+        self.values.extend(values);
+    }
+
+    /// Sets one of the host's cvars, returning whether the host has it. It is set here
+    /// immediately, and on the host once [`HostCvars::take_changed`] has been passed on.
+    pub fn set(&mut self, name: &str, value: CvarValue) -> bool {
+        let Some(current) = self.values.get_mut(name) else {
+            return false;
+        };
+        *current = value.clone();
+        self.changed.push((name.to_owned(), value));
+        true
+    }
+
+    /// The cvars that have been [set](HostCvars::set) since the last call, in order.
+    pub fn take_changed(&mut self) -> Vec<(String, CvarValue)> {
+        mem::take(&mut self.changed)
     }
 }
 

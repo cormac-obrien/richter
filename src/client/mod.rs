@@ -116,6 +116,9 @@ pub struct SeismonClientPlugin<
     /// Called with the client entity after the client's own commands are registered, to add
     /// commands, cvars and queued commands of its own.
     pub configure_client: Box<dyn Fn(&mut EntityWorldMut) + Send + Sync + 'static>,
+    /// The client's cvars that a server it hosts (e.g. a listen server) can read and set, as
+    /// Quake's listen servers shared their client's cvars. See [`HostedServerCvars`].
+    pub hosted_server_cvars: &'static [&'static str],
 }
 
 /// The local client's state. Holds the client's [`Registry`](bevy_mod_commands::Registry) and
@@ -123,6 +126,12 @@ pub struct SeismonClientPlugin<
 #[derive(Component, Debug, Default)]
 #[require(input::MouseDelta, saves::LastSave)]
 pub struct ClientRoot;
+
+/// The names of the client's cvars that a server it hosts can read and set, on the client entity
+/// (see [`SeismonClientPlugin::hosted_server_cvars`]). Whatever runs the server keeps the server's
+/// copy of these up to date.
+#[derive(Component, Debug, Clone, Default)]
+pub struct HostedServerCvars(pub &'static [&'static str]);
 
 /// A server that the client hosts, e.g. a listen server.
 ///
@@ -225,6 +234,7 @@ impl SeismonClientPlugin {
             game: None,
             main_menu: Box::new(build_default),
             configure_client: Box::new(|_| {}),
+            hosted_server_cvars: &[],
         }
     }
 }
@@ -574,6 +584,7 @@ where
             PendingCommands::new(),
             StuffCmds::default(),
             EmptyContentsShift::default(),
+            HostedServerCvars(self.hosted_server_cvars),
             Name::new("Client"),
         ));
         register_core_commands(&mut client);

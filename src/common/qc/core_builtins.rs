@@ -11,7 +11,7 @@
 use std::sync::LazyLock;
 
 use bevy::prelude::*;
-use bevy_mod_commands::{CmdTextBuffer, ConsoleError, RunCmd};
+use bevy_mod_commands::{CmdTextBuffer, ConsoleError, CvarValue, RunCmd};
 use bevy_mod_scripting::bindings::{InteropError, NamespaceBuilder, V};
 use bevy_mod_scripting_qcvm::QcString;
 use dashmap::DashSet;
@@ -150,6 +150,11 @@ pub fn core_builtins<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
             let name = String::from_utf8_lossy(string(&name)).into_owned();
             let f: f32 = match ctx.registry()?.read_cvar(&name) {
                 Ok(f) => f,
+                Err(ConsoleError::NoSuchCvar { .. })
+                    if let Some(value) = ctx.host_cvars().and_then(|host| host.get(&name)) =>
+                {
+                    value.read().unwrap_or_default()
+                }
                 Err(e) => {
                     if !CVARS_WARNED.contains(&name) {
                         CVARS_WARNED.insert(name.clone());
@@ -168,9 +173,18 @@ pub fn core_builtins<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
             let var = String::from_utf8_lossy(string(&var));
             let val = String::from_utf8_lossy(string(&val));
 
-            let mut registry = ctx.registry_mut()?;
+            let result = ctx.registry_mut()?.set_cvar(&var, &val);
+            if let Err(ConsoleError::NoSuchCvar { .. }) = result
+                && ctx
+                    .host_cvars_mut()
+                    .is_some_and(|mut host| host.set(&var, CvarValue::from(val.clone().into_owned())))
+            {
+                debug!("{} = {} (on the host)", var, val);
+                return Ok(());
+            }
 
-            if let Err(e) = registry.set_cvar(&var, &val) {
+            let mut registry = ctx.registry_mut()?;
+            if let Err(e) = result {
                 // Warn about missing cvars the first time, but other kinds of errors should
                 // always be reported.
                 if !matches!(e, ConsoleError::NoSuchCvar { .. }) || !CVARS_WARNED.contains(&*var) {

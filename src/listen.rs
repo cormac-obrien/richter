@@ -5,14 +5,14 @@
 //! of those depends on the other. It talks to the server only through [`HostRequest`]s and
 //! [`ServerEvent`]s, so that the server could run in another world.
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use bevy::prelude::*;
-use bevy_mod_commands::{Cmd, CommandsSystems, RunCmd};
+use bevy_mod_commands::{Cmd, CommandsSystems, CvarValue, Registry, RunCmd, SetCvar};
 
 use crate::{
     client::{
-        ClientRoot, ConnectionStage, LocalServer, NewConnection,
+        ClientRoot, ConnectionStage, HostedServerCvars, LocalServer, NewConnection,
         console::{ForwardTo, ForwardToServer},
         input::InputFocus,
     },
@@ -52,6 +52,15 @@ pub enum ListenServerMode {
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 struct HostOf(Entity);
 
+/// The values of a client's [`HostedServerCvars`] that it last sent to the server it hosts.
+#[derive(Component, Debug, Default)]
+struct SentHostCvars {
+    /// The client registry's [`Registry::cvar_generation`] when they were sent, or `None` if
+    /// nothing has been sent yet.
+    generation: Option<u64>,
+    values: HashMap<String, CvarValue>,
+}
+
 /// Attaches every client to the listen server.
 #[expect(clippy::type_complexity, reason = "Factoring out `impl Trait` bounds is too messy")]
 fn attach_clients(
@@ -60,8 +69,55 @@ fn attach_clients(
 {
     move |mut commands, clients, mut requests| {
         for client in &clients {
-            commands.entity(client).insert((HostOf(server), LocalServer::default()));
+            commands.entity(client).insert((
+                HostOf(server),
+                LocalServer::default(),
+                SentHostCvars::default(),
+            ));
             requests.write(HostRequest::ListCommands { server });
+        }
+    }
+}
+
+/// The cvars called `names` whose values in `registry` differ from those in `sent`, which is
+/// updated to match. Names that `registry` doesn't have are skipped.
+fn changed_host_cvars(
+    registry: &Registry,
+    names: &[&str],
+    sent: &mut HashMap<String, CvarValue>,
+) -> Vec<(String, CvarValue)> {
+    names
+        .iter()
+        .filter_map(|&name| {
+            let value = registry.cvar_value(name).ok()?;
+            if sent.get(name) == Some(&value) {
+                return None;
+            }
+            sent.insert(name.to_owned(), value.clone());
+            Some((name.to_owned(), value))
+        })
+        .collect()
+}
+
+/// Keeps the server's copy of each client's [`HostedServerCvars`] up to date, sending all of them
+/// once the client is attached, and then the ones that changed.
+///
+/// Runs after [`attach_clients`], so that the server has them before it runs any of the client's
+/// commands (e.g. `map`).
+fn sync_host_cvars(
+    mut clients: Query<(&HostOf, &Registry, &HostedServerCvars, &mut SentHostCvars)>,
+    mut requests: MessageWriter<HostRequest>,
+) {
+    for (&HostOf(server), registry, names, mut sent) in &mut clients {
+        let generation = registry.cvar_generation();
+        if sent.generation == Some(generation) {
+            continue;
+        }
+        sent.generation = Some(generation);
+
+        let cvars = changed_host_cvars(registry, names.0, &mut sent.values);
+        if !cvars.is_empty() {
+            requests.write(HostRequest::SetHostCvars { server, cvars });
         }
     }
 }
@@ -92,6 +148,7 @@ fn handle_server_events(
     mut commands: Commands,
     mut events: MessageReader<ServerEvent>,
     mut clients: Query<(Entity, &HostOf, &mut LocalServer)>,
+    hosted_cvars: Query<&HostedServerCvars>,
     mut prints: MessageWriter<ConsolePrint>,
 ) {
     for event in events.read() {
@@ -120,6 +177,14 @@ fn handle_server_events(
             ServerEvent::CommandList { server, names } => {
                 for (.., mut local) in clients.iter_mut().filter(|(_, host, _)| host.0 == *server) {
                     local.set_commands(names.iter().cloned());
+                }
+            }
+            ServerEvent::SetHostCvar { server, name, value } => {
+                for (client, ..) in clients.iter().filter(|(_, host, _)| host.0 == *server) {
+                    // The server can only set the cvars that it was sent.
+                    if hosted_cvars.get(client).is_ok_and(|names| names.0.contains(&&**name)) {
+                        commands.trigger(SetCvar::new(client, name.clone(), value.clone()));
+                    }
                 }
             }
         }
@@ -196,7 +261,10 @@ impl Plugin for SeismonListenServerPlugin {
         };
 
         // Clients are attached before they run their first commands.
-        app.add_systems(PreUpdate, attach_clients(server).before(CommandsSystems))
+        app.add_systems(
+            PreUpdate,
+            (attach_clients(server), sync_host_cvars).chain().before(CommandsSystems),
+        )
             .add_systems(
                 PostUpdate,
                 (
@@ -208,5 +276,40 @@ impl Plugin for SeismonListenServerPlugin {
                 ),
             )
             .add_systems(Last, shutdown_on_remote_connect.run_if(on_message::<NewConnection>));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changed_host_cvars_sends_only_changes() {
+        let mut registry = Registry::new();
+        registry.insert_cvar("viewsize", "100", "");
+        registry.insert_cvar("crosshair", "1", "");
+        registry.insert_cvar("not_hosted", "1", "");
+        let names = ["viewsize", "crosshair", "missing"];
+        let mut sent = HashMap::new();
+
+        // Everything that exists, at first.
+        let mut first = changed_host_cvars(&registry, &names, &mut sent);
+        first.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            first,
+            [
+                ("crosshair".to_owned(), CvarValue::from("1")),
+                ("viewsize".to_owned(), CvarValue::from("100")),
+            ]
+        );
+
+        // Then only what changed.
+        registry.set_cvar("viewsize", "120").unwrap();
+        registry.set_cvar("not_hosted", "2").unwrap();
+        assert_eq!(
+            changed_host_cvars(&registry, &names, &mut sent),
+            [("viewsize".to_owned(), CvarValue::from("120"))]
+        );
+        assert!(changed_host_cvars(&registry, &names, &mut sent).is_empty());
     }
 }

@@ -444,6 +444,10 @@ fn main() -> ExitCode {
             game: opt.game.clone(),
             main_menu: menu::build_main_menu,
             configure_client: Box::new(move |client| configure_client(client, stuff.clone())),
+            // Arcane Dimensions' cutscene cameras (`misc_camera.qc`) save these from the server,
+            // set `viewsize 120` and `crosshair 0` to hide the HUD and crosshair, and restore the
+            // saved values when the cutscene ends.
+            hosted_server_cvars: &["viewsize", "crosshair"],
         })
         .add_plugins(listen_server)
         .add_systems(Startup, startup);

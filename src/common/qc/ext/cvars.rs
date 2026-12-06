@@ -107,10 +107,15 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
     })
     .register("cvar_string", |name: S| {
         with_vm_ctx(|ctx| {
-            let registry = ctx.registry()?;
-            Ok(match registry.cvar_value(lossy(&name)) {
-                Ok(value) => qc_string(value.to_string()),
-                Err(_) => V(QcString::from("")),
+            let name = lossy(&name);
+            let value = ctx
+                .registry()?
+                .cvar_value(&name)
+                .ok()
+                .or_else(|| ctx.host_cvars().and_then(|host| host.get(&name)).cloned());
+            Ok(match value {
+                Some(value) => qc_string(value.to_string()),
+                None => V(QcString::from("")),
             })
         })
     })
@@ -135,7 +140,17 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
         })
     })
     .register("cvar_type", |name: S| {
-        with_vm_ctx(|ctx| Ok(cvar_type_flags(ctx.registry()?, &lossy(&name)) as f32))
+        with_vm_ctx(|ctx| {
+            let name = lossy(&name);
+            let flags = match cvar_type_flags(ctx.registry()?, &name) {
+                // The host's cvars are the engine's.
+                0 if ctx.host_cvars().is_some_and(|host| host.get(&name).is_some()) => {
+                    cvar_type::EXISTS | cvar_type::ENGINE
+                }
+                flags => flags,
+            };
+            Ok(flags as f32)
+        })
     })
     .register("checkcommand", |name: S| {
         with_vm_ctx(|ctx| Ok(check_command(ctx.registry()?, &lossy(&name))))

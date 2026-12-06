@@ -21,7 +21,7 @@ pub use self::host::HostRequest;
 use std::time::Duration;
 
 use bevy_mod_commands::{
-    Cmd, CmdName, CommandOutput, ConsoleError, CvarCache, CvarCacheExt as _, OutputType,
+    Cmd, CmdName, CommandOutput, ConsoleError, CvarCache, CvarCacheExt as _, CvarValue, OutputType,
     PendingCommands, Registry, RunCmd, UnhandledCmd, registry_entity,
 };
 use bevy_mod_scripting::asset::ScriptAsset;
@@ -145,6 +145,8 @@ pub enum ServerEvent {
     /// The names of the server's commands, cvars and aliases, in reply to
     /// [`HostRequest::ListCommands`].
     CommandList { server: Entity, names: Vec<String> },
+    /// The server set one of its host's cvars (see [`HostCvars`](crate::common::console::HostCvars)).
+    SetHostCvar { server: Entity, name: String, value: CvarValue },
 }
 
 /// Spawns a server entity, with the server's commands and cvars registered on its [`Registry`].

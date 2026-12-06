@@ -29,7 +29,10 @@ use bevy_mod_scripting::bindings::{
 };
 use bevy_mod_scripting_qcvm::{QcField, QcString, qcvm::Type};
 
-use crate::common::script::{self, ScriptSchema};
+use crate::common::{
+    console::HostCvars,
+    script::{self, ScriptSchema},
+};
 
 pub use self::{
     storage::{QcComponentIds, QcHandle, QcStorage, QcStorageImpl},
@@ -155,6 +158,20 @@ impl QcVmCtx<'_> {
         let registry = registry_entity(self.world, console)
             .ok_or_else(|| qc_error(format!("The console {console} has no registry")))?;
         Ok(self.world.get_mut::<Registry>(registry).expect("Checked by `registry_entity`"))
+    }
+
+    /// The copy of the cvars of the console that hosts this VM's console, if it has one (e.g. a
+    /// listen server's copy of its client's cvars). Cvars that the VM's own registry doesn't have
+    /// are read from and set on this instead.
+    pub fn host_cvars(&self) -> Option<&HostCvars> {
+        let registry = registry_entity(self.world, self.console().ok()?)?;
+        self.world.get::<HostCvars>(registry)
+    }
+
+    /// See [`QcVmCtx::host_cvars`].
+    pub fn host_cvars_mut(&mut self) -> Option<Mut<'_, HostCvars>> {
+        let registry = registry_entity(self.world, self.console().ok()?)?;
+        self.world.get_mut::<HostCvars>(registry)
     }
 
     /// What the calling VM's script defines.
