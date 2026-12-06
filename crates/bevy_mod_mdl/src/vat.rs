@@ -129,7 +129,10 @@ pub fn build_vat(
     let mut column_of = HashMap::<(u32, [u32; 2]), u32>::new();
     let mut indices = Vec::with_capacity(tris.len() * 3);
     for tri in tris {
-        for &vertex in tri.indices() {
+        // MDL triangles wind clockwise seen from the front, but Bevy's front faces are
+        // counter-clockwise.
+        let [a, b, c] = *tri.indices();
+        for vertex in [a, c, b] {
             let uv = texcoords[vertex as usize].to_bevy(texture_size, tri.faces_front());
             let column =
                 *column_of.entry((vertex, [uv.x.to_bits(), uv.y.to_bits()])).or_insert_with(|| {
@@ -370,6 +373,23 @@ mod tests {
             let n = decode_normal(texel(&build, column as u32, build.rows + frame));
             assert!((n.length() - 1.).abs() < 0.02, "normal {n} not unit length");
             assert!(n.dot(tetra(0.)[vertex] - centroid) > 0., "normal {n} points inwards");
+        }
+    }
+
+    /// Bevy's front faces are counter-clockwise, so every triangle must wind counter-clockwise
+    /// seen from outside the model.
+    #[test]
+    fn triangles_wind_counter_clockwise_from_outside() {
+        let build = build();
+        let columns = vat_column_vertices(&build);
+        let positions = tetra(0.);
+        let centroid = positions.iter().sum::<Vec3>() / 4.;
+        let indices: Vec<usize> = build.mesh.indices().unwrap().iter().collect();
+        assert_eq!(indices.len(), tris().len() * 3);
+        for tri in indices.as_chunks::<3>().0 {
+            let [a, b, c] = tri.map(|column| positions[columns[column]]);
+            let facing = (b - a).cross(c - a);
+            assert!(facing.dot((a + b + c) / 3. - centroid) > 0., "{tri:?} winds clockwise");
         }
     }
 

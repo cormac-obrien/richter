@@ -267,13 +267,7 @@ pub struct RawMdl {
 impl RawMdl {
     // See https://github.com/id-Software/Quake/blob/master/WinQuake/r_alias.c#L337-L407
     pub fn transform(&self) -> Transform {
-        // TODO: For some reason this seems to rotate models 180 degrees instead of flipping them as we might
-        // expect. Inverting X seems to do nothing, only inverting Y. This makes e.g. ogres left-handed instead
-        // of right, but at least makes them face the correct direction.
-        const MODEL_FUDGE_SCALE: Vec3 = Vec3::new(1., -1., 1.);
-
-        Transform::from_translation(MODEL_FUDGE_SCALE * self.scale_origin)
-            .with_scale(MODEL_FUDGE_SCALE * self.scale)
+        Transform::from_translation(self.scale_origin).with_scale(self.scale)
     }
 
     pub fn scale_origin(&self) -> Vec3 {
