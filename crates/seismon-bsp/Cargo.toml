@@ -16,7 +16,7 @@ exclude = [
 keywords = ["bevy"]
 description = "Seismon's fork of `bevy_trenchbroom`"
 
-version.workspace = true
+version = "0.4.2"
 repository.workspace = true
 
 [dependencies]

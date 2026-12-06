@@ -1,6 +1,6 @@
 [package]
 name = "seismon-utils"
-version.workspace = true
+version = "0.4.1"
 edition = "2024"
 authors = ["Eira Fransham <eira.fransham@gmail.com>"]
 description = "General utilities for Seismon"

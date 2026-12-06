@@ -38,7 +38,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.3"
+version = "0.5.0-pre-0"
 # Needs to be licensed under GPL to be compatible with Quake 1's license (since it was used
 # as reference for many functions in the server).
 license = "GPL-2.0"
