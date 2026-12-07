@@ -304,7 +304,10 @@ fn cmd_save(
                     world.insert_resource(PendingSave(saved));
                     Default::default()
                 }
-                Err(e) => e.to_string().into(),
+                Err(e) => {
+                    error!("{e}");
+                    e.to_string().into()
+                }
             };
         }
         (Some(name), false) => save(world, caller, &name),
@@ -313,7 +316,10 @@ fn cmd_save(
 
     match result {
         Ok(_) => default(),
-        Err(e) => e.to_string().into(),
+        Err(e) => {
+            error!("{e}");
+            e.to_string().into()
+        }
     }
 }
 
@@ -653,7 +659,17 @@ fn save_vm_global(
                 .map(|v| Some(SavedValue::Vector(v)))
                 .map_err(|e| e.to_string());
         }
-        VmType::Scalar(scalar) => scalar,
+        VmType::Scalar(
+            scalar @ (VmScalarType::Float
+            | VmScalarType::String
+            | VmScalarType::Entity
+            | VmScalarType::Function),
+        ) => scalar,
+        // FTEQW allows pointers for some reason, but it doesn't load or save them and I
+        // have no idea how it uses them. The QBJ3 source calls FTE's pointer support
+        // "madness", and I'm inclined to agree. It only seems to be used for preventing
+        // the CD track from restarting between levels?
+        VmType::Scalar(_) => return Ok(None),
     };
 
     let value = vm.global(def.offset).map_err(|e| e.to_string())?;

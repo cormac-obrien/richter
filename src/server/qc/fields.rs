@@ -11,8 +11,12 @@
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use bevy_mod_scripting_qcvm::{QcEntity, QcString, qcvm::Type};
+use bevy_mod_scripting_qcvm::{
+    QcEntity, QcString,
+    qcvm::{Address as _, Type},
+};
 use hashbrown::HashMap;
+use qcvm_defs_quake1::FieldAddr;
 use snafu::Snafu;
 
 use crate::{
@@ -353,7 +357,8 @@ pub struct QcFieldTable {
     accesses: Vec<(String, FieldAccess)>,
     /// Names of the fields at each offset, used for `find`, which is passed a field offset.
     by_offset: HashMap<u16, String>,
-    /// The fields in the `progs.dat` (without the `_x` etc. aliases of vectors), in offset order.
+    /// The fields in the `progs.dat`, one per storage location, in offset order (see
+    /// [`Self::fields`]).
     fields: Vec<FieldInfo>,
     /// The zero value of each slot in [`QcExtraFields`].
     extra_zero: Vec<QcValue>,
@@ -365,16 +370,19 @@ impl QcFieldTable {
     pub fn new(field_defs: &[ScriptVar], world: Entity) -> Self {
         let mut by_name = HashMap::new();
         let mut accesses = Vec::new();
-        let mut insert = |name: String, access: FieldAccess| {
-            by_name.insert(name.clone(), accesses.len() as u32);
-            accesses.push((name, access));
-        };
         for &(name, accessor) in PROGDEFS_FIELD_ACCESSORS.iter() {
-            insert(name.to_owned(), FieldAccess::Component(accessor));
+            insert_access(
+                &mut by_name,
+                &mut accesses,
+                name.to_owned(),
+                FieldAccess::Component(accessor),
+            );
         }
         let mut by_offset = HashMap::new();
         let mut extra_zero = Vec::new();
         let mut fields = Vec::new();
+        // Figure out the canonical name per-offset. Kinda janky but whatever.
+        let mut canonical = HashMap::<(u16, Type), String>::new();
 
         let mut defs = field_defs.iter().collect::<Vec<_>>();
         // Vectors first, so that the `_x` etc. aliases can be recognised.
@@ -406,9 +414,31 @@ impl QcFieldTable {
                 continue;
             }
 
-            fields.push(FieldInfo { name: name.clone(), offset: def.offset, kind });
+            if let Some(canonical) = canonical.get(&(def.offset, kind)) {
+                alias_access(&mut by_name, &mut accesses, canonical, &name, kind);
+                continue;
+            }
 
             if def.offset < PROGDEFS_FIELD_COUNT {
+                // TODO: This is only for Q1 (NetQuake) defs. We can probably do better.
+                let Some(addr) = FieldAddr::from_u16_typed(def.offset, kind) else {
+                    warn!(
+                        "Field {name} has offset {} and type {kind}, which isn't a `progdefs.h` \
+                         field",
+                        def.offset
+                    );
+                    continue;
+                };
+                let canonical_name = addr.name();
+                if canonical_name != name {
+                    alias_access(&mut by_name, &mut accesses, canonical_name, &name, kind);
+                }
+                canonical.insert((def.offset, kind), canonical_name.to_owned());
+                fields.push(FieldInfo {
+                    name: canonical_name.to_owned(),
+                    offset: def.offset,
+                    kind,
+                });
                 continue;
             }
 
@@ -421,7 +451,9 @@ impl QcFieldTable {
             if kind == Type::Vector {
                 for (i, axis) in ["x", "y", "z"].iter().enumerate() {
                     extra_zero[slot + i] = QcValue::Float(0.);
-                    insert(
+                    insert_access(
+                        &mut by_name,
+                        &mut accesses,
                         format!("{name}_{axis}"),
                         FieldAccess::Extra { slot: slot + i, kind: Type::Float },
                     );
@@ -433,13 +465,17 @@ impl QcFieldTable {
                 extra_zero[slot] = zero;
             }
 
-            insert(name, FieldAccess::Extra { slot, kind });
+            canonical.insert((def.offset, kind), name.clone());
+            fields.push(FieldInfo { name: name.clone(), offset: def.offset, kind });
+            insert_access(&mut by_name, &mut accesses, name, FieldAccess::Extra { slot, kind });
         }
 
         Self { by_name, accesses, by_offset, fields, extra_zero }
     }
 
-    /// The fields defined by the `progs.dat`, in offset order (without vector component aliases).
+    /// The fields defined by the `progs.dat`, one per storage location, in offset order.
+    ///
+    /// Per-offset unique, i.e. doesn't include aliases or field accessors for vectors.
     pub fn fields(&self) -> &[FieldInfo] {
         &self.fields
     }
@@ -562,6 +598,39 @@ impl QcFieldTable {
     }
 }
 
+/// Adds an accessor for the field `name`.
+fn insert_access(
+    by_name: &mut HashMap<String, u32>,
+    accesses: &mut Vec<(String, FieldAccess)>,
+    name: String,
+    access: FieldAccess,
+) {
+    by_name.insert(name.clone(), accesses.len() as u32);
+    accesses.push((name, access));
+}
+
+/// Makes `alias` (and its `_x` etc. components, for vectors) access the field `canonical`.
+fn alias_access(
+    by_name: &mut HashMap<String, u32>,
+    accesses: &mut Vec<(String, FieldAccess)>,
+    canonical: &str,
+    alias: &str,
+    kind: Type,
+) {
+    let mut names = vec![(canonical.to_owned(), alias.to_owned())];
+    if kind == Type::Vector {
+        names.extend(
+            ["x", "y", "z"].map(|axis| (format!("{canonical}_{axis}"), format!("{alias}_{axis}"))),
+        );
+    }
+    for (canonical, alias) in names {
+        if let Some(&index) = by_name.get(&canonical) {
+            let access = accesses[index as usize].1;
+            insert_access(by_name, accesses, alias, access);
+        }
+    }
+}
+
 /// The field and global tables for the current level.
 #[derive(Resource, Clone)]
 pub struct QcTables {
@@ -591,5 +660,46 @@ mod tests {
             );
         }
         assert_eq!(PROGDEFS_FIELD_ACCESSORS.len(), FieldAddr::VARIANTS.len());
+    }
+    #[test]
+    fn same_offset_defs_are_aliases() {
+        let var = |name: &str, offset: u16, ty: Type| ScriptVar { name: name.into(), offset, ty };
+        let currentammo = FieldAddr::from_name("currentammo").unwrap().to_u16();
+        let first = PROGDEFS_FIELD_COUNT;
+        let defs = [
+            var("currentammo", currentammo, Type::Float),
+            var("ammofieldlist[0]", currentammo, Type::Float),
+            var("a", first, Type::Float),
+            var("b", first, Type::Float),
+            var("v", first + 1, Type::Vector),
+            var("v_x", first + 1, Type::Float),
+            var("v_y", first + 2, Type::Float),
+            var("v_z", first + 3, Type::Float),
+            var("w", first + 1, Type::Vector),
+            var("w_x", first + 1, Type::Float),
+            var("w_y", first + 2, Type::Float),
+            var("w_z", first + 3, Type::Float),
+        ];
+
+        let mut world = World::new();
+        let worldspawn = world.spawn_empty().id();
+        let entity = world.spawn(qc_entity_bundle(worldspawn, 1)).id();
+        let table = QcFieldTable::new(&defs, worldspawn);
+
+        let names = table.fields().iter().map(|field| field.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(names, ["currentammo", "a", "v"]);
+
+        let pairs = [
+            ("ammofieldlist[0]", "currentammo", QcValue::Float(55.)),
+            ("currentammo", "ammofieldlist[0]", QcValue::Float(12.)),
+            ("b", "a", QcValue::Float(3.)),
+            ("w", "v", QcValue::Vector(Vec3::new(1., 2., 3.))),
+            ("w_y", "v_y", QcValue::Float(5.)),
+            ("v_z", "w_z", QcValue::Float(6.)),
+        ];
+        for (set, get, value) in pairs {
+            table.set(&mut world, entity, set, value.clone()).unwrap();
+            assert_eq!(table.get(&world, entity, get).unwrap(), value, "{set} -> {get}");
+        }
     }
 }
