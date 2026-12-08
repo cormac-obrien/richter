@@ -22,6 +22,7 @@
 
 pub mod builtins;
 pub mod draw;
+pub mod ext;
 pub mod hooks;
 pub mod models;
 pub mod physics;
@@ -31,14 +32,14 @@ pub mod storage;
 pub mod stubs;
 
 use bevy::prelude::*;
-use bevy_mod_commands::{RegisterCmdExt as _, Registry};
+use bevy_mod_commands::Registry;
 use bevy_mod_scripting::{
     asset::ScriptAsset,
     bindings::{NamespaceBuilder, ScriptValue},
 };
 use bevy_mod_scripting_qcvm::{
     QcEntity, QcVmConfig,
-    qcvm::{MissingArguments, QcDefs as _, VmOptions},
+    qcvm::{MissingArguments, VmOptions},
 };
 use qcvm_defs_csqc::{CSQC_API_VERSION, entry_points};
 
@@ -53,7 +54,10 @@ use crate::{
         hud::HudIntermission, input::InputFocus,
     },
     common::{
-        qc::{CsqcBuiltins, QcStorage, QcValue, add_core_plugin, core_builtins::core_builtins},
+        qc::{
+            CsqcBuiltins, QcStorage, QcValue, add_core_plugin, core_builtins::core_builtins,
+            ext::add_shared_extensions, extension::SeismonExtensionPlugin,
+        },
         script::{self, ScriptSchema},
     },
 };
@@ -138,7 +142,7 @@ pub const HOST_GLOBALS: &[&str] = &[
 
 /// The configuration of the CSQC VM, for the worldspawn that `csprogs.dat` is attached to.
 pub fn vm_config() -> QcVmConfig {
-    QcVmConfig::new::<CsqcBuiltins>(&qcvm_defs_csqc::Csqc)
+    QcVmConfig::new::<CsqcBuiltins>(std::sync::Arc::new(qcvm_defs_csqc::Csqc))
         .with_options(VmOptions {
             // As for the server's VM: QuakeC compilers allow calls with missing arguments.
             missing_arguments: MissingArguments::Stale,
@@ -156,15 +160,21 @@ pub fn csqc_draws_scene(csqc: Option<Res<Csqc>>) -> bool {
     csqc.is_some_and(|csqc| csqc.mode == CsqcMode::Full)
 }
 
-/// Registers the CSQC builtins: the [`core_builtins`] shared with the server, and stubs for the
-/// rest (see [`stubs`]).
-pub fn register_builtins(world: &mut World) {
-    let mut ns = NamespaceBuilder::<CsqcBuiltins>::new_unregistered(world);
+/// Registers the CSQC builtins (the [`core_builtins`] shared with the server, CSQC's own, and stubs
+/// for the rest, see [`stubs`]) and adds CSQC's engine extensions.
+pub fn register_builtins(app: &mut App) {
+    let mut ns = NamespaceBuilder::<CsqcBuiltins>::new_unregistered(app.world_mut());
     core_builtins(&mut ns);
-    crate::common::qc::ext::ext_builtins(&mut ns);
     builtins::register(&mut ns);
-    stubs::extension_builtins(&mut ns);
     stubs::csqc_only_builtins(&mut ns);
+
+    add_shared_extensions::<CsqcBuiltins>(app);
+    app.add_plugins((
+        SeismonExtensionPlugin::<_, CsqcBuiltins>::new(ext::CsqcExtension)
+            .filter::<crate::client::ClientSide>(),
+        SeismonExtensionPlugin::<_, CsqcBuiltins>::new(ext::PolygonExtension).hidden(),
+        SeismonExtensionPlugin::<_, CsqcBuiltins>::new(ext::SurfaceQueryExtension).hidden(),
+    ));
 }
 
 /// Calls the CSQC entry point `name` if CSQC is loaded and defines it, returning what it returned
@@ -589,18 +599,13 @@ fn client_root(world: &World) -> Option<Entity> {
     world.try_query_filtered::<Entity, With<ClientRoot>>()?.iter(world).next()
 }
 
-/// Registers CSQC's cvars on the client.
-pub fn register_cvars(client: &mut EntityWorldMut) {
-    client.cvar("cl_nocsqc", "0", "Set to 1 to never use client-side QuakeC (csprogs.dat)");
-}
-
 /// Runs client-side QuakeC.
 pub struct CsqcPlugin;
 
 impl Plugin for CsqcPlugin {
     fn build(&self, app: &mut App) {
         add_core_plugin(app);
-        register_builtins(app.world_mut());
+        register_builtins(app);
 
         app.init_resource::<CsqcDrawList>()
             .init_resource::<CsqcScene>()
@@ -699,23 +704,25 @@ mod tests {
 
     #[test]
     fn every_core_csqc_builtin_is_registered() {
-        let mut world = World::new();
-        register_builtins(&mut world);
+        let mut app = App::new();
+        register_builtins(&mut app);
+        let world = app.world();
 
         let names = qcvm_defs_csqc::BuiltinAddr::VARIANTS
             .iter()
             .map(|addr| addr.name())
             .chain(qcvm_defs_csqc::builtins::NAMED_BUILTINS.iter().copied());
         for name in names {
-            assert!(registered(&world, TypeId::of::<CsqcBuiltins>(), name), "{name}");
+            assert!(registered(world, TypeId::of::<CsqcBuiltins>(), name), "{name}");
         }
     }
 
     #[test]
     fn core_builtins_are_shared_and_not_stubbed() {
-        let mut world = World::new();
-        register_builtins(&mut world);
-        crate::server::qc::builtins::register(&mut world);
+        let mut app = App::new();
+        register_builtins(&mut app);
+        crate::server::qc::register_builtins(&mut app);
+        let world = app.world();
 
         let ext = crate::common::qc::ext::ext_builtin_names();
         let shared = CORE_BUILTINS.iter().copied().chain(ext.iter().map(String::as_str));
@@ -728,8 +735,77 @@ mod tests {
         assert_eq!(csqc_count, 289);
 
         for name in shared {
-            assert!(registered(&world, TypeId::of::<SsqcBuiltins>(), name), "{name}");
-            assert!(registered(&world, TypeId::of::<CsqcBuiltins>(), name), "{name}");
+            assert!(registered(world, TypeId::of::<SsqcBuiltins>(), name), "{name}");
+            assert!(registered(world, TypeId::of::<CsqcBuiltins>(), name), "{name}");
         }
+    }
+
+    /// The engine extensions that `checkextension` reports for each VM.
+    #[test]
+    fn advertised_extensions() {
+        const SHARED: &[&str] = &[
+            "DP_QC_ASINACOSATANATAN2TAN",
+            "DP_QC_COPYENTITY",
+            "DP_QC_CRC16",
+            "DP_QC_CVAR_DEFSTRING",
+            "DP_QC_CVAR_DESCRIPTION",
+            "DP_QC_CVAR_STRING",
+            "DP_QC_CVAR_TYPE",
+            "DP_QC_DIGEST",
+            "DP_QC_EDICT_NUM",
+            "DP_QC_ENTITYDATA",
+            "DP_QC_ENTITYSTRING",
+            "DP_QC_ETOS",
+            "DP_QC_FINDCHAIN",
+            "DP_QC_FINDCHAINFLAGS",
+            "DP_QC_FINDCHAINFLOAT",
+            "DP_QC_FINDCHAIN_TOFIELD",
+            "DP_QC_FINDFLAGS",
+            "DP_QC_FINDFLOAT",
+            "DP_QC_LOG",
+            "DP_QC_MINMAXBOUND",
+            "DP_QC_MULTIPLETEMPSTRINGS",
+            "DP_QC_NUM_FOR_EDICT",
+            "DP_QC_RANDOMVEC",
+            "DP_QC_SINCOSSQRTPOW",
+            "DP_QC_SPRINTF",
+            "DP_QC_STRFTIME",
+            "DP_QC_STRINGBUFFERS",
+            "DP_QC_STRINGBUFFERS_CVARLIST",
+            "DP_QC_STRINGCOLORFUNCTIONS",
+            "DP_QC_STRING_CASE_FUNCTIONS",
+            "DP_QC_STRREPLACE",
+            "DP_QC_TOKENIZEBYSEPARATOR",
+            "DP_QC_TOKENIZE_CONSOLE",
+            "DP_QC_UNLIMITEDTEMPSTRINGS",
+            "DP_QC_URI_ESCAPE",
+            "DP_QC_VECTORVECTORS",
+            "DP_REGISTERCVAR",
+            "DP_SV_PRINT",
+            "EXT_BITSHIFT",
+            "FTE_QC_CHECKCOMMAND",
+            "FTE_QC_CROSSPRODUCT",
+            "FTE_QC_PERSISTENTTEMPSTRINGS",
+            "FTE_STRINGS",
+            "KRIMZON_SV_PARSECLIENTCOMMAND",
+            "ZQ_QC_STRINGS",
+        ];
+        const CSQC_ONLY: &[&str] =
+            &["DP_QC_GETLIGHT", "DP_QC_TRACEBOX", "DP_QC_TRACETOSS", "DP_SV_POINTSOUND"];
+
+        let mut app = App::new();
+        register_builtins(&mut app);
+        crate::server::qc::register_builtins(&mut app);
+        let extensions = app.world().resource::<crate::common::qc::extension::SeismonExtensions>();
+
+        let sorted = |namespace| {
+            let mut names = extensions.advertised_names(namespace);
+            names.sort_unstable();
+            names
+        };
+        let mut csqc = SHARED.iter().chain(CSQC_ONLY).copied().collect::<Vec<_>>();
+        csqc.sort_unstable();
+        assert_eq!(sorted(TypeId::of::<SsqcBuiltins>()), SHARED);
+        assert_eq!(sorted(TypeId::of::<CsqcBuiltins>()), csqc);
     }
 }

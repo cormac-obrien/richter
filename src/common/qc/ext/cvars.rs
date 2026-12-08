@@ -3,13 +3,15 @@
 use bevy::prelude::*;
 use bevy_mod_commands::{CmdKind, Registry};
 use bevy_mod_scripting::bindings::{NamespaceBuilder, V};
+use bevy_mod_scripting_qcvm::qcvm::{BuiltinListDefs, QcDefs};
 use bevy_mod_scripting_qcvm::{QcString, builtin_argc};
 
-use super::{buffers::with_buffers, qc_string};
+use super::qc_string;
 use crate::common::{
     console::ConsolePrint,
     qc::{
         QC_CREATED_HELP,
+        extension::SeismonExtension,
         stub::{S, string},
         text::wildcmp,
         with_vm_ctx,
@@ -91,7 +93,36 @@ fn lossy(s: &S) -> String {
     String::from_utf8_lossy(string(s)).into_owned()
 }
 
-pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
+/// Cvar and console builtins (`registercvar`, `cvar_string`, `checkcommand`, `print` etc.).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CvarExtension;
+
+/// The numbers of [`CvarExtension`]'s builtins, as numbered by DarkPlaces and FTEQW.
+static CVAR_BUILTINS: BuiltinListDefs = BuiltinListDefs(&[(339, "print")]);
+
+impl SeismonExtension for CvarExtension {
+    fn names(&self) -> &'static [&'static str] {
+        &[
+            "DP_QC_CVAR_DEFSTRING",
+            "DP_QC_CVAR_DESCRIPTION",
+            "DP_QC_CVAR_STRING",
+            "DP_QC_CVAR_TYPE",
+            "DP_REGISTERCVAR",
+            "DP_SV_PRINT",
+            "FTE_QC_CHECKCOMMAND",
+        ]
+    }
+
+    fn defs(&self) -> Option<&'static dyn QcDefs> {
+        Some(&CVAR_BUILTINS)
+    }
+
+    fn builtins<N: 'static>(&self, ns: &mut NamespaceBuilder<'_, N>) {
+        register(ns);
+    }
+}
+
+fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
     ns.register("registercvar", |name: S, value: S, _flags: f32| {
         // FTEQW ignores the default value unless the flags are passed too.
         let value = if builtin_argc() > 2 { lossy(&value) } else { String::new() };
@@ -151,18 +182,6 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
     })
     .register("checkcommand", |name: S| {
         with_vm_ctx(|ctx| Ok(check_command(ctx.registry()?, &lossy(&name))))
-    })
-    .register("buf_cvarlist", |handle: f32, pattern: S, antipattern: S| {
-        with_vm_ctx(|ctx| {
-            let names = cvar_list(ctx.registry()?, string(&pattern), string(&antipattern));
-            with_buffers(ctx, |buffers| {
-                if let Some(buffer) = buffers.get_mut(handle) {
-                    buffer.strings =
-                        names.into_iter().map(|name| Some(name.into_bytes())).collect();
-                }
-            });
-            Ok(())
-        })
     })
     .register("print", |a: S, b: S, c: S, d: S, e: S, f: S, g: S, h: S| {
         let args = [&a, &b, &c, &d, &e, &f, &g, &h];

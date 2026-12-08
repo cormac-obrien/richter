@@ -131,6 +131,10 @@ pub struct SeismonClientPlugin<
 #[require(input::MouseDelta, saves::LastSave)]
 pub struct ClientRoot;
 
+/// Filters QuakeC engine extensions to the client: CSQC and the client's console (see
+/// [`SeismonExtensionPlugin::filter`](crate::common::qc::extension::SeismonExtensionPlugin::filter)).
+pub type ClientSide = With<ClientRoot>;
+
 /// The names of the client's cvars that a listen server in the same process can get/set on the client entity
 /// (see [`SeismonClientPlugin::local_client_replicated_cvars_whitelist`]). Whatever runs the server keeps the server's
 /// copy of these up to date.
@@ -596,7 +600,6 @@ where
         ));
         register_core_commands(&mut client);
         cvars::register_cvars(&mut client);
-        csqc::register_cvars(&mut client);
         commands::register_commands(&mut client);
         fog::register_commands(&mut client);
         skybox::register_commands(&mut client);

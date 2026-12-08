@@ -1,9 +1,10 @@
-//! Extension builtins that don't depend on which side (server or client) they run on: maths,
-//! strings, string buffers, tokenizing, cvars, entity introspection and files.
+//! The engine extensions that don't depend on which side (server or client) they run on: maths,
+//! strings, string buffers, tokenizing, cvars, entities, reflection and files (see
+//! [`SeismonExtensionsPlugins`]).
 //!
-//! These are FTEQW and DarkPlaces extensions to Quake's builtins, and like in FTEQW they are
-//! registered for both the server's QuakeC and CSQC (see [`ext_builtins`]). FTEQW's `pr_bgcmd.c` is
-//! the reference for their behaviour.
+//! These are FTEQW and DarkPlaces extensions to Quake's builtins, and like in FTEQW they are added
+//! for both the server's QuakeC and CSQC. FTEQW's `pr_bgcmd.c` is the reference for their
+//! behavior.
 //!
 //! This VM has no integer opcodes (CRC 5927 `progs.dat`s are compiled for vanilla Quake), so
 //! FTEQW's `int` values are floats: builtins that take or return `int` (`stoi`, `ftoi` etc.) use
@@ -15,201 +16,90 @@
 pub mod buffers;
 pub mod cvars;
 pub mod entities;
+pub mod extension_query;
 pub mod files;
-pub mod functions;
 pub mod math;
 pub mod printf;
+pub mod reflection;
 pub mod strings;
 pub mod tokens;
 
-use bevy::prelude::*;
+use std::marker::PhantomData;
+
+use bevy::{app::PluginGroupBuilder, prelude::*};
 use bevy_mod_scripting::bindings::{
-    InteropError, NamespaceBuilder, ReflectBase, ScriptValue, ThreadWorldContainer, V,
+    InteropError, ReflectBase, ScriptValue, ThreadWorldContainer, V,
 };
-use bevy_mod_scripting_qcvm::{
-    QcEntity, QcField, QcString,
-    qcvm::{BuiltinAddress, QcDefs, strum::VariantArray},
+use bevy_mod_scripting_qcvm::{QcEntity, QcField, QcString};
+
+pub use self::{
+    buffers::StringBufferExtension, cvars::CvarExtension, entities::EntitySearchExtension,
+    extension_query::ExtensionQueryExtension, files::FileExtension, math::MathExtension,
+    reflection::ReflectionExtension, strings::StringHandlingExtension, tokens::TokenizerExtension,
 };
-use qcvm_defs_quake1::{BuiltinAddr, FieldAddr, GlobalAddr, Quake1};
+use crate::common::{
+    qc::extension::{SeismonExtension, SeismonExtensionPlugin},
+    script::ScriptFn,
+};
 
-use crate::common::script::ScriptFn;
-
-/// Registers the extension builtins that both SSQC and CSQC have.
-pub fn ext_builtins<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
-    math::register(ns);
-    strings::register(ns);
-    buffers::register(ns);
-    tokens::register(ns);
-    cvars::register(ns);
-    entities::register(ns);
-    files::register(ns);
-    functions::register(ns);
-}
-
-/// The defs of the `progs.dat`s that seismon runs: [`Quake1`]'s globals and fields, with the
-/// numbers of the extension builtins that seismon supports on top of Quake's.
+/// Guarantees about how the VM works, which every VM has: temporary strings are never freed while
+/// QuakeC can still use them.
 ///
-/// Builtins whose number is known to the defs are dispatched by number under their canonical name,
-/// so `progs.dat`s can declare them under any name (e.g. Arcane Dimensions' `ext_min3 = #94`).
-/// Extension builtins that aren't listed here are still looked up by their name in the `progs.dat`.
-#[derive(Debug, Copy, Clone, Default)]
-pub struct SeismonDefs;
+/// This is part of the engine rather than optional, so it isn't in [`SeismonExtensionsPlugins`]:
+/// it's added by whatever sets up a VM's namespace.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CoreExtension;
 
-impl QcDefs for SeismonDefs {
-    type GlobalAddr = GlobalAddr;
-    type FieldAddr = FieldAddr;
-    type BuiltinAddr = SeismonBuiltinAddr;
-
-    const CRC: i32 = <Quake1 as QcDefs>::CRC;
-}
-
-/// Extension builtins that seismon knows the numbers of, as numbered by DarkPlaces and FTEQW.
-///
-/// These are dispatched by number, as `progs.dat`s can be compiled without builtin names. They
-/// include both the builtins of [`ext_builtins`] and side-specific ones (e.g. SSQC's `addstat`).
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
-pub enum ExtBuiltinAddr {
-    /// `#60`: `sin` (`DP_QC_SINCOSSQRTPOW`)
-    Sin,
-    /// `#61`: `cos` (`DP_QC_SINCOSSQRTPOW`)
-    Cos,
-    /// `#62`: `sqrt` (`DP_QC_SINCOSSQRTPOW`)
-    Sqrt,
-    /// `#91`: `randomvec` (`DP_QC_RANDOMVEC`)
-    RandomVec,
-    /// `#94`: `min` (`DP_QC_MINMAXBOUND`)
-    Min,
-    /// `#95`: `max` (`DP_QC_MINMAXBOUND`)
-    Max,
-    /// `#96`: `bound` (`DP_QC_MINMAXBOUND`)
-    Bound,
-    /// `#97`: `pow` (`DP_QC_SINCOSSQRTPOW`)
-    Pow,
-    /// `#99`: `checkextension`
-    CheckExtension,
-    /// `#218`: `bitshift` (`EXT_BITSHIFT`)
-    BitShift,
-    /// `#232`: `addstat` (SSQC only, see the stub in `server::qc::builtins`)
-    AddStat,
-}
-
-impl ExtBuiltinAddr {
-    /// Every extension builtin.
-    pub const ALL: [Self; 11] = [
-        Self::Sin,
-        Self::Cos,
-        Self::Sqrt,
-        Self::RandomVec,
-        Self::Min,
-        Self::Max,
-        Self::Bound,
-        Self::Pow,
-        Self::CheckExtension,
-        Self::BitShift,
-        Self::AddStat,
-    ];
-
-    /// The builtin number (`#n` in QuakeC).
-    pub const fn number(self) -> u32 {
-        match self {
-            Self::Sin => 60,
-            Self::Cos => 61,
-            Self::Sqrt => 62,
-            Self::RandomVec => 91,
-            Self::Min => 94,
-            Self::Max => 95,
-            Self::Bound => 96,
-            Self::Pow => 97,
-            Self::CheckExtension => 99,
-            Self::BitShift => 218,
-            Self::AddStat => 232,
-        }
-    }
-
-    /// The name that the builtin is registered under.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Sin => "sin",
-            Self::Cos => "cos",
-            Self::Sqrt => "sqrt",
-            Self::RandomVec => "randomvec",
-            Self::Min => "min",
-            Self::Max => "max",
-            Self::Bound => "bound",
-            Self::Pow => "pow",
-            Self::CheckExtension => "checkextension",
-            Self::BitShift => "bitshift",
-            Self::AddStat => "addstat",
-        }
+impl SeismonExtension for CoreExtension {
+    fn names(&self) -> &'static [&'static str] {
+        &["DP_QC_MULTIPLETEMPSTRINGS", "DP_QC_UNLIMITEDTEMPSTRINGS", "FTE_QC_PERSISTENTTEMPSTRINGS"]
     }
 }
 
-/// The builtins of [`SeismonDefs`]: Quake's, and the [extensions](ExtBuiltinAddr).
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
-pub enum SeismonBuiltinAddr {
-    Quake1(BuiltinAddr),
-    Ext(ExtBuiltinAddr),
-}
+/// The engine extensions that both the server's QuakeC and CSQC have, for the VMs whose builtins
+/// are in the namespace `N`.
+pub struct SeismonExtensionsPlugins<N>(PhantomData<fn() -> N>);
 
-const QUAKE1_BUILTINS: &[BuiltinAddr] = <BuiltinAddr as VariantArray>::VARIANTS;
-
-const SEISMON_BUILTINS: [SeismonBuiltinAddr; QUAKE1_BUILTINS.len() + ExtBuiltinAddr::ALL.len()] = {
-    let mut out = [SeismonBuiltinAddr::Ext(ExtBuiltinAddr::Sin);
-        QUAKE1_BUILTINS.len() + ExtBuiltinAddr::ALL.len()];
-    let mut i = 0;
-    while i < QUAKE1_BUILTINS.len() {
-        out[i] = SeismonBuiltinAddr::Quake1(QUAKE1_BUILTINS[i]);
-        i += 1;
-    }
-    let mut j = 0;
-    while j < ExtBuiltinAddr::ALL.len() {
-        out[i + j] = SeismonBuiltinAddr::Ext(ExtBuiltinAddr::ALL[j]);
-        j += 1;
-    }
-    out
-};
-
-impl VariantArray for SeismonBuiltinAddr {
-    const VARIANTS: &'static [Self] = &SEISMON_BUILTINS;
-}
-
-impl BuiltinAddress for SeismonBuiltinAddr {
-    fn number(&self) -> u32 {
-        match self {
-            Self::Quake1(builtin) => builtin.number(),
-            Self::Ext(builtin) => builtin.number(),
-        }
-    }
-
-    fn name(&self) -> &'static str {
-        match self {
-            Self::Quake1(builtin) => builtin.name(),
-            Self::Ext(builtin) => builtin.name(),
-        }
-    }
-
-    fn from_number(n: u32) -> Option<Self> {
-        match ExtBuiltinAddr::ALL.into_iter().find(|builtin| builtin.number() == n) {
-            Some(builtin) => Some(Self::Ext(builtin)),
-            None => BuiltinAddr::from_number(n).map(Self::Quake1),
-        }
-    }
-
-    fn from_name(name: &str) -> Option<Self> {
-        match ExtBuiltinAddr::ALL.into_iter().find(|builtin| builtin.name() == name) {
-            Some(builtin) => Some(Self::Ext(builtin)),
-            None => BuiltinAddr::from_name(name).map(Self::Quake1),
-        }
+impl<N> Default for SeismonExtensionsPlugins<N> {
+    fn default() -> Self {
+        Self(PhantomData)
     }
 }
 
-/// The names of the builtins that [`ext_builtins`] registers.
+impl<N: 'static> PluginGroup for SeismonExtensionsPlugins<N> {
+    fn build(self) -> PluginGroupBuilder {
+        PluginGroupBuilder::start::<Self>()
+            .add(SeismonExtensionPlugin::<_, N>::new(ExtensionQueryExtension))
+            .add(SeismonExtensionPlugin::<_, N>::new(MathExtension))
+            .add(SeismonExtensionPlugin::<_, N>::new(StringHandlingExtension))
+            .add(SeismonExtensionPlugin::<_, N>::new(StringBufferExtension))
+            .add(SeismonExtensionPlugin::<_, N>::new(TokenizerExtension))
+            .add(SeismonExtensionPlugin::<_, N>::new(CvarExtension))
+            .add(SeismonExtensionPlugin::<_, N>::new(EntitySearchExtension))
+            .add(SeismonExtensionPlugin::<_, N>::new(ReflectionExtension))
+            // TODO: The file builtins are waiting on being able to access `AssetServer` from
+            // QuakeC, so their extensions aren't advertised yet.
+            .add(SeismonExtensionPlugin::<_, N>::new(FileExtension).hidden())
+    }
+}
+
+/// Adds the extensions that every VM with builtins in the namespace `N` has: [`CoreExtension`]
+/// and [`SeismonExtensionsPlugins`].
+pub fn add_shared_extensions<N: 'static>(app: &mut App) {
+    app.add_plugins((
+        SeismonExtensionPlugin::<_, N>::new(CoreExtension),
+        SeismonExtensionsPlugins::<N>::default(),
+    ));
+}
+
+/// The names of the builtins that [`SeismonExtensionsPlugins`] registers.
 pub fn ext_builtin_names() -> Vec<String> {
     struct Names;
 
-    let mut world = World::new();
-    ext_builtins(&mut NamespaceBuilder::<Names>::new_unregistered(&mut world));
-    let registry = world.resource::<bevy_mod_scripting::bindings::AppScriptFunctionRegistry>();
+    let mut app = App::new();
+    app.add_plugins(SeismonExtensionsPlugins::<Names>::default());
+    let registry =
+        app.world().resource::<bevy_mod_scripting::bindings::AppScriptFunctionRegistry>();
     let registry = registry.read();
     let mut names = registry
         .iter_type(std::any::TypeId::of::<Names>())
@@ -303,35 +193,67 @@ impl AnyArg {
 
 #[cfg(test)]
 mod tests {
-    use bevy_mod_scripting_qcvm::qcvm::{BuiltinAddress, ErasedDefs};
-    use qcvm_defs_quake1::BuiltinAddr;
+    use bevy_mod_scripting_qcvm::qcvm::{BuiltinAddress, ExtensionDefs, QcDefs};
+    use qcvm_defs_quake1::{BuiltinAddr, Quake1};
 
     use super::*;
 
+    /// The defs of every shared extension that has any.
+    fn extension_defs() -> Vec<&'static dyn QcDefs> {
+        [
+            &CoreExtension as &dyn SeismonExtension,
+            &ExtensionQueryExtension,
+            &MathExtension,
+            &StringHandlingExtension,
+            &StringBufferExtension,
+            &TokenizerExtension,
+            &CvarExtension,
+            &EntitySearchExtension,
+            &ReflectionExtension,
+            &FileExtension,
+        ]
+        .into_iter()
+        .filter_map(|extension| extension.defs())
+        .collect()
+    }
+
+    /// Every builtin number that the shared extensions define.
+    fn numbered_builtins() -> Vec<(u32, &'static str)> {
+        extension_defs().into_iter().flat_map(|defs| defs.builtins()).collect()
+    }
+
     #[test]
-    fn extension_numbers_dont_shadow_quake() {
-        for builtin in ExtBuiltinAddr::ALL {
+    fn extension_numbers_dont_shadow_quake_or_csqc() {
+        for (number, name) in numbered_builtins() {
             assert_eq!(
-                BuiltinAddr::from_number(builtin.number()),
+                BuiltinAddr::from_number(number),
                 None,
-                "#{} is one of Quake's builtins",
-                builtin.number()
+                "#{number} is one of Quake's builtins"
             );
+            if let Some(csqc) = qcvm_defs_csqc::Csqc.builtin_name(number) {
+                assert_eq!(csqc, name, "#{number} is a different CSQC builtin");
+            }
+        }
+    }
+
+    #[test]
+    fn numbered_builtins_are_registered() {
+        let names = ext_builtin_names();
+        for (number, name) in numbered_builtins() {
+            assert!(names.iter().any(|n| n == name), "#{number} {name} isn't registered");
         }
     }
 
     #[test]
     fn builtins_resolve_by_number() {
-        let defs: &dyn ErasedDefs = &SeismonDefs;
+        let defs =
+            ExtensionDefs { base: std::sync::Arc::new(Quake1), extensions: extension_defs() };
         assert_eq!(defs.builtin_name(12), Some("vlen"));
         assert_eq!(defs.builtin_name(94), Some("min"));
         assert_eq!(defs.builtin_name(218), Some("bitshift"));
-        assert_eq!(defs.builtin_name(232), Some("addstat"));
+        assert_eq!(defs.builtin_name(339), Some("print"));
+        assert_eq!(defs.builtin_name(512), Some("num_for_edict"));
         assert_eq!(defs.builtin_name(5), None);
-        assert_eq!(defs.crc(), 5927);
-        assert_eq!(
-            SeismonBuiltinAddr::VARIANTS.len(),
-            BuiltinAddr::VARIANTS.len() + ExtBuiltinAddr::ALL.len()
-        );
+        assert_eq!(defs.crc(), Some(5927));
     }
 }

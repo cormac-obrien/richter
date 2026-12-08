@@ -1,6 +1,6 @@
 //! The CSQC builtins that depend on running on the client (and aren't shared with the server, as
 //! [`core_builtins`](crate::common::qc::core_builtins) and
-//! [`ext_builtins`](crate::common::qc::ext::ext_builtins) are).
+//! the [shared extensions](crate::common::qc::ext::SeismonExtensionsPlugins) are).
 
 pub mod client;
 pub mod draw;

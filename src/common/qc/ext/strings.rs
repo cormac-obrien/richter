@@ -12,6 +12,7 @@ use super::{
     qc_string,
 };
 use crate::common::qc::{
+    extension::SeismonExtension,
     storage::ref_entity,
     stub::{Any, Ent, S, string},
     text, with_vm_ctx,
@@ -411,7 +412,33 @@ fn bits(value: f32, shift: f32, count: f32) -> f32 {
     value as f32
 }
 
-pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
+/// String builtins: comparing, searching, converting, formatting (`sprintf`), hashing etc.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StringHandlingExtension;
+
+impl SeismonExtension for StringHandlingExtension {
+    fn names(&self) -> &'static [&'static str] {
+        &[
+            "DP_QC_CRC16",
+            "DP_QC_DIGEST",
+            "DP_QC_ETOS",
+            "DP_QC_SPRINTF",
+            "DP_QC_STRFTIME",
+            "DP_QC_STRINGCOLORFUNCTIONS",
+            "DP_QC_STRING_CASE_FUNCTIONS",
+            "DP_QC_STRREPLACE",
+            "DP_QC_URI_ESCAPE",
+            "FTE_STRINGS",
+            "ZQ_QC_STRINGS",
+        ]
+    }
+
+    fn builtins<N: 'static>(&self, ns: &mut NamespaceBuilder<'_, N>) {
+        register(ns);
+    }
+}
+
+fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
     ns.register("strlen", |s: S| string(&s).len() as f32)
         .register("strcat", |a: S, b: S, c: S, d: S, e: S, f: S, g: S, h: S| {
             qc_string(var_string(&[&a, &b, &c, &d, &e, &f, &g, &h], 0))

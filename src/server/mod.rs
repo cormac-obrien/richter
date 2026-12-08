@@ -124,6 +124,10 @@ pub struct SeismonServerPlugin;
 #[derive(Component, Debug, Default)]
 pub struct Server;
 
+/// Filters QuakeC engine extensions to the server: the server's VM and its console (see
+/// [`SeismonExtensionPlugin::filter`](crate::common::qc::extension::SeismonExtensionPlugin::filter)).
+pub type ServerSide = With<Server>;
+
 /// Notifications from a server to whoever is hosting it (e.g. the local client of a listen server).
 #[derive(Message, Debug, Clone)]
 pub enum ServerEvent {

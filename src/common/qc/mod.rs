@@ -8,13 +8,15 @@
 //! server).
 //!
 //! Builtins that both SSQC and CSQC have and that don't depend on which side they run on are
-//! registered in both VMs' namespaces by [`core_builtins::core_builtins`].
+//! registered in both VMs' namespaces by [`core_builtins::core_builtins`], and engine extensions are
+//! added to each VM by [`extension`].
 //!
 //! [`QcVmConfig`]: bevy_mod_scripting_qcvm::QcVmConfig
 //! [`QcOwnedBy`]: bevy_mod_scripting_qcvm::QcOwnedBy
 
 pub mod core_builtins;
 pub mod ext;
+pub mod extension;
 pub mod storage;
 pub mod stub;
 pub mod text;

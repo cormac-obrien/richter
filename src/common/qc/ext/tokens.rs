@@ -8,6 +8,7 @@ use bevy_mod_scripting_qcvm::{QcString, builtin_argc};
 use super::qc_string;
 use crate::common::qc::{
     QcVmCtx,
+    extension::SeismonExtension,
     stub::{S, string},
     text::{self, Token},
     with_vm_ctx,
@@ -45,7 +46,21 @@ fn with_token<O>(
     })
 }
 
-pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
+/// Tokenizing strings (`tokenize`, `tokenizebyseparator` etc.) and reading the tokens (`argv`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TokenizerExtension;
+
+impl SeismonExtension for TokenizerExtension {
+    fn names(&self) -> &'static [&'static str] {
+        &["DP_QC_TOKENIZEBYSEPARATOR", "DP_QC_TOKENIZE_CONSOLE", "KRIMZON_SV_PARSECLIENTCOMMAND"]
+    }
+
+    fn builtins<N: 'static>(&self, ns: &mut NamespaceBuilder<'_, N>) {
+        register(ns);
+    }
+}
+
+fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
     ns.register("tokenize", |s: S| {
         with_vm_ctx(|ctx| Ok(set_tokens(ctx, text::tokenize(string(&s), false))))
     })

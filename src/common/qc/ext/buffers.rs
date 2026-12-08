@@ -8,8 +8,8 @@ use bevy_mod_scripting::bindings::{NamespaceBuilder, V};
 use bevy_mod_scripting_qcvm::QcString;
 use serde::{Deserialize, Serialize};
 
-use super::qc_string;
-use crate::common::qc::{QcVmCtx, stub::S, stub::string, with_vm_ctx};
+use super::{cvars::cvar_list, qc_string};
+use crate::common::qc::{QcVmCtx, extension::SeismonExtension, stub::S, stub::string, with_vm_ctx};
 
 /// FTEQW's bias for buffer handles, so that 0 is never valid.
 const HANDLE_BASE: f32 = 1.;
@@ -125,7 +125,21 @@ pub fn with_buffers<O>(ctx: &mut QcVmCtx<'_>, f: impl FnOnce(&mut QcStringBuffer
     f(&mut buffers.get_mut())
 }
 
-pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
+/// String buffers (`buf_create`, `bufstr_get` etc.), including listing cvars into one.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StringBufferExtension;
+
+impl SeismonExtension for StringBufferExtension {
+    fn names(&self) -> &'static [&'static str] {
+        &["DP_QC_STRINGBUFFERS", "DP_QC_STRINGBUFFERS_CVARLIST"]
+    }
+
+    fn builtins<N: 'static>(&self, ns: &mut NamespaceBuilder<'_, N>) {
+        register(ns);
+    }
+}
+
+fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
     ns.register("buf_create", || with_vm_ctx(|ctx| Ok(with_buffers(ctx, |b| b.create()))))
         .register("buf_del", |handle: f32| {
             with_vm_ctx(|ctx| {
@@ -207,6 +221,18 @@ pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
                         && let Some(slot) = buffer.strings.get_mut(index as usize)
                     {
                         *slot = None;
+                    }
+                });
+                Ok(())
+            })
+        })
+        .register("buf_cvarlist", |handle: f32, pattern: S, antipattern: S| {
+            with_vm_ctx(|ctx| {
+                let names = cvar_list(ctx.registry()?, string(&pattern), string(&antipattern));
+                with_buffers(ctx, |buffers| {
+                    if let Some(buffer) = buffers.get_mut(handle) {
+                        buffer.strings =
+                            names.into_iter().map(|name| Some(name.into_bytes())).collect();
                     }
                 });
                 Ok(())

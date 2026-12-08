@@ -17,7 +17,7 @@ mod common;
 use bevy::prelude::*;
 use bevy_mod_scripting::asset::ScriptAsset;
 use bevy_mod_scripting_qcvm::{QcEntity, QcOwnedBy, QcVmEntities};
-use common::{MAX_LOAD_FRAMES, TestApp, build_app, quake_dir};
+use common::{MAX_LOAD_FRAMES, TestApp, build_app_with_setup, quake_dir};
 use seismon::{
     client::csqc::{
         self, Csqc, CsqcMode, call_entry, draw::CsqcDrawList, hooks::CsqcCommands, scene::CsqcScene,
@@ -82,8 +82,7 @@ fn csqc_entities(world: &World, worldspawn: Entity) -> Vec<Entity> {
 #[test]
 #[ignore = "needs the Quake data"]
 fn csqc_and_server_vms_are_separate() {
-    let mut app = build_app(quake_dir());
-    csqc::register_builtins(app.world_mut());
+    let mut app = build_app_with_setup(quake_dir(), csqc::register_builtins);
     app.init_resource::<CsqcDrawList>()
         .init_resource::<CsqcScene>()
         .init_resource::<CsqcCommands>()

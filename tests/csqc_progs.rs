@@ -26,7 +26,7 @@ use bevy_mod_scripting::{
     script::ScriptAttachment,
 };
 use bevy_mod_scripting_qcvm::{QcEntity, QcScriptingPlugin, QcVmEntities, qcvm};
-use common::{MAX_LOAD_FRAMES, build_app};
+use common::{MAX_LOAD_FRAMES, build_app_with_setup};
 use seismon::{
     client::{
         ClientRoot,
@@ -121,8 +121,7 @@ impl TestCsqc {
             String::from_utf8_lossy(&output.stdout)
         );
 
-        let mut app = build_app(game_dir.clone()).app;
-        csqc::register_builtins(app.world_mut());
+        let mut app = build_app_with_setup(game_dir.clone(), csqc::register_builtins).app;
         app.init_resource::<CsqcDrawList>()
             .init_resource::<CsqcScene>()
             .init_resource::<CsqcCommands>()

@@ -37,18 +37,33 @@ pub fn build_app(quake_dir: PathBuf) -> TestApp {
     build_app_with_dirs([quake_dir])
 }
 
+/// Builds the app like [`build_app`], calling `setup` before the app is finished (e.g. to add
+/// plugins).
+#[allow(
+    dead_code,
+    reason = "This is used in some configurations. Conditionally defining it ties it too closely to its use-sites."
+)]
+pub fn build_app_with_setup(quake_dir: PathBuf, setup: impl FnOnce(&mut App)) -> TestApp {
+    build_app_in_with_setup(server_mode(), [quake_dir], setup)
+}
+
 /// Builds the app with a stack of game directories, the last of which is checked first (and is
 /// written to, e.g. by `save`).
 ///
 /// The server runs in the app's world, or in a sub-app of its own if `SEISMON_TEST_SERVER` is
 /// `sub-app`.
 pub fn build_app_with_dirs(game_dirs: impl IntoIterator<Item = PathBuf>) -> TestApp {
-    let mode = match std::env::var("SEISMON_TEST_SERVER").as_deref() {
+    build_app_in(server_mode(), game_dirs)
+}
+
+/// Where the server runs: in the app's world, or in a sub-app of its own if `SEISMON_TEST_SERVER`
+/// is `sub-app`.
+fn server_mode() -> ServerMode {
+    match std::env::var("SEISMON_TEST_SERVER").as_deref() {
         Ok("sub-app") => ServerMode::SubApp,
         Ok("same-world") | Ok("") | Err(_) => ServerMode::SameWorld,
         Ok(other) => panic!("Unknown `SEISMON_TEST_SERVER` {other:?}"),
-    };
-    build_app_in(mode, game_dirs)
+    }
 }
 
 /// Where the test server runs.
@@ -61,6 +76,14 @@ pub enum ServerMode {
 }
 
 pub fn build_app_in(mode: ServerMode, game_dirs: impl IntoIterator<Item = PathBuf>) -> TestApp {
+    build_app_in_with_setup(mode, game_dirs, |_| {})
+}
+
+fn build_app_in_with_setup(
+    mode: ServerMode,
+    game_dirs: impl IntoIterator<Item = PathBuf>,
+    setup: impl FnOnce(&mut App),
+) -> TestApp {
     let game_dirs = game_dirs.into_iter().collect::<Vec<_>>();
     let mut app = App::new();
 
@@ -88,6 +111,7 @@ pub fn build_app_in(mode: ServerMode, game_dirs: impl IntoIterator<Item = PathBu
     .add_plugins(BspLoaderPlugins(BspLoaderConfig { no_bsp_lighting: true, ..default() }))
     // Every `update` advances exactly one server tick.
     .insert_resource(TimeUpdateStrategy::ManualDuration(TICK));
+    setup(&mut app);
 
     let server = match mode {
         ServerMode::SameWorld => {

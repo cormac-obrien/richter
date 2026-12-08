@@ -13,9 +13,9 @@ use bevy_mod_scripting_qcvm::QcString;
 
 use crate::common::qc::stub::{Any, Ent, S, Vec3Arg, unimplemented_builtin};
 
-/// Extension builtins that both SSQC and CSQC have in FTEQW, which Seismon's SSQC doesn't
-/// implement yet.
-pub fn extension_builtins<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
+/// Drawing polygons (`R_BeginPolygon` etc.), which both SSQC and CSQC have in FTEQW (see
+/// [`PolygonExtension`](super::ext::PolygonExtension)).
+pub fn polygon_builtins<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
     ns
         // `void(string texturename, optional float flags, optional float is2d)`
         .register(
@@ -38,7 +38,13 @@ pub fn extension_builtins<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
         // `void()`
         .register("R_EndPolygon", || -> Result<(), InteropError> {
             unimplemented_builtin!("R_EndPolygon", 308)
-        })
+        });
+}
+
+/// Querying the surfaces of brush models (`getsurfacenumpoints` etc.), which both SSQC and CSQC
+/// have in FTEQW (see [`SurfaceQueryExtension`](super::ext::SurfaceQueryExtension)).
+pub fn surface_builtins<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
+    ns
         // `float(entity e, float s)`
         .register("getsurfacenumpoints", |_e: Ent, _s: f32| -> Result<f32, InteropError> {
             unimplemented_builtin!("getsurfacenumpoints", 434)

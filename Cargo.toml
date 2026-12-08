@@ -212,3 +212,10 @@ opt-level = 3
 
 [profile.dev.package."*"]
 opt-level = 3
+
+# TODO: Remove once the `QcDefs` redesign in `bevy_mod_scripting_qcvm` is published.
+[patch.crates-io]
+bevy_mod_scripting_qcvm = { path = "../bevy_mod_scripting_qcvm" }
+qcvm = { path = "../bevy_mod_scripting_qcvm/crates/qcvm" }
+qcvm-defs-quake1 = { path = "../bevy_mod_scripting_qcvm/crates/qcvm-defs-quake1" }
+qcvm-defs-csqc = { path = "../bevy_mod_scripting_qcvm/crates/qcvm-defs-csqc" }

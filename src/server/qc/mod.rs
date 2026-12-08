@@ -24,7 +24,8 @@ pub use crate::common::qc::is_storable;
 use crate::common::{
     qc::{
         QcStorage, QcStorageImpl, SsqcBuiltins, add_core_plugin,
-        ext::SeismonDefs,
+        ext::add_shared_extensions,
+        extension::SeismonExtensionPlugin,
         storage::{self, QcHandle},
     },
     script::{self, ScriptFn},
@@ -77,7 +78,7 @@ pub fn level_vm(world: &World, tables: &QcTables) -> Option<bevy_mod_scripting_q
 
 /// The configuration of the server's VM, for the worldspawn that `progs.dat` is attached to.
 pub fn vm_config() -> QcVmConfig {
-    QcVmConfig::new::<SsqcBuiltins>(&SeismonDefs)
+    QcVmConfig::new::<SsqcBuiltins>(Arc::new(qcvm_defs_quake1::Quake1))
         .with_options(VmOptions {
             // `id1/progs.dat` relies on stale parameters: `ogre_smash12` calls `ai_charge()`
             // without its argument, so it gets whatever the last call left in `OFS_PARM0`.
@@ -199,7 +200,16 @@ impl QcStorageImpl for ServerQcStorage {
 /// Sets up `bevy_mod_scripting` to run the server's QuakeC.
 pub fn build(app: &mut App) {
     add_core_plugin(app);
+    register_builtins(app);
+}
+
+/// Registers the server's builtins and adds its engine extensions.
+pub fn register_builtins(app: &mut App) {
     builtins::register(app.world_mut());
+    add_shared_extensions::<SsqcBuiltins>(app);
+    app.add_plugins(
+        SeismonExtensionPlugin::<_, SsqcBuiltins>::new(builtins::StatsExtension).hidden(),
+    );
 }
 
 /// Formats every field of an entity, as `objerror` prints it.

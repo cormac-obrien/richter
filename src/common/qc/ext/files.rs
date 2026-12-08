@@ -9,11 +9,28 @@ use bevy::prelude::*;
 use bevy_mod_scripting::bindings::NamespaceBuilder;
 
 use crate::common::qc::{
+    extension::SeismonExtension,
     qc_error,
     stub::{Any, Ent, S, string, unimplemented_builtin},
 };
 
-pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
+/// File builtins (`fopen`, `search_begin`, `whichpack` etc.).
+///
+/// These are stubs, so this is added hidden.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FileExtension;
+
+impl SeismonExtension for FileExtension {
+    fn names(&self) -> &'static [&'static str] {
+        &["DP_QC_FS_SEARCH", "DP_QC_WHICHPACK", "FRIK_FILE"]
+    }
+
+    fn builtins<N: 'static>(&self, ns: &mut NamespaceBuilder<'_, N>) {
+        register(ns);
+    }
+}
+
+fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
     ns.register("fopen", |_name: S, _mode: f32, _mmap_min_size: f32| -> Result<(), _> {
         unimplemented_builtin!("fopen", 110)
     })

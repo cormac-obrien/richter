@@ -12,7 +12,10 @@ use bevy::prelude::*;
 use bevy_mod_scripting::bindings::{
     InteropError, NamespaceBuilder, ReflectBase, ReflectReference, ThreadWorldContainer,
 };
-use bevy_mod_scripting_qcvm::{QcEntity, QcString};
+use bevy_mod_scripting_qcvm::{
+    QcEntity, QcString,
+    qcvm::{BuiltinListDefs, QcDefs},
+};
 use byteorder::{LittleEndian, WriteBytesExt as _};
 use num::FromPrimitive as _;
 use seismon_utils::QString;
@@ -22,6 +25,7 @@ use crate::{
     common::qc::{
         SsqcBuiltins,
         core_builtins::{core_builtins, local_cmd},
+        extension::SeismonExtension,
         stub::{Ent, Fld, S, Vec3Arg, string, var_string},
     },
     server::{
@@ -84,7 +88,6 @@ fn entity_ref(ctx: &ServerCtx<'_>, entity: Entity) -> ReflectReference {
 pub fn register(world: &mut World) {
     let mut ns = NamespaceBuilder::<SsqcBuiltins>::new_unregistered(world);
     core_builtins(&mut ns);
-    crate::common::qc::ext::ext_builtins(&mut ns);
     ns.register("setorigin", |e: Ent, origin: Vec3Arg| {
         with_ctx(|ctx| ctx.set_entity_origin(entity(&e)?, origin.into()))
     })
@@ -123,12 +126,6 @@ pub fn register(world: &mut World) {
     .register("precache_sound2", precache_sound)
     .register("precache_model", precache_model)
     .register("precache_model2", precache_model)
-    // `addstat` (DarkPlaces `#232`) sends an entity field to the client's CSQC as a stat. We don't
-    // have CSQC, and we don't advertise CSQC support or any extension that provides `addstat`: this
-    // stub only exists as a hack so Arcane Dimensions can run. Its `worldspawn` calls `addstat`
-    // unconditionally whenever `pr_checkextension` is set, and an unknown builtin there would abort
-    // the rest of `worldspawn`.
-    .register("addstat", |_index: f32, _type: f32, _field: Fld| {})
     .register("stuffcmd", |e: Ent, s: S| {
         with_ctx(|ctx| {
             let entity = entity(&e)?;
@@ -585,27 +582,51 @@ fn builtin_move_to_goal(ctx: &mut ServerCtx<'_>, dist: f32) -> Result<f32, Serve
     Ok(if did_move { 1. } else { 0. })
 }
 
+/// `addstat` (DarkPlaces `#232`), which sends an entity field to the client's CSQC as a stat.
+///
+/// The server doesn't send stats to CSQC, and doesn't advertise any extension that provides
+/// `addstat`, so this is added hidden: this stub only exists as a hack so Arcane Dimensions can
+/// run. Its `worldspawn` calls `addstat` unconditionally whenever `pr_checkextension` is set, and an
+/// unknown builtin there would abort the rest of `worldspawn`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StatsExtension;
+
+/// The numbers of [`StatsExtension`]'s builtins.
+static STATS_BUILTINS: BuiltinListDefs = BuiltinListDefs(&[(232, "addstat")]);
+
+impl SeismonExtension for StatsExtension {
+    fn defs(&self) -> Option<&'static dyn QcDefs> {
+        Some(&STATS_BUILTINS)
+    }
+
+    fn builtins<N: 'static>(&self, ns: &mut NamespaceBuilder<'_, N>) {
+        ns.register("addstat", |_index: f32, _type: f32, _field: Fld| {});
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use bevy_mod_scripting::bindings::AppScriptFunctionRegistry;
 
     use super::*;
-    use crate::common::qc::ext::ExtBuiltinAddr;
 
     #[test]
     fn extension_builtins_are_registered() {
-        let mut world = World::new();
-        register(&mut world);
-        let registry = world.resource::<AppScriptFunctionRegistry>().read();
+        let mut app = App::new();
+        super::super::register_builtins(&mut app);
+        let registry = app.world().resource::<AppScriptFunctionRegistry>().read();
         let names = registry
             .iter_type(TypeId::of::<SsqcBuiltins>())
             .map(|(key, _)| key.name.to_string())
             .collect::<Vec<_>>();
-        for builtin in ExtBuiltinAddr::ALL {
+        for builtin in crate::common::qc::ext::ext_builtin_names()
+            .iter()
+            .map(String::as_str)
+            .chain(["addstat"])
+        {
             assert!(
-                names.iter().any(|name| name == builtin.name()),
-                "{} isn't registered for SSQC",
-                builtin.name()
+                names.iter().any(|name| name == builtin),
+                "{builtin} isn't registered for SSQC",
             );
         }
     }

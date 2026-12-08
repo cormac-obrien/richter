@@ -3,8 +3,9 @@
 use bevy::prelude::*;
 use bevy_mod_scripting::bindings::NamespaceBuilder;
 use bevy_mod_scripting_qcvm::builtin_argc;
+use bevy_mod_scripting_qcvm::qcvm::{BuiltinListDefs, QcDefs};
 
-use crate::common::qc::{QcValue, stub::Vec3Arg, with_vm_ctx};
+use crate::common::qc::{QcValue, extension::SeismonExtension, stub::Vec3Arg, with_vm_ctx};
 
 /// The smallest (or with `max`, the largest) of the first `argc` of `args`, like `PF_min` and
 /// `PF_max`. With fewer than 2 arguments, this is the first.
@@ -65,7 +66,47 @@ pub fn vector_vectors(forward: Vec3) -> (Vec3, Vec3, Vec3) {
     (forward, right, up)
 }
 
-pub fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
+/// Maths builtins: trigonometry, `pow`, `log`, `min`/`max`/`bound`, `bitshift`, vectors etc.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MathExtension;
+
+/// The numbers of [`MathExtension`]'s builtins, as numbered by DarkPlaces and FTEQW.
+static MATH_BUILTINS: BuiltinListDefs = BuiltinListDefs(&[
+    (60, "sin"),
+    (61, "cos"),
+    (62, "sqrt"),
+    (91, "randomvec"),
+    (94, "min"),
+    (95, "max"),
+    (96, "bound"),
+    (97, "pow"),
+    (218, "bitshift"),
+]);
+
+impl SeismonExtension for MathExtension {
+    fn names(&self) -> &'static [&'static str] {
+        &[
+            "DP_QC_ASINACOSATANATAN2TAN",
+            "DP_QC_LOG",
+            "DP_QC_MINMAXBOUND",
+            "DP_QC_RANDOMVEC",
+            "DP_QC_SINCOSSQRTPOW",
+            "DP_QC_VECTORVECTORS",
+            "EXT_BITSHIFT",
+            "FTE_QC_CROSSPRODUCT",
+        ]
+    }
+
+    fn defs(&self) -> Option<&'static dyn QcDefs> {
+        Some(&MATH_BUILTINS)
+    }
+
+    fn builtins<N: 'static>(&self, ns: &mut NamespaceBuilder<'_, N>) {
+        register(ns);
+    }
+}
+
+fn register<N: 'static>(ns: &mut NamespaceBuilder<'_, N>) {
     ns.register("sin", f32::sin)
         .register("cos", f32::cos)
         .register("sqrt", f32::sqrt)
